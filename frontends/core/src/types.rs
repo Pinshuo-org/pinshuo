@@ -98,34 +98,12 @@ pub struct PinyinView {
     /// Whether the system's own preedit and candidate window should be drawn right now. False when the UI helper process has confirmed that the candidate card is shown (and can replace the system UI):
     /// the adapter then does not draw preedit or candidate window (same even if `composing` is true); the card draws them instead. True when the helper is unavailable or has not confirmed.
     pub system_ui: bool,
-    /// Segment bar of streaming segmented input (decision 0021 / ADR 0021); empty for synchronous composition. When non-empty, the candidate card draws a row of segments below the preedit and accepts mouse input.
-    pub segments: Vec<SegmentChip>,
 }
 
 impl Default for PinyinView {
     fn default() -> Self {
-        Self { composing: false, preedit: String::new(), cursor: 0, page: CandidatePageView::default(), system_ui: true, segments: Vec::new() }
+        Self { composing: false, preedit: String::new(), cursor: 0, page: CandidatePageView::default(), system_ui: true }
     }
-}
-
-/// A mouse click by the user on the candidate card (streaming segmented input). The card checks that it drew the latest card before passing the click to the controller.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CardPick {
-    /// Segment n of the segment bar (index into `PinyinView.segments`).
-    Segment(usize),
-    /// Row n of the candidate page (index within the page).
-    Row(usize),
-}
-
-/// One segment in the segment bar. `text` is input content: it is only drawn on the card and never goes to logs.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SegmentChip {
-    /// A resolved segment is the selected candidate; otherwise it is the pinyin letters.
-    pub text: String,
-    /// The current revision of this segment already has a resolved result.
-    pub resolved: bool,
-    /// The segment under the cursor; the candidate page belongs to it.
-    pub focused: bool,
 }
 
 /// Caret rectangle in global logical pixels, origin at the top-left of the virtual desktop (coordinate convention of the contract `protocol/ui/ui.proto`).

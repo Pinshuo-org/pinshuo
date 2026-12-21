@@ -351,7 +351,6 @@ impl Ctx {
         let ctl = PinyinController::new(session.clone(), host.clone());
         // Do not read the machine's symbol-width and punctuation settings: the existing scenarios test behavior without symbol conversion.
         ctl.set_symbol_source(Rc::new(pinshuo_symbols::SymbolMode::default));
-        ctl.set_panel_mode_source(Rc::new(|| false)); // do not read the machine's pinyin-input setting
         Self {
             gw,
             host,

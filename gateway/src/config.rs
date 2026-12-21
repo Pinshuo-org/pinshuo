@@ -115,9 +115,6 @@ pub struct GatewaySection {
     /// Upper limit (milliseconds) of the eviction cooldown. Default 60000.
     #[serde(default = "default_pinyin_evict_cooldown_max_ms")]
     pub pinyin_evict_cooldown_max_ms: u64,
-    /// Time (milliseconds) to wait for one secondary backend in per-segment parsing (decision 0021). Per-segment parsing does not block keystrokes, so it is looser than `pinyin_lane_wait_ms`. Default 600.
-    #[serde(default = "default_pinyin_segment_deadline_ms")]
-    pub pinyin_segment_deadline_ms: u64,
     /// Deep read for multi-pinyin backends (decision 0018): after a keystroke pause, the number of candidate pages requested from backends that declare the deep-read capability, merged lane by lane in the background starting from page 2 of the candidates.
     /// Less than 2 turns deep read off. Default 5. The fused result keeps only the first 3 pages; reading deeper only gives candidates agreed by more engines a chance to rise.
     #[serde(default = "default_pinyin_depth_pages")]
@@ -424,11 +421,6 @@ impl GatewaySection {
         Duration::from_millis(self.pinyin_evict_cooldown_max_ms.max(self.pinyin_evict_cooldown_ms))
     }
 
-    /// Wait time for secondary backends in per-segment parsing.
-    pub fn pinyin_segment_deadline(&self) -> Duration {
-        Duration::from_millis(self.pinyin_segment_deadline_ms)
-    }
-
     /// Pause before deep read.
     pub fn pinyin_settle_delay(&self) -> Duration {
         Duration::from_millis(self.pinyin_settle_delay_ms)
@@ -627,10 +619,6 @@ fn default_pinyin_evict_cooldown_ms() -> u64 {
 
 fn default_pinyin_evict_cooldown_max_ms() -> u64 {
     60_000
-}
-
-fn default_pinyin_segment_deadline_ms() -> u64 {
-    600
 }
 
 fn default_pinyin_depth_pages() -> u32 {
@@ -1079,7 +1067,6 @@ impl GatewayConfig {
         check_duration("gateway", "pinyin_lane_wait_ms", self.gateway.pinyin_lane_wait_ms)?;
         check_duration("gateway", "pinyin_evict_cooldown_ms", self.gateway.pinyin_evict_cooldown_ms)?;
         check_duration("gateway", "pinyin_evict_cooldown_max_ms", self.gateway.pinyin_evict_cooldown_max_ms)?;
-        check_duration("gateway", "pinyin_segment_deadline_ms", self.gateway.pinyin_segment_deadline_ms)?;
         check_duration("gateway", "pinyin_settle_delay_ms", self.gateway.pinyin_settle_delay_ms)?;
         check_duration("gateway", "pinyin_depth_wait_ms", self.gateway.pinyin_depth_wait_ms)?;
         if self.gateway.pinyin_depth_pages > 20 {

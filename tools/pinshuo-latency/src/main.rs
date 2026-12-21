@@ -1,10 +1,9 @@
 //! Pinshuo latency measurement program.
 //!
-//! Connects to the Gateway over the client protocol (`protocol/client`), measures three things, repeats each for several rounds, then prints p50, p95 and the maximum:
+//! Connects to the Gateway over the client protocol (`protocol/client`), measures two things, repeats each for several rounds, then prints p50, p95 and the maximum:
 //!
 //! 1. `rtt`: the round trip of `GetCapabilities`; it covers only transport and the Gateway's minimal processing, so it is the lower bound.
 //! 2. `key`: in synchronous composition, the time for each letter key from sending `PinyinKey` to receiving the reply (the frontend waits for it before drawing the pre-edit and candidates).
-//! 3. `resolve`: in segmented streaming input, the time from sending `PinyinResolve` until `PinyinEvents` delivers the first result and the last result (`done`).
 //!
 //! `--engine` connects directly to one backend engine (`protocol/engine`), bypassing the Gateway, and measures only `rtt(GetHealth)` and per-key timing (`engine.rs`).
 //! Use it to tell whether "this lane itself is slow" or "other lanes or fusion in the composition are slow".
@@ -20,10 +19,9 @@ mod engine;
 use connect::{connect, Target};
 use pinshuo_proto::client::client_service_client::ClientServiceClient;
 use pinshuo_proto::client::{
-    open_session_response, pinyin_event, pinyin_key_response, pinyin_reset_response,
-    pinyin_resolve_response, PinyinLaneState, CloseSessionRequest, GetCapabilitiesRequest, KeyEvent,
-    OpenSessionRequest, PinyinEventsRequest, PinyinKeyRequest, PinyinResetRequest,
-    PinyinResolveRequest,
+    open_session_response, pinyin_key_response, pinyin_reset_response,
+    PinyinLaneState, CloseSessionRequest, GetCapabilitiesRequest, KeyEvent,
+    OpenSessionRequest, PinyinKeyRequest, PinyinResetRequest,
 };
 use serde_json::json;
 use tonic::transport::Channel;
@@ -220,78 +218,6 @@ async fn run(args: Args) -> Result<(), String> {
         report.add(format!("key {p} (each key)"), per_key);
         report.add(format!("key {p} (first key)"), first_page);
         report.add(format!("key {p} (last key)"), last_key);
-    }
-
-    // 3. Segmented parsing: PinyinResolve → PinyinEvents
-    let mut events = client
-        .pinyin_events(PinyinEventsRequest { session_id: session.clone() })
-        .await
-        .map_err(|e| format!("PinyinEvents: {e}"))?
-        .into_inner();
-    let mut revision = 0u64;
-    for p in &pinyin {
-        let mut first = Samples::default();
-        let mut done = Samples::default();
-        for round in 0..(args.warmup + args.rounds) {
-            revision += 1;
-            let rev = revision;
-            let t0 = Instant::now();
-            // Stream registration on the Gateway side is delayed; until it is ready, INVALID_REQUEST is returned, so wait and retry (protocol note).
-            let mut attempts = 0;
-            loop {
-                let r = within(
-                    t,
-                    "PinyinResolve",
-                    client.pinyin_resolve(PinyinResolveRequest {
-                        session_id: session.clone(),
-                        segment_id: rev,
-                        revision: rev,
-                        letters: p.clone(),
-                        supersedes: 0,
-                        pinyin_engines: Vec::new(),
-                    }),
-                )
-                .await?
-                .map_err(|e| format!("PinyinResolve: {e}"))?
-                .into_inner();
-                match r.outcome {
-                    Some(pinyin_resolve_response::Outcome::Accepted(_)) => break,
-                    Some(pinyin_resolve_response::Outcome::Error(e)) if attempts < 20 => {
-                        attempts += 1;
-                        let _ = e;
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                    }
-                    other => return Err(format!("PinyinResolve failed: {other:?}")),
-                }
-            }
-            let t_sent = t0; // Retry waits are included, but normally there is only one attempt
-            let mut t_first = None;
-            loop {
-                let ev = within(t, "PinyinEvents", tokio_stream::StreamExt::next(&mut events))
-                    .await?
-                    .ok_or("PinyinEvents stream ended")?
-                    .map_err(|e| format!("PinyinEvents: {e}"))?;
-                match ev.event {
-                    Some(pinyin_event::Event::SegmentResolved(s)) if s.revision == rev => {
-                        let now = t_sent.elapsed();
-                        if t_first.is_none() && !s.texts.is_empty() {
-                            t_first = Some(now);
-                        }
-                        if s.done {
-                            if round >= args.warmup {
-                                done.push(now);
-                                first.push(t_first.unwrap_or(now));
-                            }
-                            break;
-                        }
-                    }
-                    Some(pinyin_event::Event::Error(e)) => return Err(format!("PinyinEvents error {}", e.message)),
-                    _ => {}
-                }
-            }
-        }
-        report.add(format!("resolve {p} (first result)"), first);
-        report.add(format!("resolve {p} (done)"), done);
     }
 
     let _ = client.close_session(CloseSessionRequest { session_id: session }).await;

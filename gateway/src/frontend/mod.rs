@@ -26,7 +26,6 @@ mod lexicon_replay;
 mod pinyin;
 mod pinyin_merge;
 mod pinyin_multi;
-mod pinyin_segments;
 mod service;
 mod session;
 mod speech;

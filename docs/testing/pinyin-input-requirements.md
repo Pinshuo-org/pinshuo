@@ -10,7 +10,7 @@ When changing pinyin-related code, first check whether the corresponding require
 
 | Scope | Command |
 | --- | --- |
-| Frontend core (key matrix, model, length limits) | `cargo test -p pinshuo-frontend-core --test segmented_keys --test segmented_model --test segmented_limits` |
+| Frontend core (retired 2026-12-20: the segment engine tests were deleted with the engine; the controller tests run with plain `cargo test -p pinshuo-frontend-core`) | `cargo test -p pinshuo-frontend-core` |
 | Wanxiang backend engine layer (simulated input method, no librime needed) | `cargo test -p pinshuo-backend-wanxiang --test engine_model` |
 | Gateway end to end (real Gateway plus fake backend, over gRPC) | `cargo test -p pinshuo-gateway --test client_pinyin -- long_input rolling_back random_key` |
 | Properties of candidate reranking | `cargo test -p pinshuo-gateway --lib context` |
@@ -26,6 +26,8 @@ All of the above run in the full-package test job in `.github/workflows/rust.yml
 
 ### K Keys (frontend, `frontends/core/tests/segmented_keys.rs`)
 
+> **Retired (2026-12-20):** the frontend's segmented streaming engine (ADR 0021 and 0046) was removed together with panel input, and its tests went with it. The rows below are kept as history; the tests they name no longer exist.
+
 | ID | Requirement | Test |
 | --- | --- | --- |
 | K1 | With no composition, only letters start one; backspace, Enter, Esc, space, arrow keys, digits, punctuation and Tab are all handed back to the application: nothing is committed, drawn or requested | `key_matrix`, `keys_without_a_composition_leave_no_trace` |
@@ -37,16 +39,20 @@ All of the above run in the full-package test job in `.github/workflows/rust.yml
 
 ### Q Confirm batch by batch (panel input, decision 0047)
 
+> **Retired (2026-12-20):** the frontend's segmented streaming engine (ADR 0021 and 0046) was removed together with panel input, and its tests went with it. The rows below are kept as history; the tests they name no longer exist.
+
 | ID | Requirement | Test |
 | --- | --- | --- |
 | Q1 | Selecting a prefix candidate eats only the prefix: the composition is split into a left and a right segment; the left segment holds the selected text and is locked, and the remaining letters start a new right segment that is resolved separately, with the cursor at the end of the right segment. Later typing re-resolves only the right segment; the left segment's text and revision number do not change, and no whole-string request is sent | `picking_a_prefix_candidate_splits_off_the_rest_and_typing_only_touches_the_rest` in `segments.rs`, `panel_picking_a_prefix_candidate_then_typing_only_re_resolves_the_rest` in `segmented_keys.rs` |
 | Q2 | Selection can be confirmed batch by batch, and each batch leaves what was already fixed unaffected; whole-sentence refinement uses the already-selected text on the left to rank candidates for the right segment | `panel_can_pick_batch_after_batch`, `panel_picking_the_first_words_of_a_long_sentence_keeps_the_rest` (for the sentence `nihaoyanizhidaoma`, after selecting `你好呀` the remaining `nizhidaoma` is still there) |
-| Q3 | Selecting a whole-segment candidate does not split the segment; in panel input, with the cursor at the end of a confirmed segment, typing starts a new segment; streaming mode without automatic chunking still appends and discards the selection (0021) | `picking_a_whole_candidate_does_not_split`, `typing_after_a_confirmed_segment_starts_a_new_one_only_in_panel_mode` |
+| Q3 | Selecting a whole-segment candidate does not split the segment; in the segment engine's auto-chunk mode (no longer reachable from the product, ADR 0046 withdrawn), with the cursor at the end of a confirmed segment, typing starts a new segment; streaming mode without automatic chunking still appends and discards the selection (0021) | `picking_a_whole_candidate_does_not_split`, `typing_after_a_confirmed_segment_starts_a_new_one_only_in_panel_mode` |
 | Q4 | While a prefix candidate is highlighted but not confirmed, pre-edit, space and Enter commits all carry the letters it did not eat, so letters are never lost; a segment that eats a prefix is not chunked by letter | `highlighting_a_prefix_candidate_never_drops_the_rest_of_the_letters`, `a_prefix_candidate_is_not_chunked_or_used_as_refinement_context` |
 | Q5 | `consumed` missing, of the wrong length, zero, or greater than the letter count is always read as the whole segment; when the backend reports nothing, a candidate with fewer Chinese characters than the minimum syllable count is inferred as a prefix, while English, longer words, unfinished syllables and abbreviations are left alone; later updates keep the user's chosen candidate by (text, consumed length) | `a_bad_consumed_list_is_read_as_whole_segments`, `candidates_with_fewer_characters_than_syllables_are_read_as_prefixes_when_nothing_was_reported`, `an_unfinished_syllable_or_initials_are_never_guessed_as_prefixes`, `a_later_update_keeps_a_chosen_prefix_candidate_by_text_and_length` |
 | Q6 | Gateway segment results carry `consumed`: a whole-segment candidate equals the letter count, a prefix candidate equals the letters it eats | `segment_results_say_how_many_letters_each_candidate_consumes` in `gateway/tests/client_multi_pinyin.rs`; frozen manifest `client_contract.rs` |
 
 ### S Staging area (frontend, `segmented_model.rs`)
+
+> **Retired (2026-12-20):** the frontend's segmented streaming engine (ADR 0021 and 0046) was removed together with panel input, and its tests went with it. The rows below are kept as history; the tests they name no longer exist.
 
 | ID | Requirement |
 | --- | --- |
@@ -61,6 +67,8 @@ All of the above run in the full-package test job in `.github/workflows/rust.yml
 Test method: random key sequences (letters, space, backspace, Delete, arrow keys, Ctrl+arrow keys, Home, End, highlight, paging, selection, replies, Enter, Esc) are checked against a reference model of "a flat string of letters and spaces plus a cursor"; each step checks the invariants above. `random_key_sequences_agree_with_the_flat_model` runs 600 seeds; `long_random_sessions_stay_consistent` runs 12 long sequences of 4000 steps.
 
 ### L Long input
+
+> **Retired (2026-12-20):** the frontend's segmented streaming engine (ADR 0021 and 0046) was removed together with panel input, and its tests went with it. The rows below are kept as history; the tests they name no longer exist.
 
 | ID | Requirement | Test |
 | --- | --- | --- |
@@ -200,7 +208,7 @@ Not covered by an automated test: the phase 2 gate in the ADR (zero false mismat
 
 ### D Double pinyin (ADR 0063)
 
-Double pinyin (flypy first) is a separate input path. The scheme crate (`crates/pinshuo-scheme`, step P1) exists. The frontend chunker can take a double-pinyin scheme (`KeyScheme` in `frontends/core/src/keys.rs`, step P1 step 2), but only through a constructor (`SegmentedInput::with_keys`); nothing in the product calls it yet, and the default stays full pinyin. The engine, Gateway and user setting are planned. Each row says what exists. "Measured" means the offline evaluation in `tools/double-pinyin-eval/` (results in `docs/research/double-pinyin-eval.md`) already checks the fact; it is not an automated test. "Crate" means a test of the scheme table and parser, not of the engine.
+Double pinyin (flypy first) is a separate input path. **Update 2026-12-20:** the scheme crate (`crates/pinshuo-scheme`) and the frontend chunker (`keys.rs`, `SegmentedInput::with_keys`) were deleted together with panel input (decision 0046), because nothing in the product called them; rows that name "Crate" tests below describe tests that no longer exist and stay as the record of what the evaluation expects. The default is full pinyin. The engine, Gateway and user setting are planned. Each row says what exists. "Measured" means the offline evaluation in `tools/double-pinyin-eval/` (results in `docs/research/double-pinyin-eval.md`) already checks the fact; it is not an automated test. "Crate" means a test of the scheme table and parser, not of the engine.
 
 | ID | Requirement | Test |
 | --- | --- | --- |
@@ -215,9 +223,9 @@ Double pinyin (flypy first) is a separate input path. The scheme crate (`crates/
 | D9 | Eval output keeps user-facing text out of logs and the repository: stdout prints counts only, and `details.jsonl` stays in a scratch directory | Measured: `run_eval.py` stdout is counts only; the README says where results go. Planned: an automated check |
 | D10 | The scheme table equals the table generated from the Rime schema file: 419 dictionary syllables, 417 key sequences, each key sequence showing one pinyin, both ways | Crate, existing: `fixture.rs::table_agrees_with_the_fixture_both_ways`, `fixture_has_the_expected_shape`. The fixture is written by `tools/double-pinyin-eval/gen_scheme_fixture.py`, and regenerating it reproduces the checked-in files byte for byte (checked 2026-12-19) |
 | D11 | The keystroke parser: complete syllables, a half-typed last key (`nih` shows `ni'h`), a key pair that is not a code (`bq`), an apostrophe, codes of one and three keys (`m`, `hng`), and no panic or lost key on arbitrary input | Crate, existing: unit tests in `crates/pinshuo-scheme/src/lib.rs`; `tests/fuzz.rs` (seeded generator, 3000 random inputs per seed and 1000 random code sequences; checks that the pieces cover the input exactly) |
-| D12 | With `KeyScheme::Double(flypy)`, a sentence typed as keystrokes is chunked into the same characters as the same sentence typed as full pinyin (the fake engine answers from the expanded letters) | Crate, existing: `frontends/core/src/segments.rs` `flypy_keys_chunk_the_sentence_into_the_same_characters_as_full_pinyin`. Planned: a backend test with real librime (D4 blocker for the rebuild) |
-| D13 | In double mode, the split of a segment's letters, the alignment with its Han text, and the spaced display use keystroke codes: a half-typed last key stays in the segment (`nih` shows `ni h`), and a complete sentence keeps its segments | Crate, existing: `frontends/core/src/keys.rs` unit tests (sentence split, half-typed tail, invalid tail, alignment, full pinyin unchanged, spaced display); `segments.rs` `a_half_typed_last_syllable_keeps_the_segment_as_one_block`, `backspace_removes_one_key_and_the_segment_shows_the_rest_spaced` |
-| D14 | Ctrl+arrow segment jumps work on double-pinyin segments as on full pinyin | Crate, existing: `frontends/core/src/segments.rs` `ctrl_arrow_segment_jumps_work_on_double_pinyin_segments` |
+| D12 | With `KeyScheme::Double(flypy)`, a sentence typed as keystrokes is chunked into the same characters as the same sentence typed as full pinyin (the fake engine answers from the expanded letters) | Crate, existing: `frontends/core/src/segments.rs` `flypy_keys_chunk_the_sentence_into_the_same_characters_as_full_pinyin`. Planned: a backend test with real librime (D4 blocker for the rebuild) (retired 2026-12-20: the segment engine and `keys.rs` were removed) |
+| D13 | In double mode, the split of a segment's letters, the alignment with its Han text, and the spaced display use keystroke codes: a half-typed last key stays in the segment (`nih` shows `ni h`), and a complete sentence keeps its segments | Crate, existing: `frontends/core/src/keys.rs` unit tests (sentence split, half-typed tail, invalid tail, alignment, full pinyin unchanged, spaced display); `segments.rs` `a_half_typed_last_syllable_keeps_the_segment_as_one_block`, `backspace_removes_one_key_and_the_segment_shows_the_rest_spaced` (retired 2026-12-20: the segment engine and `keys.rs` were removed) |
+| D14 | Ctrl+arrow segment jumps work on double-pinyin segments as on full pinyin | Crate, existing: `frontends/core/src/segments.rs` `ctrl_arrow_segment_jumps_work_on_double_pinyin_segments` (retired 2026-12-20: the segment engine and `keys.rs` were removed) |
 | D15 | The default scheme is full pinyin: the existing frontend tests pass unchanged, and no user setting selects double pinyin | Crate, existing: the whole `frontends/core` test suite (`cargo test -p pinshuo-frontend-core`). Not yet: a setting and its test (P3) |
 | D16 | A double-pinyin backend reports ready only after its scheme passes the built-in check (a canary, see `backends/wanxiang/README.md`); a scheme that fails to build is not reported ready. A scheme with no canary is logged as not verified | Tests: `backends/wanxiang/tests/real_rime_canary.rs` (real librime, a scheme with no dictionary fails the check) and `known_schemas_are_checked_and_double_pinyin_replays_keystrokes` in `backends/wanxiang/src/main.rs`. Not measured on the owner's data (the live directory is not read for this work); the eval's upstream-data run passes the flypy check |
 
@@ -233,7 +241,7 @@ These tests were checked after being written, by deliberately breaking the code 
 
 ## Problems found by the tests and fixed
 
-1. **A segment of more than 64 letters blocked the background queue.** For an over-long `PinyinResolve`, the Gateway returned `INVALID_REQUEST`; the frontend's resolver treated this error as "the event stream is not registered yet" and retried 20 times (about one second). Each extra letter blocked for another second, and other segments and cancel requests on the same queue were held up. Fix: in `frontends/core/src/segment_resolver.rs`, a segment longer than `MAX_RESOLVE_LETTERS` (64) sends no request.
+1. **(Retired with panel input, 2026-12-20.) A segment of more than 64 letters blocked the background queue.** For an over-long `PinyinResolve`, the Gateway returned `INVALID_REQUEST`; the frontend's resolver treated this error as "the event stream is not registered yet" and retried 20 times (about one second). Each extra letter blocked for another second, and other segments and cancel requests on the same queue were held up. Fix: in `frontends/core/src/segment_resolver.rs`, a segment longer than `MAX_RESOLVE_LETTERS` (64) sends no request.
    The product behaviour was not changed: an over-long segment still only shows letters and is not resolved. Whether to split automatically at 64 letters is a product decision, see below.
 2. **The backend's TCP server did not disable Nagle.** Once a composition exceeded a few hundred letters, every key took an extra 20-plus milliseconds (the 1000-letter test against the fake backend took over 60 seconds; a few seconds with it disabled).
    The Gateway's own listener and its backend connections had long had `TCP_NODELAY` disabled (see the notes in `gateway/src/frontend/transport.rs` and `gateway/src/backend.rs`), but the TCP listeners of the fake backend (`backends/fake/src/server.rs`) and the Wanxiang backend (`backends/wanxiang/src/server.rs`) did not. Now added.
@@ -248,11 +256,13 @@ These tests were checked after being written, by deliberately breaking the code 
 - **The frontend on the synchronous path.** `PinyinController` on the synchronous path (the default path) uses a scripted fake Gateway, which tests routing, not results; results are guarded indirectly by G3 at the Gateway layer.
 - **Random comparison for the multi-pinyin backend path.** `client_multi_pinyin.rs` is still example-style tests. Combinations of multi-backend merging and eviction of slow backends are not compared under random sequences.
 - **TCP listener in `backends/asr`.** It also does not disable Nagle (`backends/asr/src/main.rs`). This round it was not changed: the voice path is not a per-key request, so the impact is small, and no test has measured it. Whether to change it will be decided once there is latency data from the voice side.
-- **Product decision:** in streaming segmented input, when one segment exceeds 64 letters, should it split automatically and tell the user, or keep the current behaviour (show letters only)? Streaming mode can currently only be turned on in code (`PinyinController::set_streaming`), and the adapter layer does not use it yet, so this issue currently affects only frontends with streaming turned on.
+- **Product decision (moot since 2026-12-20, panel input was removed):** in streaming segmented input, when one segment exceeds 64 letters, should it split automatically and tell the user, or keep the current behaviour (show letters only)? Streaming mode can currently only be turned on in code (`PinyinController::set_streaming`), and the adapter layer does not use it yet, so this issue currently affects only frontends with streaming turned on.
 - **Double pinyin (section D).** No D test exists yet. The offline evaluation measures several facts (D1, D4 to D6, D8, D9), but it is a script run by hand, not an automated test.
 - **Tier 2 and 3 predictions** (the downstream backends and the local language model that decision 0022 defers) have no tests, because they are not implemented.
 
 ## Measured long input on the backends (2026-12-10, backends running on this machine)
+
+> Retired 2026-12-20: `PinyinResolve`, `pinyin_segment_deadline_ms` and `long_resolve_probe` were removed together with panel input (decision 0046). The numbers below are kept as measurements; the per-key table and `long_input_probe` still apply.
 
 Both probes are in `gateway/examples/`: `long_input_probe` connects directly to the backend socket and types the same 190-letter test sentence key by key, measuring the time per key and the top candidate; `long_resolve_probe` sends `PinyinResolve` through the Gateway, measuring the time to the first result, the time until all have returned, and whether each path was abandoned. Streaming segment resolution is "reset, replay the whole segment key by key, read the candidates", so the resolution time for a segment of n letters is roughly the sum of the n per-key times. Machine load during measurement was about 4; the numbers are only a rough guide.
 

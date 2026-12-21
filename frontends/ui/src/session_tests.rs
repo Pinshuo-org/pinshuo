@@ -16,7 +16,7 @@ use pinshuo_proto::client::{
 };
 use pinshuo_proto::ui::ui_service_client::UiServiceClient;
 use pinshuo_proto::ui::{
-    frontend_message, helper_message, CandidateCard, CardSegment, DisplayState, ExitStyle, FrontendHello, FrontendMessage, HelperMessage,
+    frontend_message, helper_message, CandidateCard, DisplayState, ExitStyle, FrontendHello, FrontendMessage, HelperMessage,
     Platform, Scene, SceneResult, VoiceChoice, VoiceLane, VoiceOutcome, VoicePanel,
 };
 use pinshuo_proto::UI_PROTOCOL_VERSION;
@@ -195,7 +195,6 @@ fn card_scene(seq: u64) -> Scene {
             }),
             run_text: "今天".into(),
             picked_in_page: None,
-            segments: vec![],
             thumbnails: vec![],
         }),
         ..Default::default()
@@ -963,7 +962,6 @@ fn multi_card(seq: u64, highlight: u32, rows: &[(&str, &[&str])], lanes: Vec<Pin
             }),
             run_text: String::new(),
             picked_in_page: None,
-            segments: vec![],
             thumbnails: vec![],
         }),
         ..Default::default()
@@ -1150,104 +1148,5 @@ async fn eight_pinyin_lanes_stay_inside_the_card() {
         page.total = 9;
     }
     show(&helper, &tx, &mut inbound, second).await;
-}
-
-// ---------------------------------------------------------------------------
-// Segment bar for streaming segmented input (decision 0021)
-// ---------------------------------------------------------------------------
-
-fn seg(text: &str, resolved: bool, focused: bool) -> CardSegment {
-    CardSegment { text: text.into(), resolved, focused }
-}
-
-/// A candidate card with a segment bar: the candidate page of the segment under the caret.
-fn segment_card(seq: u64, segments: Vec<CardSegment>, texts: &[&str]) -> Scene {
-    Scene {
-        seq,
-        card: Some(CandidateCard {
-            preedit: "ni hao".into(),
-            cursor: 6,
-            page: Some(CandidatePage {
-                snapshot: 40 + seq,
-                page_index: 0,
-                page_count: 1,
-                page_size: 5,
-                total: texts.len() as u32,
-                texts: texts.iter().map(|t| t.to_string()).collect(),
-                highlight_in_page: 0,
-                ..Default::default()
-            }),
-            run_text: String::new(),
-            picked_in_page: None,
-            segments,
-            thumbnails: vec![],
-        }),
-        ..Default::default()
-    }
-}
-
-/// A brief wait must not dim the old candidates; only a sustained wait dims them. Only the candidate area below the segment bar is compared.
-#[tokio::test]
-async fn segment_candidates_stay_bright_during_short_waits() {
-    let helper = Helper::spawn_with_env("segment_candidates_stay_bright_during_short_waits", &[("PINSHUO_UI_SNAPSHOT_MS", "60")]).await;
-    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
-    expect_hello(&mut inbound).await;
-    let page = |seq, ready| segment_card(seq, vec![seg("hao", ready, true)], &["好", "号", "浩", "豪", "毫"]);
-    let rows = |seq| {
-        let file = std::fs::File::open(helper.shots.join(format!("scene-{seq}.png"))).unwrap();
-        let mut reader = png::Decoder::new(std::io::BufReader::new(file)).read_info().unwrap();
-        let mut buf = vec![0; reader.output_buffer_size()];
-        let info = reader.next_frame(&mut buf).unwrap();
-        buf[info.buffer_size() / 2..info.buffer_size()].to_vec()
-    };
-    show(&helper, &tx, &mut inbound, page(1, true)).await;
-    tokio::time::sleep(Duration::from_millis(1000)).await;
-    show(&helper, &tx, &mut inbound, page(2, true)).await;
-    show(&helper, &tx, &mut inbound, page(3, false)).await;
-    assert!(rows(2) == rows(3), "candidates should not dim during a brief wait");
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    show(&helper, &tx, &mut inbound, page(4, false)).await;
-    assert!(rows(2) != rows(4), "old candidates should dim during a sustained wait");
-}
-
-/// Segments with a result show the chosen text, segments without one show pinyin; the segment under the caret is highlighted; the segments the UI receives match what the frontend sent, in the same order.
-#[tokio::test]
-async fn the_segment_strip_reaches_the_card_in_order() {
-    let helper = Helper::spawn("the_segment_strip_reaches_the_card_in_order").await;
-    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
-    expect_hello(&mut inbound).await;
-
-    let segments = vec![seg("你", true, false), seg("hao", false, true), seg("ma", false, false)];
-    let state = show(&helper, &tx, &mut inbound, segment_card(1, segments, &["好", "号", "浩"])).await;
-    assert_eq!(
-        state["segments"],
-        json!([
-            {"text": "你", "resolved": true, "focused": false},
-            {"text": "hao", "resolved": false, "focused": true},
-            {"text": "ma", "resolved": false, "focused": false},
-        ])
-    );
-
-    // Caret moves to the first segment, and the second segment has a result: same segment bar, highlight moved.
-    let segments = vec![seg("你", true, true), seg("好", true, false), seg("ma", false, false)];
-    let state = show(&helper, &tx, &mut inbound, segment_card(2, segments, &["你", "尼", "泥"])).await;
-    assert_eq!(state["segments"][0]["focused"], true);
-    assert_eq!(state["segments"][1]["text"], "好");
-
-    // A synchronous composition card has no segment bar.
-    let state = show(&helper, &tx, &mut inbound, card_scene(3)).await;
-    assert_eq!(state["segments"], Value::Null);
-}
-
-/// Too many segments to fit: no crash, still rendered (horizontal scrolling is handled by the UI).
-#[tokio::test]
-async fn a_very_long_segment_strip_still_renders() {
-    let helper = Helper::spawn("a_very_long_segment_strip_still_renders").await;
-    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
-    expect_hello(&mut inbound).await;
-    let mut segments: Vec<CardSegment> = (0..40).map(|i| seg(&format!("字{i}"), true, false)).collect();
-    segments[39].focused = true;
-    let state = show(&helper, &tx, &mut inbound, segment_card(1, segments, &["好"])).await;
-    assert_eq!(state["segments"].as_array().map(Vec::len), Some(40));
 }
 

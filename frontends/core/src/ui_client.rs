@@ -199,8 +199,6 @@ pub struct UiHandlers {
     pub choice_picked: Option<ChoiceHandler>,
     /// `(scene_seq, index)`: while recognition is still in progress, the user mouse-clicked lane `index` of the comparison panel (lane view). `index` has the same order as `VoicePanel.lanes`. Only given to the subscriber that currently owns the panel.
     pub lane_picked: Option<ChoiceHandler>,
-    /// `(scene_seq, index)`: the user mouse-clicked segment `index` of the candidate card's segment bar. Only given to the subscriber that currently owns the panel.
-    pub segment_picked: Option<ChoiceHandler>,
     /// `(scene_seq, index_in_page, snapshot)`: the user mouse-clicked a candidate on the candidate card. Only given to the subscriber that currently owns the panel.
     pub candidate_picked: Option<CandidateHandler>,
     /// The helper became unusable; the argument is a fixed string with no input content. Received at the end of every connection (including failed ones).
@@ -447,7 +445,6 @@ struct State {
     helper_toolbar: bool,
     helper_settings: bool,
     helper_tray: bool,
-    helper_segment_pick: bool,
     have_overview: bool,
     overview: ServiceOverview,
     /// Subscriber that reports "Pinshuo is the current input method".
@@ -539,13 +536,6 @@ impl UiClient {
     pub fn supports_tray(&self) -> bool {
         let state = lock(&self.inner.state);
         state.usable && state.helper_tray
-    }
-
-    /// The helper can let a candidate card with a segment bar be picked with the mouse (`HelperFeatures.segment_pick`). An old helper does not report it:
-    /// streaming segmented input still works with the keyboard; the segment bar on the card just cannot be clicked.
-    pub fn supports_segment_pick(&self) -> bool {
-        let state = lock(&self.inner.state);
-        state.usable && state.helper_segment_pick
     }
 
     /// The helper can also place the card by the caret rectangle (`HelperFeatures.caret_follow`). The candidate card requires it: the system candidate window the card replaces follows the caret,
@@ -777,7 +767,6 @@ impl Inner {
                 state.helper_toolbar = false;
                 state.helper_settings = false;
                 state.helper_tray = false;
-                state.helper_segment_pick = false;
                 state.toolbar_sent = false;
                 state.settings_pending = false; // this connection did not deliver it (failed or dropped): discard, so it does not pop up much later
                 state.link = None;
@@ -874,7 +863,6 @@ impl Inner {
                         state.helper_toolbar = features.toolbar;
                         state.helper_settings = features.settings_panel;
                         state.helper_tray = features.tray;
-                        state.helper_segment_pick = features.segment_pick;
                         // After reconnecting, re-send the current toolbar state; a pending "open settings" is sent now (the message goes into the queue and the write task sends it after handshake confirmation).
                         self.push_toolbar_locked(&mut state, true);
                         self.push_overview_locked(&state); // tray: after reconnect, re-send the latest status
@@ -946,18 +934,6 @@ impl Inner {
                         }));
                     }
                 }
-                Some(HelperBody::SegmentPicked(picked)) => {
-                    if let Some((subscription, poster)) = self.owner_target() {
-                        let (scene_seq, index) = (picked.scene_seq, picked.index);
-                        poster(Box::new(move || {
-                            with_handlers(subscription, |h| {
-                                if let Some(segment_picked) = &h.segment_picked {
-                                    segment_picked(scene_seq, index);
-                                }
-                            })
-                        }));
-                    }
-                }
                 Some(HelperBody::CandidatePicked(picked)) => {
                     if let Some((subscription, poster)) = self.owner_target() {
                         let (scene_seq, index, snapshot) = (picked.scene_seq, picked.index_in_page, picked.snapshot);
@@ -984,7 +960,6 @@ impl Inner {
             state.helper_toolbar = false;
             state.helper_settings = false;
             state.helper_tray = false;
-            state.helper_segment_pick = false;
             state.toolbar_sent = false;
         }
         // inbound and out_tx are destroyed when the function returns: the request stream ends, the response stream is cancelled, and the helper side sees the stream end.

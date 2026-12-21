@@ -12,9 +12,9 @@ use pinshuo_proto::client::{CandidatePage, PageDirection, SpeechPhase};
 use pinshuo_proto::ui::ui_service_client::UiServiceClient;
 use pinshuo_proto::ui::ui_service_server::{UiService, UiServiceServer};
 use pinshuo_proto::ui::{
-    frontend_message, helper_message, Appearance, CandidateCard, CandidatePicked, CardSegment, DisplayState,
+    frontend_message, helper_message, Appearance, CandidateCard, CandidatePicked, DisplayState,
     ExitStyle, FrontendHello, FrontendMessage, HelperFeatures, HelperHello, HelperMessage,
-    LanePicked, Platform, Scene, SceneResult, SegmentPicked, VoiceOutcome, VoicePanel,
+    LanePicked, Platform, Scene, SceneResult, VoiceOutcome, VoicePanel,
 };
 use pinshuo_proto::{FILE_DESCRIPTOR_SET, UI_PROTOCOL_VERSION};
 use prost::Message;
@@ -52,10 +52,8 @@ const FROZEN_MESSAGES: &[(&str, &[(&str, i32, &str)])] = &[
     ),
     (
         "CandidateCard",
-        &[("preedit", 1, "string"), ("cursor", 2, "uint32"), ("page", 3, "CandidatePage"), ("run_text", 4, "string"), ("picked_in_page", 5, "uint32"), ("segments", 6, "repeated CardSegment"), ("thumbnails", 7, "repeated string")],
+        &[("preedit", 1, "string"), ("cursor", 2, "uint32"), ("page", 3, "CandidatePage"), ("run_text", 4, "string"), ("picked_in_page", 5, "uint32"), ("thumbnails", 7, "repeated string")],
     ),
-    ("CardSegment", &[("text", 1, "string"), ("resolved", 2, "bool"), ("focused", 3, "bool")]),
-    ("SegmentPicked", &[("scene_seq", 1, "uint64"), ("index", 2, "uint32")]),
     ("LanePicked", &[("scene_seq", 1, "uint64"), ("index", 2, "uint32")]),
     (
         "VoicePanel",
@@ -85,7 +83,6 @@ const FROZEN_MESSAGES: &[(&str, &[(&str, i32, &str)])] = &[
             ("candidate_picked", 3, "CandidatePicked"),
             ("page_requested", 4, "PageRequested"),
             ("cancel_requested", 5, "CancelRequested"),
-            ("segment_picked", 7, "SegmentPicked"),
             ("lane_picked", 8, "LanePicked"),
         ],
     ),
@@ -100,7 +97,6 @@ const FROZEN_MESSAGES: &[(&str, &[(&str, i32, &str)])] = &[
             ("locates_system_popup", 5, "bool"),
             ("toolbar", 6, "bool"),
             ("settings_panel", 7, "bool"),
-            ("segment_pick", 9, "bool"),
         ],
     ),
     ("SceneResult", &[("seq", 1, "uint64"), ("state", 2, "DisplayState"), ("failure", 3, "DisplayFailure")]),
@@ -269,7 +265,7 @@ impl UiService for FakeHelper {
                         let hello = HelperHello {
                             protocol_version: UI_PROTOCOL_VERSION,
                             helper_version: "test".into(),
-                            features: Some(HelperFeatures { overlay: true, caret_follow: true, mouse_pick: true, animation: true, locates_system_popup: true, toolbar: true, settings_panel: true, tray: true, segment_pick: true }),
+                            features: Some(HelperFeatures { overlay: true, caret_follow: true, mouse_pick: true, animation: true, locates_system_popup: true, toolbar: true, settings_panel: true, tray: true }),
                         };
                         let _ = tx.send(Ok(HelperMessage { message: Some(helper_message::Message::Hello(hello)) })).await;
                     }
@@ -331,7 +327,7 @@ async fn scene_roundtrip_over_loopback() {
         preferred: pinshuo_proto::client::PreferredReason::Anchor as i32,
         picture_ids: vec![],
     };
-    let card = CandidateCard { preedit: "ni'hao".into(), cursor: 6, page: Some(page), run_text: "今天".into(), picked_in_page: Some(0), segments: vec![], thumbnails: vec![] };
+    let card = CandidateCard { preedit: "ni'hao".into(), cursor: 6, page: Some(page), run_text: "今天".into(), picked_in_page: Some(0), thumbnails: vec![] };
     let voice = VoicePanel {
         phase: SpeechPhase::Recognizing as i32,
         level: 0.5,
@@ -444,24 +440,13 @@ fn optional_fields_distinguish_unset_from_default() {
     assert_eq!(decoded.picked_in_page, Some(0));
     assert_eq!(CandidateCard::default().picked_in_page, None);
 
-    // Segment bar for streaming segmented input: old cards have no segments (they decode as empty); cards with segments round-trip as they are.
-    assert!(CandidateCard::default().segments.is_empty());
-    let card = CandidateCard {
-        preedit: "ni hao".into(),
-        segments: vec![
-            CardSegment { text: "你".into(), resolved: true, focused: false },
-            CardSegment { text: "hao".into(), resolved: false, focused: true },
-        ],
-        ..Default::default()
-    };
-    let decoded = CandidateCard::decode(card.encode_to_vec().as_slice()).unwrap();
-    assert_eq!(decoded.segments, card.segments);
-    let msg = HelperMessage { message: Some(helper_message::Message::SegmentPicked(SegmentPicked { scene_seq: 7, index: 1 })) };
-    let decoded = HelperMessage::decode(msg.encode_to_vec().as_slice()).unwrap();
-    assert_eq!(decoded, msg);
+    // The segment bar was removed (2026-12-20): numbers 6 of CandidateCard, 7 of HelperMessage and 9 of HelperHello are reserved. A card from an old frontend that still
+    // carries field 6 decodes as an unknown field and is ignored, so the helper does not fail on it.
+    let mut old_card = CandidateCard { preedit: "ni hao".into(), ..Default::default() }.encode_to_vec();
+    old_card.extend([0x32, 0x02, 0x0a, 0x00]); // field 6, length-delimited, one empty CardSegment
+    assert_eq!(CandidateCard::decode(old_card.as_slice()).unwrap().preedit, "ni hao");
     let msg = HelperMessage { message: Some(helper_message::Message::LanePicked(LanePicked { scene_seq: 9, index: 1 })) };
     let decoded = HelperMessage::decode(msg.encode_to_vec().as_slice()).unwrap();
     assert_eq!(decoded, msg);
-    assert!(!HelperFeatures::default().segment_pick);
     let _ = PageDirection::Next;
 }

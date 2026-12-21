@@ -6,7 +6,6 @@ Latency measurement program. Connects to the Gateway over the client protocol ([
 | --- | --- |
 | `rtt(GetCapabilities)` | Round trip of an empty request; covers only transport and the Gateway's minimal processing, so it is the lower bound |
 | `key <pinyin>` | In synchronous composition, each letter key from sending `PinyinKey` to receiving the reply. Reported in three rows: each key, first key, last key |
-| `resolve <pinyin>` | In segmented streaming input, from sending `PinyinResolve` until `PinyinEvents` delivers the first result and the last result (`done`) |
 
 It also lists the participation rate of each pinyin backend in the per-key replies (`ACTIVE/appearances`). With several backends, each key waits for the participating ones, so the slowest lane sets the number for that row;
 when latency is high, check here first to see which lane is holding it up. Candidate text is never printed, only timings, counts and engine ids.
@@ -35,7 +34,7 @@ cargo run --release -p pinshuo-latency -- unix:/run/user/1000/pinshuo/wanxiang.s
 | `rtt(GetHealth)` | Round trip of an empty request; does not go through the input method, so it is the lower bound |
 | `key <pinyin>` | Each letter key from sending `PinyinKey` to receiving the reply; reported as each key, first key, last key |
 
-The output ends with the health status and the average number of candidates in the per-key replies. Segmented parsing (`resolve`) is not measured. It occupies one backend session, `latency-engine`, which is reset at the end of each round and at exit; only letter keys are sent: no word selection, no commit, and the user lexicon is not written. If the backend is not ready, it exits with an error right away.
+The output ends with the health status and the average number of candidates in the per-key replies. The old `resolve` measurement (segmented streaming input) was removed on 2026-12-20 together with `PinyinResolve`. It occupies one backend session, `latency-engine`, which is reset at the end of each round and at exit; only letter keys are sent: no word selection, no commit, and the user lexicon is not written. If the backend is not ready, it exits with an error right away.
 
 The numbers measured this way belong to "this lane itself": for the same backend, the per-key figure in the Gateway is set by the slowest participating lane; a direct figure lower than that means the slowness is in another lane or in fusion.
 
@@ -52,8 +51,6 @@ The two machines have different hardware and the numbers are not normalized; the
 | rtt | 0.08 | 0.4 to 0.5 |
 | Per key (all 4 lanes participating) | 51 | 136 to 145 |
 | Per key (slowest lane dropped, 3 lanes) | | 27 |
-| resolve first result | 114 to 118 | 193 to 275 |
-| resolve done | 354 | 360 to 389 |
 
 - Transport is not the bottleneck: the Windows round trip is 0.5 ms, less than 0.5 ms more than Linux.
 - Per-key latency is set by the slowest participating backend. On Windows, when the slowest lane participates it is around 140 ms; once the Gateway drops it, it falls to 27 ms, lower than Linux's 51 ms;

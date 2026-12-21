@@ -22,8 +22,6 @@ use pinshuo_proto::client::client_service_server::{ClientService, ClientServiceS
 use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::{mpsc, oneshot, Notify};
 
-/// Maximum length of one run of letters the real Gateway accepts (`MAX_LETTERS` in `gateway/src/frontend/pinyin_segments.rs`).
-pub const RESOLVE_MAX_LETTERS: usize = 64;
 use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream, UnixListenerStream};
 use tonic::{Request, Response, Status};
 
@@ -113,19 +111,12 @@ pub struct Call {
     pub field_kind: i32,
     /// `SpeechPress`: the translation direction the press carried (decision 0066); empty is off.
     pub translate: String,
-    /// `PinyinResolve`, `PinyinResolveCancel`: segment number, revision number, letters, and the old revision number it displaced.
-    pub segment_id: u64,
-    pub revision: u64,
-    pub letters: String,
-    pub supersedes: u64,
     /// Arrival sequence number, starting from 1, across all methods; used to assert ordering.
     pub seq: u64,
     /// `PinyinKey`: the input context carried in the request (decision 0022).
     pub context: Option<pb::InputContext>,
     /// `PinyinReset`: whether it carried the "count of the last commit to undo" (decision 0037).
     pub retract: bool,
-    /// `PinyinReportSelections`: the segments the person picked (decision 0054).
-    pub reported: Vec<pb::SelectedSegment>,
 }
 
 struct EventQueue<E> {
@@ -198,9 +189,6 @@ pub struct State {
     pub pinyin_page: Script<pb::PinyinPageResponse>,
     pub pinyin_select: Script<pb::PinyinSelectResponse>,
     pub pinyin_reset: Script<pb::PinyinResetResponse>,
-    /// Script for `PinyinResolve` replies: when the queue is empty it defaults to answering "received" (segmented input sends one request per letter, too verbose to script one by one);
-    /// to simulate a failure, push one first. `PinyinResolveCancel` always answers success.
-    pub pinyin_resolve: Script<pb::PinyinResolveResponse>,
     pub speech_press: Script<pb::SpeechPressResponse>,
     pub speech_release: Script<pb::SpeechReleaseResponse>,
     pub speech_cancel: Script<pb::SpeechCancelResponse>,
@@ -444,72 +432,8 @@ impl ClientService for Service {
         self.0.answer("PinyinReset", &self.0.pinyin_reset).await
     }
 
-    async fn pinyin_resolve(
-        &self,
-        request: Request<pb::PinyinResolveRequest>,
-    ) -> Result<Response<pb::PinyinResolveResponse>, Status> {
-        let req = request.into_inner();
-        let letters_len = req.letters.len();
-        let letters_ascii_alpha = req.letters.bytes().all(|b| b.is_ascii_alphabetic());
-        self.0.record(Call {
-            method: "PinyinResolve".into(),
-            session_id: req.session_id,
-            segment_id: req.segment_id,
-            revision: req.revision,
-            letters: req.letters,
-            supersedes: req.supersedes,
-            ..Default::default()
-        });
-        if self.0.pinyin_resolve.len() == 0 {
-            // Same as the real Gateway (`gateway/src/frontend/pinyin_segments.rs`): a segment may only be 1 to 64 a-z.
-            let valid = (1..=RESOLVE_MAX_LETTERS).contains(&letters_len) && letters_ascii_alpha;
-            let outcome = if valid {
-                pb::pinyin_resolve_response::Outcome::Accepted(())
-            } else {
-                pb::pinyin_resolve_response::Outcome::Error(pb::ClientError {
-                    code: pb::ClientErrorCode::InvalidRequest as i32,
-                    message: "段的字母只能是 a 到 z,长度 1 到 64".into(),
-                })
-            };
-            return Ok(Response::new(pb::PinyinResolveResponse {
-                outcome: Some(outcome),
-            }));
-        }
-        self.0.answer("PinyinResolve", &self.0.pinyin_resolve).await
-    }
 
-    async fn pinyin_resolve_cancel(
-        &self,
-        request: Request<pb::PinyinResolveCancelRequest>,
-    ) -> Result<Response<pb::PinyinResolveCancelResponse>, Status> {
-        let req = request.into_inner();
-        self.0.record(Call {
-            method: "PinyinResolveCancel".into(),
-            session_id: req.session_id,
-            segment_id: req.segment_id,
-            revision: req.revision,
-            ..Default::default()
-        });
-        Ok(Response::new(pb::PinyinResolveCancelResponse {
-            outcome: Some(pb::pinyin_resolve_cancel_response::Outcome::Result(())),
-        }))
-    }
 
-    async fn pinyin_report_selections(
-        &self,
-        request: Request<pb::PinyinReportSelectionsRequest>,
-    ) -> Result<Response<pb::PinyinReportSelectionsResponse>, Status> {
-        let req = request.into_inner();
-        self.0.record(Call {
-            method: "PinyinReportSelections".into(),
-            session_id: req.session_id,
-            reported: req.segments,
-            ..Default::default()
-        });
-        Ok(Response::new(pb::PinyinReportSelectionsResponse {
-            outcome: Some(pb::pinyin_report_selections_response::Outcome::Result(())),
-        }))
-    }
 
     async fn speech_press(
         &self,

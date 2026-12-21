@@ -35,7 +35,7 @@ The text arrives later when translation is on: the Gateway waits for the online 
 
 ## Pinyin backend preference
 
-`PinyinKeyRequest.pinyin_engines` (field 4) and `PinyinResolveRequest.pinyin_engines` (field 6), new and optional, are the pinyin backend ids this composition wants to use (that is, the ids of `pinyin_engines` in `gateway.toml`).
+`PinyinKeyRequest.pinyin_engines` (field 4), new and optional, is the pinyin backend ids this composition wants to use (that is, the ids of `pinyin_engines` in `gateway.toml`).
 The rules are the same as the speech preference above: an empty list means no preference; it only takes effect with multiple pinyin backends configured, the intersection of configuration and preference is taken and the configuration order is kept; if the intersection is empty, the preference is ignored.
 There is one more rule: if all the backends in the intersection fail to connect while others can, the preference is also ignored, so that input is never interrupted by a preference. Synchronous composition only adopts the preference on the first key of a composition; the next composition uses the new one. See `docs/decisions/0025-pinyin-engine-preference.md`.
 
@@ -57,24 +57,9 @@ With multiple pinyin backends (two or more `pinyin_engines`), the Gateway can le
 - Sensitive input fields (passwords, etc.): on the first key of the composition the frontend sends `InputContext{field_kind: SENSITIVE}`, **with only the type**, without `app_id` and `before_cursor`, whether or not context is collected. When the Gateway sees it, the whole composition is not learned (also honored when `context_rerank = false`). Decision 0022's original "send nothing for sensitive input fields" was changed on this basis to "send only the type".
 - Supplemented candidates: in `CandidatePage.sources`, their `engine_ids` is empty (no engine gave them). The frontend must not assume every candidate has a source when drawing sources; selecting one works like any other candidate with `PinyinSelect` or a number key, and the Gateway commits it itself and has each engine align to the remaining pinyin.
 
-## Streaming segmented input (`PinyinResolve`, `PinyinResolveCancel`, `PinyinEvents.segment_resolved`, decision 0021)
+## Removed: streaming segmented input
 
-The frontend itself keeps the segments, cursor and selection; the Gateway only answers "which candidates does this string of letters have". The flow:
-
-1. First open `PinyinEvents` (without it, `PinyinResolve` returns `INVALID_REQUEST`; the stream has a registration delay on the Gateway side, so the frontend waits a little and retries on this error).
-2. `PinyinResolve(session_id, segment_id, revision, letters, supersedes)`: `letters` contains only a to z, length 1 to 64. It returns "received" immediately and does not wait for the backend. A higher revision for the same segment aborts the old revision still in progress; `PinyinResolveCancel` cancels a revision.
-3. Results arrive via `segment_resolved` on `PinyinEvents`; the same (segment, revision) may be pushed several times: the backend that answers first gives candidates first, and the others, when they arrive, merge into a better result; the one with `done` true is the last. `snapshot` increases monotonically across the whole Gateway, and for the same revision the frontend only adopts the result with the higher snapshot. Candidates in `texts` that match the whole string of letters come before candidates that consume only a prefix; both kinds may appear. `consumed` (field 7, optional) is the same length as `texts`; each item is the number of letters consumed when that candidate is selected. Those less than the letter count of this segment consume only a prefix, and the frontend must parse the remaining letters next (decision 0047). If the length mismatches, it is missing, or an item is 0 or exceeds the letter count, the whole thing is treated as a whole segment. `lanes` shows who gave results and who did not catch up.
-4. Synchronous composition (`PinyinKey`, `PinyinSelect`, etc.) is unrelated; do not mix them in the same session.
-
-The Gateway queues work per backend and runs only one task at a time; secondary backends are time-limited by `pinyin_segment_deadline_ms`, and those that keep falling behind are evicted from the queue (`pinyin_evict_*`, see `deploy/gateway.example.toml`). Logs contain no pinyin or candidate text.
-
-## Reporting picked segments (`PinyinReportSelections`, decision 0054)
-
-When a segmented composition is committed, the frontend reports every segment that was committed (picked ones with their rank, the others at rank 0), so the Gateway can record them as decisions (only when decision export is on and the session is not `no_learn`; otherwise they are dropped).
-
-- `PinyinReportSelections(session_id, segments)`; each `SelectedSegment` has `letters` (a to z, 1 to 64), the chosen `text` (1 to 256 bytes), `consumed`, the `rank` in the list that was shown, and up to 10 candidates `shown`. At most 64 segments. A request that breaks a limit is rejected whole with `INVALID_REQUEST`.
-- Fire-and-forget: send once, do not retry, never wait for it before going on. Esc, raw-letter commits and segments without text are not reported.
-- The reply is `Empty`, or `ClientError` (an unknown or closed session is `UNKNOWN_SESSION`). The text is used for the event only; it is never logged and the records API never returns it.
+`PinyinResolve`, `PinyinResolveCancel`, `PinyinReportSelections` and `PinyinEvents.segment_resolved` (decisions 0021, 0046, 0047, 0054) were removed on 2026-12-20 together with the frontend's panel input. Their messages are gone; the field number 5 of `PinyinEvent` and its name are reserved. `PinyinDecision.from_segments` in `protocol/ingest/` stays, because stored decision events carry it.
 
 ## Selection rate records (`EngineRecord`)
 

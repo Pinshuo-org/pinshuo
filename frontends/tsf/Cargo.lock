@@ -629,7 +629,6 @@ dependencies = [
  "pinshuo-chain",
  "pinshuo-config",
  "pinshuo-proto",
- "pinshuo-scheme",
  "pinshuo-symbols",
  "tokio",
  "tokio-stream",

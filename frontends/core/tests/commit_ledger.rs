@@ -10,7 +10,7 @@ mod voice_rig;
 use std::fs;
 use std::path::Path;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use pinshuo_frontend_core::commit_ledger::{
     commit_text, records_in, CommitKind, CommitLedger, MAX_CODE_POINTS, MAX_ENTRIES,
@@ -20,13 +20,12 @@ use pinshuo_proto::client as pb;
 use pinshuo_proto::client::{InputFieldKind, PinyinOutcome as Out};
 use pinshuo_symbols::{PunctStyle, SymbolMode, SymbolWidth};
 
-use common::host::{key_ok, open_ok, result, Ctx};
+use common::host::{key_ok, result, Ctx};
 use voice_rig::{
     ev_draft, ev_final, push_close_session, push_open_session, push_speech_press_ok,
     push_speech_release_ok, Rig,
 };
 
-const WAIT: Duration = Duration::from_secs(5);
 
 fn now() -> Instant {
     Instant::now()
@@ -69,7 +68,6 @@ fn entries_keep_order_and_kind() {
     let mut ledger = CommitLedger::new();
     assert!(ledger.record(CommitKind::Pinyin, InputFieldKind::Normal, "你", now()));
     assert!(ledger.record(CommitKind::Symbol, InputFieldKind::Normal, "，", now()));
-    assert!(ledger.record(CommitKind::Panel, InputFieldKind::Normal, "你好", now()));
     assert!(ledger.record(
         CommitKind::Voice,
         InputFieldKind::Normal,
@@ -78,14 +76,13 @@ fn entries_keep_order_and_kind() {
     ));
 
     let texts: Vec<&str> = ledger.iter().map(|e| e.text()).collect();
-    assert_eq!(texts, ["你", "，", "你好", "语音（后缀）"], "oldest first");
+    assert_eq!(texts, ["你", "，", "语音（后缀）"], "oldest first");
     let kinds: Vec<CommitKind> = ledger.iter().map(|e| e.kind()).collect();
     assert_eq!(
         kinds,
         [
             CommitKind::Pinyin,
             CommitKind::Symbol,
-            CommitKind::Panel,
             CommitKind::Voice
         ]
     );
@@ -142,7 +139,7 @@ fn code_points_are_capped_at_256_chars_not_bytes() {
     let mut ledger = CommitLedger::new();
     for _ in 0..9 {
         assert!(ledger.record(
-            CommitKind::Panel,
+            CommitKind::Pinyin,
             InputFieldKind::Normal,
             &"字".repeat(30),
             now()
@@ -287,28 +284,6 @@ fn each_commit_site_records_its_kind() {
             .text(),
         "，"
     );
-
-    // Panel input (streaming segmented input): "ni hao", choose the second candidate of "hao", then Enter commits "你号".
-    let c = Ctx::new();
-    c.gw.open_session.push(open_ok("s-1"));
-    c.ctl
-        .set_input_context(Some(context(InputFieldKind::Normal)));
-    assert!(c.ctl.set_streaming(true));
-    type_text(&c, "ni hao");
-    let ni = resolve_of(&c, "ni");
-    let hao = resolve_of(&c, "hao");
-    c.gw.push_pinyin_event(resolved(ni.0, ni.1, 1, &["你", "尼", "泥"]));
-    c.gw.push_pinyin_event(resolved(hao.0, hao.1, 2, &["好", "号", "浩"]));
-    assert!(c
-        .host
-        .pump_until(WAIT, || c.ctl.view().page.texts == ["好", "号", "浩"]));
-    assert!(c.press("2"));
-    assert!(c.press("Return"));
-    assert_eq!(*c.host.commits.borrow(), vec!["你号".to_string()]);
-    let ledger = c.session.ledger();
-    let last = ledger.last().expect("the panel commit is recorded");
-    assert_eq!((last.text(), last.kind()), ("你号", CommitKind::Panel));
-    assert_eq!(ledger.len(), 1, "one commit, one entry");
 }
 
 #[test]
@@ -484,13 +459,11 @@ fn voice_commits_are_recorded_as_committed() {
 // ---------------------------------------------------------------------------
 
 /// Every call into the framework's commit (`.commit(`) in the core source is one of the known calls, and each of them goes through `commit_text`.
-/// `segment_input.rs` calls the streaming host (a `PinyinHost`), which records; it is the only exception and is listed by name.
 #[test]
 fn every_commit_call_goes_through_the_helper() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let helper_closure = "commit_text(&";
     let mut through_helper = 0;
-    let mut exceptions = 0;
     for entry in fs::read_dir(&src).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().and_then(|e| e.to_str()) != Some("rs") {
@@ -510,71 +483,13 @@ fn every_commit_call_goes_through_the_helper() {
                     "{where_}: the framework commit is not inside commit_text"
                 );
                 through_helper += 1;
-            } else if name == "segment_input.rs"
-                && line.contains("Effect::Commit(text) => self.host.commit(&text)")
-            {
-                exceptions += 1;
             } else {
                 panic!("{where_}: a commit call that does not go through commit_text: {line}");
             }
         }
     }
     assert_eq!(
-        through_helper, 4,
-        "pinyin apply, symbol, streaming host, voice"
+        through_helper, 3,
+        "pinyin apply, symbol, voice"
     );
-    assert_eq!(
-        exceptions, 1,
-        "segment_input's effect, which calls the streaming host"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Helpers for the panel path (copied from streaming_pinyin.rs, which keeps its own)
-// ---------------------------------------------------------------------------
-
-fn type_text(c: &Ctx, text: &str) {
-    for ch in text.chars() {
-        let name = if ch == ' ' {
-            "space".to_string()
-        } else {
-            ch.to_string()
-        };
-        assert!(c.press(&name), "key {name} should be consumed");
-    }
-}
-
-fn resolve_of(c: &Ctx, letters: &str) -> (u64, u64) {
-    assert!(
-        c.host.pump_until(WAIT, || c
-            .gw
-            .calls_of("PinyinResolve")
-            .iter()
-            .any(|r| r.letters == letters)),
-        "{letters} request should arrive"
-    );
-    let call =
-        c.gw.calls_of("PinyinResolve")
-            .into_iter()
-            .rev()
-            .find(|r| r.letters == letters)
-            .expect("a request exists");
-    (call.segment_id, call.revision)
-}
-
-fn resolved(segment_id: u64, revision: u64, snapshot: u64, texts: &[&str]) -> pb::PinyinEvent {
-    pb::PinyinEvent {
-        seq: 0,
-        event: Some(pb::pinyin_event::Event::SegmentResolved(
-            pb::PinyinSegmentResolved {
-                segment_id,
-                revision,
-                snapshot,
-                texts: texts.iter().map(|t| t.to_string()).collect(),
-                lanes: Vec::new(),
-                consumed: Vec::new(),
-                done: true,
-            },
-        )),
-    }
 }

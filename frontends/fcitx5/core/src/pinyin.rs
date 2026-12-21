@@ -24,15 +24,6 @@ pub const MOD_CTRL: u32 = 0x04;
 pub const MOD_ALT: u32 = 0x08;
 pub const MOD_SUPER: u32 = 0x40;
 
-/// Keys that jump between segments during a panel-input composition (decision 0046): only Ctrl with ← or →. Other Ctrl keys are still handed back to the application.
-pub fn is_segment_jump(sym: u32, raw_states: u32, is_release: bool) -> bool {
-    const KEY_LEFT: u32 = 0xff51;
-    const KEY_RIGHT: u32 = 0xff53;
-    !is_release
-        && raw_states & (MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_SUPER) == MOD_CTRL
-        && matches!(sym, KEY_LEFT | KEY_RIGHT)
-}
-
 /// This key event is not passed to the pinyin controller (handed straight back to the application).
 pub fn blocks_pinyin(sym: u32, raw_states: u32, is_release: bool) -> bool {
     is_release
@@ -79,10 +70,6 @@ impl Pinyin {
         image_paste::note_key(sym, raw_states, is_release);
         if self.image_trigger(sym, raw_states, is_release) {
             return true;
-        }
-        if is_segment_jump(sym, raw_states, is_release) {
-            // Only useful within a panel-input composition; when the controller is not in such a composition this returns false and the key is handed back to the application.
-            return self.controller.key_with_ctrl(sym);
         }
         if blocks_pinyin(sym, raw_states, is_release) {
             return false;
@@ -170,21 +157,6 @@ mod tests {
         for sym in [0x4eu32, 0x6e, 0x31, 0xff09, 0xff51, 0xff0d] {
             assert!(blocks_pinyin(sym, MOD_SHIFT, false), "{sym:#x}");
         }
-    }
-
-    #[test]
-    fn only_plain_ctrl_left_and_right_are_segment_jumps() {
-        assert!(is_segment_jump(0xff51, MOD_CTRL, false));
-        assert!(
-            is_segment_jump(0xff53, MOD_CTRL | 0x10, false),
-            "lock bits such as NumLock are not modifiers"
-        );
-        assert!(!is_segment_jump(0xff51, MOD_CTRL | MOD_SHIFT, false));
-        assert!(!is_segment_jump(0xff51, MOD_CTRL | MOD_ALT, false));
-        assert!(!is_segment_jump(0xff51, 0, false));
-        assert!(!is_segment_jump(0xff51, MOD_CTRL, true), "release is not handled");
-        assert!(!is_segment_jump(0xff52, MOD_CTRL, false), "Ctrl+Up is not a jump");
-        assert!(!is_segment_jump(0x61, MOD_CTRL, false), "Ctrl+A is handed back to the application");
     }
 
     #[test]

@@ -35,11 +35,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pinshuo_proto::client::{CandidatePage, CandidateSources, PinyinLane, PinyinLaneState};
-use pinshuo_proto::ui::{CandidateCard, CardSegment, DisplayFailure, DisplayState, ExitStyle, Placement, Platform, Rect, Scene};
+use pinshuo_proto::ui::{CandidateCard, DisplayFailure, DisplayState, ExitStyle, Placement, Platform, Rect, Scene};
 
 use crate::candidate_ui::custom_candidates_enabled;
 use crate::host::{TimerHandle, UiHost};
-use crate::types::{CandidatePageView, CardPick, CaretRect, PinyinView, SegmentChip};
+use crate::types::{CandidatePageView, CaretRect, PinyinView};
 use crate::ui_client::{UiClient, UiHandlers, SCENE_RESULT_TIMEOUT};
 
 /// The time the running total stays on the helper process between two words (same as the helper's LINGER); also the idle limit of one round of input.
@@ -50,7 +50,6 @@ struct Content {
     preedit: String,
     cursor: u32,
     page: CandidatePageView,
-    segments: Vec<SegmentChip>,
     between_words: bool,
 }
 
@@ -77,8 +76,6 @@ struct Shared {
     ui: Option<Arc<UiClient>>,
     system_ui_changed: Box<dyn Fn()>,
     state: RefCell<State>,
-    /// Destination for mouse selections (the controller registers it during streaming segmented input); if none, selections are ignored.
-    picker: RefCell<Option<Rc<dyn Fn(CardPick)>>>,
 }
 
 /// The candidate card view. One per input context.
@@ -91,7 +88,7 @@ impl CardView {
     /// (SHOWN, timeout, failure, stream break), and the controller must redraw the system UI.
     pub fn new(host: Rc<dyn UiHost>, ui: Option<Arc<UiClient>>, system_ui_changed: impl Fn() + 'static) -> CardView {
         CardView {
-            shared: Rc::new(Shared { host, ui, system_ui_changed: Box::new(system_ui_changed), state: RefCell::new(State::default()), picker: RefCell::new(None) }),
+            shared: Rc::new(Shared { host, ui, system_ui_changed: Box::new(system_ui_changed), state: RefCell::new(State::default()) }),
         }
     }
 
@@ -140,12 +137,11 @@ impl CardView {
             return;
         }
         shared.ensure_subscribed();
-        let mut content = Content { preedit: String::new(), cursor: 0, page: CandidatePageView::default(), segments: Vec::new(), between_words };
+        let mut content = Content { preedit: String::new(), cursor: 0, page: CandidatePageView::default(), between_words };
         let old_idle = if view.composing {
             content.preedit = view.preedit.clone();
             content.cursor = view.cursor;
             content.page = view.page.clone();
-            content.segments = view.segments.clone();
             shared.state.borrow_mut().idle_timer.take() // a new word has started; this round is not idle
         } else {
             let weak = Rc::downgrade(shared);
@@ -162,11 +158,6 @@ impl CardView {
         drop(old_idle);
         shared.state.borrow_mut().content = Some(content);
         shared.send(false);
-    }
-
-    /// Registers the destination for mouse selections (segments of the segment bar, rows of the candidate page).
-    pub fn set_picker(&self, picker: impl Fn(CardPick) + 'static) {
-        *self.shared.picker.borrow_mut() = Some(Rc::new(picker));
     }
 
     /// The caret moved (window moved, application reported again). If no card is shown, it is only noted.
@@ -218,22 +209,7 @@ impl Shared {
             cancel_requested: None,
             choice_picked: None,
             lane_picked: None,
-            segment_picked: Some(Box::new({
-                let weak = Rc::downgrade(self);
-                move |seq, index| {
-                    if let Some(shared) = weak.upgrade() {
-                        shared.on_pick(seq, CardPick::Segment(index as usize), None);
-                    }
-                }
-            })),
-            candidate_picked: Some(Box::new({
-                let weak = Rc::downgrade(self);
-                move |seq, index, snapshot| {
-                    if let Some(shared) = weak.upgrade() {
-                        shared.on_pick(seq, CardPick::Row(index as usize), Some(snapshot));
-                    }
-                }
-            })),
+            candidate_picked: None,
             link_lost: Some(Box::new(move |reason| {
                 if let Some(shared) = on_lost.upgrade() {
                     shared.on_link_lost(reason);
@@ -328,11 +304,6 @@ impl Shared {
             }
             card.page = Some(out);
         }
-        card.segments = content
-            .segments
-            .iter()
-            .map(|s| CardSegment { text: s.text.clone(), resolved: s.resolved, focused: s.focused })
-            .collect();
         let mut scene = Scene { card: Some(card), ..Default::default() };
         if content.between_words {
             scene.exit = ExitStyle::Linger as i32;
@@ -489,25 +460,6 @@ impl Shared {
             failure as i32
         ));
         self.fall_back();
-    }
-
-    /// The helper process reports that the user clicked the card. Only clicks on the latest card are accepted: if `scene_seq` is not the latest (the content had changed by the time the user clicked),
-    /// or the candidate snapshot does not match the current page, the click is dropped, so that what was clicked is not something other than what was seen.
-    fn on_pick(&self, scene_seq: u64, pick: CardPick, snapshot: Option<u64>) {
-        {
-            let state = self.state.borrow();
-            let Some(content) = state.content.as_ref() else { return };
-            if scene_seq == 0 || scene_seq != state.latest_seq {
-                return;
-            }
-            if snapshot.is_some_and(|s| s != content.page.snapshot) {
-                return;
-            }
-        }
-        let picker = self.picker.borrow().clone();
-        if let Some(picker) = picker {
-            picker(pick);
-        }
     }
 
     fn on_result_timeout(&self) {

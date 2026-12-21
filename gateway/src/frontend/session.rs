@@ -28,7 +28,6 @@ use super::error::Failure;
 use super::lane_health::{HealthConfig, LaneTracker};
 use super::pinyin::{self, Composition};
 use super::pinyin_multi::{self, Multi};
-use super::pinyin_segments::{self, Job, SegmentHub};
 use super::speech::{self, Segment};
 use super::speech_corpus::SpeechCorpus;
 use super::speech_history::SpeechHistory;
@@ -60,8 +59,6 @@ pub(crate) struct Core {
     pub images: super::images::Images,
     /// Health records of each pinyin backend lane (decision 0021, item 10): across sessions and compositions; slow lanes are evicted from the queue.
     health: Mutex<LaneTracker>,
-    /// Per-backend queues and snapshot numbers for streaming segmented input (decision 0021).
-    pub(super) segments: SegmentHub,
     /// Set to true when the service shuts down, so the long-lived status watch stream (WatchStatus) ends.
     closing: tokio::sync::watch::Sender<bool>,
     /// The slow step before a final voice text is pushed (decision 0066). `None`: nothing is wired, and every final text is pushed synchronously under the session lock, as before. See `finalize`.
@@ -106,7 +103,6 @@ impl Core {
             images,
             health: Mutex::new(health),
             last_choice: Mutex::new(None),
-            segments: SegmentHub::default(),
             gateway,
             sessions: Mutex::new(HashMap::new()),
             orphans: Mutex::new(Vec::new()),
@@ -231,8 +227,6 @@ pub(crate) struct SessionState {
     pub multi_snapshot: u64,
     /// Multi-pinyin-backend (decision 0018): the task that reads deeper and merges in the background after a pause in keystrokes. Aborted on a new keystroke, a selection, a reset or release.
     pub deepen: Option<tokio::task::AbortHandle>,
-    /// Streaming segmented input (decision 0021): per-segment parse tasks in progress, keyed by segment number. All aborted on release.
-    pub(super) segment_jobs: HashMap<u64, Job>,
     /// Input context of this composition (decision 0022). Brought by the first keystroke when the composition starts, then replaced by a new one or cleared; used only to rerank fused candidates.
     /// Not logged and not forwarded to the backend.
     pub context: Option<super::context::Context>,
@@ -289,7 +283,6 @@ impl Session {
                 lane_dirty: BTreeSet::new(),
                 multi_snapshot: 0,
                 deepen: None,
-                segment_jobs: HashMap::new(),
                 context: None,
                 no_learn: false,
                 last_write: None,
@@ -331,9 +324,7 @@ pub(crate) async fn release(core: &Core, session: &Session) {
         return;
     }
     st.closed = true;
-    pinyin_segments::cancel_all(&mut st.segment_jobs);
-    // Also release the segmented compositions this session holds on each backend (aborted tasks will never use them again).
-    pinyin_segments::free_session(core, &session.id, None).await;
+
     st.events = None;
     st.pinyin_events = None;
     st.image_prefix = None;

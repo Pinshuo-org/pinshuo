@@ -99,26 +99,8 @@ impl ClientService for Fake {
         self.0.record(Call { method: "PinyinReset", session_id: r.into_inner().session_id, ..Default::default() });
         answer(&self.0.reset, "PinyinReset")
     }
-    async fn pinyin_resolve(
-        &self,
-        _r: Request<cpb::PinyinResolveRequest>,
-    ) -> Result<Response<cpb::PinyinResolveResponse>, Status> {
-        Err(Status::unimplemented("PinyinResolve"))
-    }
 
-    async fn pinyin_resolve_cancel(
-        &self,
-        _r: Request<cpb::PinyinResolveCancelRequest>,
-    ) -> Result<Response<cpb::PinyinResolveCancelResponse>, Status> {
-        Err(Status::unimplemented("PinyinResolveCancel"))
-    }
 
-    async fn pinyin_report_selections(
-        &self,
-        _r: Request<cpb::PinyinReportSelectionsRequest>,
-    ) -> Result<Response<cpb::PinyinReportSelectionsResponse>, Status> {
-        Err(Status::unimplemented("PinyinReportSelections"))
-    }
 
     async fn speech_press(&self, _r: Request<cpb::SpeechPressRequest>) -> Result<Response<cpb::SpeechPressResponse>, Status> {
         Err(Status::unimplemented("SpeechPress"))

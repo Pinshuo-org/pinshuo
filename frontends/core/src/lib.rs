@@ -11,7 +11,6 @@
 //! | `address`、`connection`、`client` | `gateway-address.*`、`gateway-connection.*`、`pinyin-client.*` |
 //! | `session` | `gateway-session.*` |
 //! | `pinyin` | `pinyin-controller.*`、`pinyin-view.h` |
-//! | `segments`, `segment_input` | (new, decision 0021 / ADR 0021) pure state machine for segmented streaming composition, with its keyboard path and screen transitions; prototype |
 //! | `config_files`、`speech_engines`、`voice_key` | `config-files.*`、`speech-engines.*`、`voice-key.*` |
 //! | `ui_client`、`card_view`、`candidate_ui` | `ui-client.*`、`card-view.*`、`candidate-ui.*` |
 //! | `status_watcher` | `status-watcher.*` |
@@ -31,19 +30,13 @@ pub mod connection;
 pub mod host;
 pub mod image_paste;
 pub mod input_context;
-pub mod keys;
 pub mod pinyin;
 pub mod pinyin_engines;
-pub mod pinyin_input;
 #[cfg(target_os = "linux")]
 pub mod portal_paste;
-pub mod segment_input;
-pub mod segment_resolver;
-pub mod segments;
 pub mod session;
 pub mod speech_engines;
 pub mod status_watcher;
-pub mod syllables;
 pub mod symbol_settings;
 pub mod translate_direction;
 pub mod types;

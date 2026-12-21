@@ -376,16 +376,6 @@ pub const SETTINGS: &[Setting] = &[
         summary: "Punctuation style: english (English punctuation) or chinese (Chinese punctuation)",
     },
     Setting {
-        key: "pinyin-input",
-        env: None,
-        kind: Kind::Choice {
-            choices: &["classic", "panel"],
-            default: "classic",
-            ignore_case: false,
-        },
-        summary: "Pinyin input mode: classic (key-by-key sync, pre-edit in the application); panel (panel input: local echo, automatic segmentation, click a character to edit it; needs the candidate card)",
-    },
-    Setting {
         key: "candidate-ui",
         env: None,
         kind: Kind::Choice {

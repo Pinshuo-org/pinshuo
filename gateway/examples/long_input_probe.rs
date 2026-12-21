@@ -1,8 +1,7 @@
 //! Long-input probe: for a running pinyin backend, measures "the longer a pinyin segment, the longer per-key replay takes, and whether the top candidate is still right".
 //!
-//! Streaming segment parsing (`pinyin_segments.rs`) does this for each backend: reset, send the letters of the segment one by one, read the last candidates, then reset again.
-//! So parsing a segment of n letters takes about the sum of the times of the first n key presses. The Gateway limits secondary backends by `pinyin_segment_deadline_ms` (default 600 ms),
-//! and pre-judges with "time per letter × letter count", skipping the backend if it would exceed the limit. This probe connects directly to the backend's Unix socket, bypassing the Gateway, so it is not subject to the 64-letter limit.
+//! This probe connects directly to the backend's Unix socket, bypassing the Gateway, so it is not subject to the 64-letter limit.
+//! (It was written for the Gateway's streaming segment parsing, which replayed a segment letter by letter and was removed together with panel input, decision 0046.)
 //!
 //! ```text
 //! cargo run --release -p pinshuo-gateway --example long_input_probe -- \

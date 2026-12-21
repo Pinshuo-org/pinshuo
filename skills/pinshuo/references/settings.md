@@ -18,7 +18,6 @@ Generated from `pinshuo config list --json`; consistent with the table in `crate
 | `toolbar` | `on` | one of on, off | — | Floating toolbar (on, off) |
 | `symbol-width` | `half` | one of half, full | — | Width of symbols: half = half-width, full = full-width |
 | `punctuation` | `english` | one of english, chinese | — | Punctuation style: english = English punctuation, chinese = Chinese punctuation |
-| `pinyin-input` | `classic` | one of classic, panel | — | Pinyin input mode: classic = synchronised key by key, with the pre-edit inside the application; panel = panel input (local echo, automatic segmentation, click-to-edit characters; needs the candidate card) |
 | `candidate-ui` | `custom` | one of custom, system | — | Pinyin candidate window: custom = Pinshuo's own candidate card; system = only the input method framework's own window |
 | `candidate-theme` | `system` | one of system, dai, indigo, amber, rouge, moss | — | Colour theme of the candidate card: system follows the system, or one of the five palettes |
 | `candidate-scheme` | `auto` | one of auto, light, dark | — | Light or dark candidate card: auto follows the system |

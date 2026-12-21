@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use cxx_qt::{CxxQtThread, Threading};
 use cxx_qt_lib::QString;
 use pinshuo_proto::ui::ui_service_server::UiServiceServer;
-use pinshuo_proto::ui::{helper_message, Appearance, CandidatePicked, ChoicePicked, ColorScheme, DisplayFailure, DisplayState, HelperFeatures, HelperMessage, LanePicked, Placement, Scene, SegmentPicked};
+use pinshuo_proto::ui::{helper_message, Appearance, ChoicePicked, ColorScheme, DisplayFailure, DisplayState, HelperFeatures, HelperMessage, LanePicked, Placement, Scene};
 
 use crate::locator::{self, Located};
 use crate::overlay;
@@ -39,10 +39,8 @@ pub static CONFIG: OnceLock<Config> = OnceLock::new();
 /// Send outlet of the interface protocol (mouse-picked choices go back to the frontend through it). Set by `run_server` before it starts listening.
 pub static OUTBOX: OnceLock<Arc<Outbox>> = OnceLock::new();
 
-/// Full sequence number of the Scene holding the currently clickable panel (voice choice card, candidate card with a segment bar); the protocol uses u64, but sequence numbers in UI properties have only 31 bits.
+/// Full sequence number of the Scene holding the currently clickable panel (voice choice card); the protocol uses u64, but sequence numbers in UI properties have only 31 bits.
 static PICK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Snapshot number of the current page of a candidate card with a segment bar; sent back unchanged to the frontend for validation when a candidate is clicked.
-static CARD_SNAPSHOT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -66,7 +64,6 @@ pub mod qobject {
         #[qproperty(QString, cand_sources, cxx_name = "candSources")]
         #[qproperty(QString, pinyin_lanes, cxx_name = "pinyinLanes")]
         #[qproperty(i32, pinyin_preferred, cxx_name = "pinyinPreferred")]
-        #[qproperty(QString, segments)]
         #[qproperty(bool, voice_visible, cxx_name = "voiceVisible")]
         #[qproperty(i32, voice_phase, cxx_name = "voicePhase")]
         #[qproperty(f32, voice_level, cxx_name = "voiceLevel")]
@@ -118,16 +115,6 @@ pub mod qobject {
         #[cxx_name = "lanePick"]
         fn lane_pick(self: &UiBridge, index: i32);
 
-        /// Mouse click on segment `index` of the candidate card segment bar (SegmentPicked): the frontend moves the cursor to that segment.
-        #[qinvokable]
-        #[cxx_name = "segmentPick"]
-        fn segment_pick(self: &UiBridge, index: i32);
-
-        /// Mouse click on candidate `index` on the current page of the candidate card (CandidatePicked): the frontend selects the word.
-        #[qinvokable]
-        #[cxx_name = "candidatePick"]
-        fn candidate_pick(self: &UiBridge, index: i32);
-
         /// Index of the screen selected by the voice panel's screen preference (`voiceScreens`): `names` are Qt screen names joined with U+001F; returns the index, or -1 if none matches.
         #[qinvokable]
         #[cxx_name = "chooseScreen"]
@@ -161,7 +148,6 @@ pub struct UiBridgeRust {
     cand_sources: QString,
     pinyin_lanes: QString,
     pinyin_preferred: i32,
-    segments: QString,
     voice_visible: bool,
     voice_phase: i32,
     voice_level: f32,
@@ -217,7 +203,6 @@ impl qobject::UiBridge {
         self.as_mut().set_cand_sources(QString::from(v.cand_sources.as_str()));
         self.as_mut().set_pinyin_lanes(QString::from(v.pinyin_lanes.as_str()));
         self.as_mut().set_pinyin_preferred(v.pinyin_preferred);
-        self.as_mut().set_segments(QString::from(v.segments.as_str()));
         self.as_mut().set_voice_phase(v.voice_phase);
         self.as_mut().set_voice_level(v.voice_level);
         self.as_mut().set_voice_draft(QString::from(v.voice_draft.as_str()));
@@ -272,28 +257,6 @@ impl qobject::UiBridge {
         if let Some(outbox) = OUTBOX.get() {
             outbox.send(HelperMessage {
                 message: Some(helper_message::Message::LanePicked(LanePicked { scene_seq: PICK_SEQ.load(Ordering::SeqCst), index })),
-            });
-        }
-    }
-
-    pub fn segment_pick(&self, index: i32) {
-        let Ok(index) = u32::try_from(index) else { return };
-        if let Some(outbox) = OUTBOX.get() {
-            outbox.send(HelperMessage {
-                message: Some(helper_message::Message::SegmentPicked(SegmentPicked { scene_seq: PICK_SEQ.load(Ordering::SeqCst), index })),
-            });
-        }
-    }
-
-    pub fn candidate_pick(&self, index: i32) {
-        let Ok(index_in_page) = u32::try_from(index) else { return };
-        if let Some(outbox) = OUTBOX.get() {
-            outbox.send(HelperMessage {
-                message: Some(helper_message::Message::CandidatePicked(CandidatePicked {
-                    scene_seq: PICK_SEQ.load(Ordering::SeqCst),
-                    index_in_page,
-                    snapshot: CARD_SNAPSHOT.load(Ordering::SeqCst),
-                })),
             });
         }
     }
@@ -391,10 +354,6 @@ impl Sink for QtSink {
         let seq = (scene.seq & 0x7fff_ffff) as i32;
         if crate::view::voice_scene_takes_clicks(&scene) {
             PICK_SEQ.store(scene.seq, Ordering::SeqCst);
-        }
-        if let Some(card) = scene.card.as_ref().filter(|c| !c.segments.is_empty()) {
-            PICK_SEQ.store(scene.seq, Ordering::SeqCst);
-            CARD_SNAPSHOT.store(card.page.as_ref().map_or(0, |p| p.snapshot), Ordering::SeqCst);
         }
         // Prompt sounds: one each when recording starts and when the final text lands on screen. Playback never blocks and does not affect the reply.
         {
@@ -669,9 +628,8 @@ fn run_server(qt: CxxQtThread<qobject::UiBridge>, listen: PathBuf, overlay_mode:
         let features = HelperFeatures {
             overlay: can_overlay,
             caret_follow: can_overlay,
-            // The choice card can be picked with the mouse (the window receives mouse input only while the choice card is shown); candidate cards are clickable only with a segment bar (segment_pick).
+            // The choice card can be picked with the mouse (the window receives mouse input only while the choice card is shown).
             mouse_pick: true,
-            segment_pick: true,
             animation: true,
             locates_system_popup: locator_state.is_some(),
             toolbar: true,

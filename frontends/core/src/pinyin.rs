@@ -20,14 +20,11 @@ use crate::client::{candidate_page_view, PinyinEventStream};
 use crate::commit_ledger::{commit_text, records_in, CommitKind, TailCheck};
 use std::time::Duration;
 
-use crate::host::{MainPoster, TimerHandle, UiHost};
-use crate::segment_input::SegmentedInput;
-use crate::segment_resolver::GatewayResolver;
-use crate::segments::{CommitPolicy, Resolution};
+use crate::host::UiHost;
 use crate::session::{GatewaySession, SessionLease};
 use crate::symbol_settings::current_symbol_mode;
 use crate::types::{
-    CallKind, CallResult, CandidatePageView, CardPick, CaretRect, PinyinReply, PinyinView,
+    CallKind, CallResult, CandidatePageView, CaretRect, PinyinReply, PinyinView,
 };
 
 // Windows virtual key codes.
@@ -165,9 +162,6 @@ pub trait CardSink {
     fn set_toolbar_active(&self, active: bool);
     /// Requests the UI helper process to open the settings panel; an empty `page` opens the default page.
     fn open_settings(&self, page: &str);
-    /// Registers the destination for mouse selections: the user clicked a segment on the segment bar or a candidate row on the card (streaming segmented input). The card has already checked that the click is on the latest card.
-    /// By default does nothing (a card without mouse selection).
-    fn set_picker(&self, _picker: Box<dyn Fn(CardPick)>) {}
 }
 
 /// The card asks the controller to redraw the system UI according to the current state (`helper_showing` changed for an asynchronous reason: shown confirmed, timeout, failure, stream break).
@@ -206,19 +200,12 @@ struct Inner {
     /// The largest event sequence number handled so far, to prevent duplicates or reordering.
     last_event_seq: Cell<u64>,
     /// Streaming segmented input (decision 0021 / ADR 0021). When `Some`, keys and mouse selections are both handed to it, not through `PinyinKey`; none by default.
-    streaming: RefCell<Option<Rc<SegmentedInput>>>,
-    /// In streaming mode, the text committed before this round's rendering, handed to the candidate card to be appended to the running total.
-    stream_commit: RefCell<String>,
     /// Where the symbol mode (full/half-width, Chinese/English punctuation) comes from: by default the two settings files in the configuration directory are read on each use; tests can replace it.
     symbols: RefCell<SymbolSource>,
     /// Whether the Chinese quotation marks are open or closed.
     quotes: QuoteState,
     /// Input context (decision 0022 / ADR 0022): the adapter updates it on focus and when the surrounding text changes; the first key press of a composition carries it.
     input_context: RefCell<Option<pinshuo_proto::client::InputContext>>,
-    /// Whether the setting requests panel input (decision 0046 / ADR 0046): by default read from the config file; tests can replace it.
-    mode_source: RefCell<Rc<dyn Fn() -> bool>>,
-    /// Whether streaming mode is on because the `pinyin-input` setting turned it on (it can also turn it off), not because a caller explicitly requested it with `set_streaming`.
-    mode_owned: Cell<bool>,
     /// The previous key press committed a word (and no other key has been pressed since): if the next key is backspace, it is "delete right after commit" (decision 0037 / ADR 0037).
     just_committed: Cell<bool>,
     /// A caret event this soon after our own commit is taken to be the commit moving the caret and does not clear the ledger (ADR 0062 decision B). Zero, the default, clears on every caret event, as in phase 1:
@@ -228,48 +215,6 @@ struct Inner {
 
 /// Gets the symbol mode right now.
 pub type SymbolSource = Rc<dyn Fn() -> SymbolMode>;
-
-/// The adapter seen by streaming segmented input: rendering and commit return to the controller, which handles the candidate card and the system UI (`system_ui`) uniformly.
-struct StreamHost {
-    inner: Weak<Inner>,
-    host: Rc<dyn PinyinHost>,
-    /// The input context's session, whose ledger records what this path commits (ADR 0062).
-    session: Rc<GatewaySession>,
-}
-
-impl UiHost for StreamHost {
-    fn start_timer(&self, delay: Duration, f: Box<dyn FnOnce()>) -> TimerHandle {
-        self.host.start_timer(delay, f)
-    }
-    fn main_thread_poster(&self) -> MainPoster {
-        self.host.main_thread_poster()
-    }
-    fn log_info(&self, message: &str) {
-        self.host.log_info(message)
-    }
-    fn log_warn(&self, message: &str) {
-        self.host.log_warn(message)
-    }
-}
-
-impl PinyinHost for StreamHost {
-    fn render(&self, view: &PinyinView) {
-        if let Some(inner) = self.inner.upgrade() {
-            inner.stream_rendered(view);
-        }
-    }
-    fn commit(&self, text: &str) {
-        // Streaming segmented input (decision 0046) is the panel path: its commits, including the ones segment_input makes, all come through here.
-        let field = self.inner.upgrade().map_or(InputFieldKind::Unspecified, |inner| inner.field_kind());
-        commit_text(&self.session, CommitKind::Panel, field, text, |text| self.host.commit(text));
-        if let Some(inner) = self.inner.upgrade() {
-            inner.stream_commit.borrow_mut().push_str(text);
-        }
-    }
-    fn caret_rect(&self) -> Option<CaretRect> {
-        self.host.caret_rect()
-    }
-}
 
 pub struct PinyinController {
     inner: Rc<Inner>,
@@ -316,35 +261,14 @@ impl PinyinController {
                 events: RefCell::new(None),
                 events_session: RefCell::new(String::new()),
                 last_event_seq: Cell::new(0),
-                streaming: RefCell::new(None),
-                stream_commit: RefCell::new(String::new()),
                 symbols: RefCell::new(Rc::new(current_symbol_mode)),
                 quotes: QuoteState::new(),
                 input_context: RefCell::new(None),
-                mode_owned: Cell::new(false),
-                mode_source: RefCell::new(Rc::new(|| {
-                    crate::pinyin_input::panel_requested()
-                        && crate::candidate_ui::custom_candidates_enabled()
-                })),
                 just_committed: Cell::new(false),
                 own_commit_caret_window: Cell::new(Duration::ZERO),
             }
         });
         LIVE.with(|live| live.borrow_mut().insert(id, Rc::downgrade(&inner)));
-        if let Some(card) = &inner.card {
-            // Mouse selections on the card return to streaming segmented input. When streaming is off the card has no segment bar (clicks pass through), so there are no selections; if any arrive they are ignored.
-            let weak = Rc::downgrade(&inner);
-            card.set_picker(Box::new(move |pick| {
-                let Some(inner) = weak.upgrade() else { return };
-                let Some(input) = inner.streaming_input() else {
-                    return;
-                };
-                match pick {
-                    CardPick::Segment(index) => input.pick_segment(index),
-                    CardPick::Row(row) => input.pick_row(row),
-                }
-            }));
-        }
         Self { inner }
     }
 
@@ -361,92 +285,12 @@ impl PinyinController {
     /// - During a composition, digits 1 to 5: `PinyinSelect(index in page, snapshot)`. If the page has no nth item, the digit is swallowed and the composition is unchanged.
     /// - During a composition, other keys with a virtual key: `PinyinKey`. The result is decided by the Gateway; on `UNHANDLED` the key is passed back to the application.
     pub fn key(&self, keysym: u32) -> bool {
-        self.sync_input_mode();
         self.inner.key(keysym)
-    }
-
-    /// Decides, per the `pinyin-input` setting, whether this composition segment uses panel input or the classic path (decision 0046 / ADR 0046). Switched only when there is no composition.
-    /// Panel input requires: the setting is `panel`, Pinshuo's own candidate card is available (a card exists and the candidate window style is not system), and the input field is not a sensitive one.
-    fn sync_input_mode(&self) {
-        if self.composing() || self.inner.is_composing() {
-            return;
-        }
-        let source = self.inner.mode_source.borrow().clone();
-        let want = source() && self.inner.card.is_some() && !self.inner.sensitive_field();
-        let streaming = self.streaming();
-        if want && !streaming {
-            if self.set_streaming(true) {
-                if let Some(input) = self.inner.streaming_input() {
-                    input.set_auto_chunk(true);
-                }
-                self.inner.mode_owned.set(true); // set_streaming clears this to "caller-managed"; re-detect it here
-            }
-        } else if !want && streaming && self.inner.mode_owned.get() {
-            self.set_streaming(false);
-        }
-    }
-
-    /// Replaces the source of "does the setting want panel input" (by default reads `pinyin-input` and `candidate-ui` in the configuration directory). For tests.
-    pub fn set_panel_mode_source(&self, source: Rc<dyn Fn() -> bool>) {
-        *self.inner.mode_source.borrow_mut() = source;
     }
 
     /// Mouse click on row `row` of the candidate window (index within the page); same as pressing the digit key.
     pub fn pick_row(&self, row: i32) {
         self.inner.pick_row(row);
-    }
-
-    /// Switch for streaming segmented input (decision 0021 / ADR 0021), off by default. Switched only when there is no composition: calling it during a composition is ignored and returns `false`.
-    /// When on, letters, space and cursor keys are all echoed locally first, and resolve requests are sent to the Gateway in the background (`PinyinResolve`), with results coming back through the event stream;
-    /// key presses wait for no round trip. Turning it off returns to the old path of one synchronous round trip per key press.
-    pub fn set_streaming(&self, on: bool) -> bool {
-        if self.composing() {
-            return false;
-        }
-        self.inner.mode_owned.set(false); // a switch explicitly requested by the caller; the `pinyin-input` setting no longer overrides it
-        let mut streaming = self.inner.streaming.borrow_mut();
-        if on == streaming.is_some() {
-            return true;
-        }
-        *streaming = if on {
-            let host = Rc::new(StreamHost {
-                inner: Rc::downgrade(&self.inner),
-                host: self.inner.host.clone(),
-                session: self.inner.session.clone(),
-            });
-            let resolver = Rc::new(GatewayResolver::new(self.inner.session.clone()));
-            Some(Rc::new(SegmentedInput::new(host, resolver)))
-        } else {
-            None
-        };
-        true
-    }
-
-    /// Whether streaming segmented input is on right now.
-    pub fn streaming(&self) -> bool {
-        self.inner.streaming.borrow().is_some()
-    }
-
-    /// Commit policy for streaming segmented input (see [`CommitPolicy`]); does nothing when streaming is off.
-    pub fn set_commit_policy(&self, policy: CommitPolicy) {
-        if let Some(input) = self.inner.streaming.borrow().as_ref() {
-            input.set_commit_policy(policy);
-        }
-    }
-
-    /// Keys with Ctrl during streaming segmented input: only Ctrl+←, Ctrl+→ (jump by segment) are recognized; others return `false` and are passed back to the application. Always `false` when streaming is off.
-    /// The adapter now filters keys with Ctrl; to use segment jumping, during a streaming-mode composition the adapter passes Ctrl+←, Ctrl+→ to this method.
-    pub fn key_with_ctrl(&self, keysym: u32) -> bool {
-        let input = self.inner.streaming.borrow().clone();
-        input.is_some_and(|input| input.key(keysym, true))
-    }
-
-    /// Mouse click on segment `index` (streaming segmented input): focuses it and switches the candidate page to its page. Does nothing when streaming is off.
-    pub fn pick_segment(&self, index: i32) {
-        let input = self.inner.streaming.borrow().clone();
-        if let (Some(input), Ok(index)) = (input, usize::try_from(index)) {
-            input.pick_segment(index);
-        }
     }
 
     /// Replaces the source of the symbol mode (by default reads `symbol-width` and `punctuation` in the configuration directory). Used by tests and by adapters that do not use files.
@@ -594,48 +438,9 @@ impl Inner {
         }
     }
 
-    fn streaming_input(&self) -> Option<Rc<SegmentedInput>> {
-        self.streaming.borrow().clone()
-    }
-
-    /// Key presses for streaming segmented input: the session and event stream are opened only when a composition starts (later keys have no round trip at all); everything else is local.
-    fn streaming_key(&self, input: &SegmentedInput, keysym: u32) -> bool {
-        if !input.composing() {
-            if !matches!(keysym, 0x41..=0x5a | 0x61..=0x7a) {
-                if let Some(card) = &self.card {
-                    card.end_run();
-                }
-                return false;
-            }
-            if let Some(card) = &self.card {
-                card.warm_up();
-            }
-            self.lease.acquire();
-            if !self.session.ensure_open() {
-                return false;
-            }
-            self.ensure_events();
-        }
-        let consumed = input.key(keysym, false);
-        if !consumed && !input.composing() {
-            // Punctuation commits the composition and passes the key back to the application: this round of continuous input ends. When a symbol is converted to full-width or Chinese punctuation per the setting, we commit it ourselves.
-            if let Some(text) = self.convert_symbol(keysym) {
-                self.commit_symbol(&text);
-                return true;
-            }
-            if let Some(card) = &self.card {
-                card.end_run();
-            }
-        }
-        consumed
-    }
-
     /// Whether this key has a composition right now.
     fn is_composing(&self) -> bool {
-        match self.streaming_input() {
-            Some(input) => input.composing(),
-            None => self.view.borrow().composing,
-        }
+        self.view.borrow().composing
     }
 
     /// The text a symbol key should commit per the current setting; if no conversion happens (not a symbol, the setting is half-width English punctuation, or there is no counterpart), it is `None`.
@@ -653,20 +458,6 @@ impl Inner {
             card.end_run();
         }
         commit_text(&self.session, CommitKind::Symbol, self.field_kind(), text, |text| self.host.commit(text));
-    }
-
-    /// Screen update in streaming mode: the state is copied into the controller's view, then goes through the same card and system UI path as the synchronous path.
-    fn stream_rendered(&self, view: &PinyinView) {
-        self.set_composing(view.composing);
-        {
-            let mut mine = self.view.borrow_mut();
-            mine.preedit = view.preedit.clone();
-            mine.cursor = view.cursor;
-            mine.page = view.page.clone();
-            mine.segments = view.segments.clone();
-        }
-        let committed = std::mem::take(&mut *self.stream_commit.borrow_mut());
-        self.render(&committed);
     }
 
     fn key(&self, keysym: u32) -> bool {
@@ -693,9 +484,6 @@ impl Inner {
                 self.commit_symbol(&text);
                 return true;
             }
-        }
-        if let Some(input) = self.streaming_input() {
-            return self.streaming_key(&input, keysym);
         }
         let virtual_key = map_key_sym(keysym);
         if virtual_key == 0 {
@@ -749,12 +537,6 @@ impl Inner {
     }
 
     fn pick_row(&self, row: i32) {
-        if let Some(input) = self.streaming_input() {
-            if let Ok(row) = usize::try_from(row) {
-                input.pick_row(row);
-            }
-            return;
-        }
         let rows = {
             let view = self.view.borrow();
             if !view.composing {
@@ -771,10 +553,6 @@ impl Inner {
     fn reset_by_application(&self) {
         self.just_committed.set(false);
         self.session.clear_ledger(); // ADR 0062: application reset
-        if let Some(input) = self.streaming_input() {
-            input.reset(); // cancels the resolve request that has not come back yet; the Gateway side has no composition to reset
-            return;
-        }
         if self.view.borrow().composing && self.session.is_open() {
             if let Err(failure) = self.session.client().pinyin_reset(&self.session.id()) {
                 self.host.log_warn(&format!("pinshuo: {}", failure.detail));
@@ -800,9 +578,7 @@ impl Inner {
     fn release_session(&self) {
         self.just_committed.set(false);
         self.session.clear_ledger(); // ADR 0062: focus out
-        if let Some(input) = self.streaming_input() {
-            input.reset();
-        } else if self.view.borrow().composing && self.session.is_open() {
+        if self.view.borrow().composing && self.session.is_open() {
             if let Err(failure) = self.session.client().pinyin_reset(&self.session.id()) {
                 self.host.log_warn(&format!("pinshuo: {}", failure.detail));
             }
@@ -917,18 +693,12 @@ impl Inner {
     }
 
     fn drop_composition(&self) {
-        if let Some(input) = self.streaming_input() {
-            if input.composing() {
-                input.reset(); // redrawn via StreamHost; the cleanup below is idempotent
-            }
-        }
         self.set_composing(false);
         {
             let mut view = self.view.borrow_mut();
             view.preedit.clear();
             view.cursor = 0;
             view.page = CandidatePageView::default();
-            view.segments.clear();
         }
         self.render("");
     }
@@ -1046,20 +816,6 @@ impl Inner {
                     view.page = page;
                 }
                 self.render("");
-            }
-            Some(PinyinEventKind::SegmentResolved(resolved)) => {
-                // A segment's resolve result (streaming segmented input): handed to the state machine, which discards stale ones by revision and snapshot number.
-                if let Some(input) = self.streaming_input() {
-                    input.resolved(
-                        resolved.segment_id,
-                        resolved.revision,
-                        Resolution {
-                            snapshot: resolved.snapshot,
-                            texts: resolved.texts.clone(),
-                            consumed: resolved.consumed.clone(),
-                        },
-                    );
-                }
             }
             Some(PinyinEventKind::Error(error)) => {
                 self.host.log_warn(&format!(

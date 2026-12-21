@@ -9,7 +9,6 @@
 //! - Speech miss: an utterance that gave no text, or in which some engines gave none (decision 0053): which engines and why, never what was said.
 //! - Retained audio (decision 0056): when the Gateway kept the audio of an utterance, its decision and miss carry the `utterance_id` that names the audio file. Never the audio itself.
 //! - Timing (decision 0054): how long the key was held and how long each engine took after release, as plain milliseconds on speech decisions and misses.
-//! - Panel input (decision 0054): the frontend reports every segment it committed, and [`pinyin_segments`] records each as a pinyin decision marked `from_segments`.
 //! - Correction: a backspace right after commit that undoes the choice records a `Correction` pointing at that decision's `seq`. For voice the frontend reports the undo with the `decision_seq` that `SpeechFinal` carried (decision 0064 step 9).
 //!
 //! What is recorded is the user's input record: nothing is logged here; the caller's logs contain only counts and status.
@@ -247,36 +246,6 @@ pub(super) fn speech_miss(
             utterance_id: timing.utterance_id.clone(),
         })
     });
-}
-
-/// Panel input (decision 0054): the frontend reported the segments it committed. Each becomes one pinyin decision with `from_segments` set.
-/// The Gateway did not see the merged candidate list, so `sources`, `from_personal_lexicon` and `backends_total` stay empty ("unknown"). A segment that breaks the limits was already
-/// rejected by the caller; this only records. Nothing happens when export is off or the input box is sensitive. No correction is tracked for these (`last_decision_seq` is left alone).
-pub(super) fn pinyin_segments(core: &Core, st: &SessionState, segments: &[pb::SelectedSegment]) {
-    if !recording(core, st) {
-        return;
-    }
-    for segment in segments {
-        core.record_decision(|| {
-            let whole = segment.letters.len() as u32;
-            Payload::Pinyin(PinyinDecision {
-                letters: segment.letters.clone(),
-                text: segment.text.clone(),
-                consumed: if segment.consumed == 0 || segment.consumed > whole { whole } else { segment.consumed },
-                rank: segment.rank,
-                sources: Vec::new(),
-                from_personal_lexicon: false,
-                shown: segment
-                    .shown
-                    .iter()
-                    .take(SHOWN_MAX)
-                    .map(|c| PinyinCandidate { text: c.text.clone(), consumed: c.consumed, sources: Vec::new() })
-                    .collect(),
-                backends_total: 0,
-                from_segments: true,
-            })
-        });
-    }
 }
 
 /// On a reopened choice card, a person picked a different item: records a correction pointing at this speech's original decision, carrying the newly chosen text and engine.

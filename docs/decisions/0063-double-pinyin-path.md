@@ -1,6 +1,6 @@
 # 0063 Double pinyin as its own input path and provider kind
 
-Status: Proposed (2026-12-19; P0 measured the same day, and the partial-selection fix measured the same day, see Evidence). Of the decisions here, only the backend's partial-selection replay and readiness check are implemented (`backends/wanxiang`); the engine feature, contract and routing are not. Research: `docs/research/double-pinyin.md`; measurements: `docs/research/double-pinyin-eval.md`. It is the umbrella record; the contract, routing and UI decisions it names are written as separate records when they are taken.
+Status: Proposed. Note (2026-12-20): the frontend segment engine and `keys.rs` that the frontend half of this plan was to build on were deleted with ADR 0046; `crates/pinshuo-scheme` was deleted too (nothing used it; it is in git history), so that half needs a new design. (2026-12-19; P0 measured the same day, and the partial-selection fix measured the same day, see Evidence). Of the decisions here, only the backend's partial-selection replay and readiness check are implemented (`backends/wanxiang`); the engine feature, contract and routing are not. Research: `docs/research/double-pinyin.md`; measurements: `docs/research/double-pinyin-eval.md`. It is the umbrella record; the contract, routing and UI decisions it names are written as separate records when they are taken.
 
 ## Context
 

@@ -101,7 +101,6 @@ fn push_of(event: cpb::PinyinEvent) -> Option<PinyinPush> {
     match event.event? {
         cpb::pinyin_event::Event::CompositionLost(_) => Some(PinyinPush::CompositionLost),
         cpb::pinyin_event::Event::CandidatesUpdated(u) => u.page.map(|p| PinyinPush::CandidatesUpdated(page_of(p))),
-        cpb::pinyin_event::Event::SegmentResolved(_) => None, // Results of streaming segment input: the TSF proxy does not use it
         cpb::pinyin_event::Event::Error(_) => None, // Unknown session: the stream ends afterwards, with no state to push
     }
 }

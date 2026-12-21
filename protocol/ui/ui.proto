@@ -97,27 +97,19 @@ enum ExitStyle {
 // - preedit non-empty or page has candidates: composing.
 // - preedit empty, page empty, run_text non-empty: between two words; the card collapses to just the accumulated line, and the exit linger rule decides whether it stays.
 message CandidateCard {
+  // 6 used to be segments (the segment bar of streaming segmented input, removed 2026-12-20); the number and name are reserved and not reused.
+  reserved 6;
+  reserved "segments";
   string preedit = 1;                       // preedit: pinyin letters not yet committed
   uint32 cursor = 2;                        // cursor position within the preedit
   pinshuo.client.v1.CandidatePage page = 3; // current page of candidates. Reuses client.proto, including highlight, page number and page size
   string run_text = 4;                      // text committed in this run of continuous input (the accumulated line). Accumulated by the frontend; the helper only displays it
   // Index within the page of the candidate just selected and committed. When set, the helper plays the "confirm" animation; later Scenes do not carry it.
   optional uint32 picked_in_page = 5;
-  // Streaming segmented input (decision 0021): the segment bar. When non-empty, the card draws a row of segments below the preedit, the segment at the cursor is highlighted, and clicking a segment moves the cursor there
-  // (SegmentPicked); the candidate page belongs to the segment at the cursor. In this case the card receives the mouse (no click-through) but still does not take the application's keyboard focus.
-  // When empty, the original look is drawn and the card is click-through (consistent with synchronous composition).
-  repeated CardSegment segments = 6;
   // Picture candidates (decision 0067): parallel to page.texts, the absolute path of the thumbnail (a PNG) on this host for a picture candidate, empty for a text candidate. The frontend makes it from
   // page.picture_ids and its own gallery directory; the Gateway sends no path. Empty list, or a length that differs from page.texts: no picture is drawn. The helper only reads the file; a path that is not a readable
   // PNG is drawn as the text of the candidate. A picture's title is input content and must not be written to logs, nor the path.
   repeated string thumbnails = 7;
-}
-
-// One segment in the segment bar. text is input content (the selected text or pinyin letters) and must not be written to logs.
-message CardSegment {
-  string text = 1;       // text to display: the selected candidate; while there is no resolution yet, the pinyin letters
-  bool resolved = 2;     // has a resolution (the selected text is a candidate); false means still waiting for a result, and the UI may draw it as "pending"
-  bool focused = 3;      // the segment at the cursor; the candidate page belongs to it
 }
 
 // Voice panel.
@@ -245,6 +237,9 @@ enum GatewayLink {
 // ---------------------------------------------------------------------------
 
 message HelperMessage {
+  // 7 used to be segment_picked (removed 2026-12-20); the number and name are reserved and not reused.
+  reserved 7;
+  reserved "segment_picked";
   oneof message {
     HelperHello hello = 1;             // first reply on the stream
     SceneResult scene_result = 2;      // one per Scene
@@ -252,12 +247,14 @@ message HelperMessage {
     PageRequested page_requested = 4;
     CancelRequested cancel_requested = 5;
     ChoicePicked choice_picked = 6;    // the mouse picked an item in the choice card
-    SegmentPicked segment_picked = 7;  // the mouse clicked a segment in the segment bar (streaming segmented input)
     LanePicked lane_picked = 8;        // while recognition is still running, the mouse picked a lane in the comparison panel
   }
 }
 
 message HelperHello {
+  // 9 used to be segment_pick (removed 2026-12-20); the number and name are reserved and not reused.
+  reserved 9;
+  reserved "segment_pick";
   uint32 protocol_version = 1;
   string helper_version = 2;
   HelperFeatures features = 3;
@@ -279,9 +276,6 @@ message HelperFeatures {
   bool toolbar = 6;          // can show the floating toolbar (handles Toolbar)
   bool settings_panel = 7;   // can show the settings panel (handles OpenSettings)
   bool tray = 8;             // can show service status in the system tray (handles ServiceOverview). False when the user has turned it off (PINSHUO_UI_TRAY=off); when the desktop has no tray the helper draws no icon, and this still stays true
-  // When the candidate card has a segment bar, it can be picked by mouse: clicking a segment sends SegmentPicked, clicking a candidate sends CandidatePicked. The window receives the mouse only when the card has a segment bar,
-  // and keeps "does not accept keyboard focus" (the same as picking on the choice card), so it does not take the application's input focus.
-  bool segment_pick = 9;
 }
 
 message SceneResult {
@@ -317,13 +311,6 @@ message CandidatePicked {
 // The user clicked page turn or the scroll wheel with the mouse. The frontend converts it to PinyinPage.
 message PageRequested {
   pinshuo.client.v1.PageDirection direction = 1;
-}
-
-// The user clicked a segment in the segment bar with the mouse (streaming segmented input). index is an index into CandidateCard.segments; scene_seq is the seq of the Scene displaying it.
-// The frontend converts it to "move the cursor to this segment".
-message SegmentPicked {
-  uint64 scene_seq = 1;
-  uint32 index = 2;
 }
 
 // The user clicked cancel on the voice panel. The frontend converts it to SpeechCancel.

@@ -9,7 +9,7 @@ use std::time::Duration;
 use common::fake_gateway::FakeGateway;
 use common::host::*;
 use pinshuo_frontend_core::pinyin::{CardSink, PinyinController, RedrawFn};
-use pinshuo_frontend_core::types::{CardPick, CaretRect, PinyinView};
+use pinshuo_frontend_core::types::{CaretRect, PinyinView};
 use pinshuo_proto::client as pb;
 use pinshuo_proto::client::ClientErrorCode as Code;
 use pinshuo_proto::client::PinyinOutcome as Out;
@@ -246,7 +246,6 @@ struct CardLog {
     showing: Cell<bool>,
     shows: RefCell<Vec<(PinyinView, String, Option<CaretRect>)>>,
     carets: RefCell<Vec<Option<CaretRect>>>,
-    picker: RefCell<Option<Box<dyn Fn(CardPick)>>>,
 }
 
 struct MockCard(Rc<CardLog>);
@@ -281,9 +280,6 @@ impl CardSink for MockCard {
     fn open_settings(&self, page: &str) {
         self.0.calls.borrow_mut().push(format!("settings({page})"));
     }
-    fn set_picker(&self, picker: Box<dyn Fn(CardPick)>) {
-        *self.0.picker.borrow_mut() = Some(picker);
-    }
 }
 
 struct CardCtx {
@@ -313,7 +309,6 @@ fn card_ctx() -> CardCtx {
         Box::new(MockCard(l))
     });
     ctl.set_symbol_source(Rc::new(pinshuo_symbols::SymbolMode::default));
-    ctl.set_panel_mode_source(Rc::new(|| false)); // do not read the machine's pinyin-input setting
     let redraw = slot.borrow().clone().unwrap();
     CardCtx {
         gw,
@@ -491,109 +486,4 @@ fn toolbar_and_settings_go_to_the_card_and_are_ignored_without_one() {
     assert_eq!(plain.gw.calls().len(), 0);
 }
 
-// Streaming segmented input + candidate card: the card gets the segment bar, and mouse picks return to input through the destination the card registered.
-#[test]
-fn streaming_card_gets_the_segment_strip_and_mouse_picks_move_the_cursor() {
-    let c = card_ctx();
-    c.gw.open_session.push(open_ok("s-1"));
-    assert!(c.ctl.set_streaming(true));
-    for ch in ["n", "i", "space", "h", "a", "o"] {
-        assert!(c.ctl.key(keysym(ch)));
-    }
-    let shows = c.log.shows.borrow().clone();
-    let (view, _, _) = shows.last().unwrap();
-    let chips: Vec<(String, bool, bool)> = view
-        .segments
-        .iter()
-        .map(|s| (s.text.clone(), s.resolved, s.focused))
-        .collect();
-    assert_eq!(
-        chips,
-        [("ni".into(), false, false), ("hao".into(), false, true)],
-        "no reply: both segments are still letters, cursor on the second segment"
-    );
 
-    // Click the first segment: the cursor moves there and is highlighted in the next render.
-    let picker = c.log.picker.borrow();
-    let pick = picker.as_ref().expect("the controller registered the pick destination");
-    pick(CardPick::Segment(0));
-    drop(picker);
-    let shows = c.log.shows.borrow().clone();
-    let (view, _, _) = shows.last().unwrap();
-    assert_eq!(view.segments.iter().position(|s| s.focused), Some(0));
-    assert_eq!(c.gw.count("PinyinKey"), 0, "the pick completes locally, not through the synchronous key path");
-
-    // An out-of-range pick changes nothing.
-    let before = c.log.shows.borrow().len();
-    (c.log.picker.borrow().as_ref().unwrap())(CardPick::Segment(9));
-    assert_eq!(c.log.shows.borrow().len(), before);
-}
-
-#[test]
-fn mouse_picks_without_streaming_are_ignored() {
-    let c = card_ctx();
-    c.type_n();
-    let before = c.log.shows.borrow().len();
-    (c.log.picker.borrow().as_ref().expect("registered"))(CardPick::Segment(0));
-    (c.log.picker.borrow().as_ref().unwrap())(CardPick::Row(0));
-    assert_eq!(
-        c.log.shows.borrow().len(),
-        before,
-        "a synchronous composition has no segment bar, so the pick is ignored"
-    );
-}
-
-// ---- Switching panel input (decision 0046) ----
-
-#[test]
-fn the_panel_setting_turns_the_next_composition_into_streaming_with_auto_chunk() {
-    let c = card_ctx();
-    c.ctl.set_panel_mode_source(Rc::new(|| true));
-    c.gw.open_session.push(open_ok("s-1"));
-    assert!(!c.ctl.streaming());
-    assert!(c.ctl.key(keysym("n")));
-    assert!(
-        c.ctl.streaming(),
-        "the setting is panel and a card is present: this composition uses panel input"
-    );
-    assert_eq!(c.gw.count("PinyinKey"), 0);
-    assert!(c.ctl.composing());
-    // Changing the setting during composition does not switch.
-    c.ctl.set_panel_mode_source(Rc::new(|| false));
-    assert!(c.ctl.key(keysym("i")));
-    assert!(c.ctl.streaming());
-    // After Enter commits and the composition ends, the next letter follows the new setting on the classic path.
-    assert!(c.ctl.key(keysym("Return")));
-    assert!(!c.ctl.composing());
-    c.gw.pinyin_key
-        .push(key_ok(result(Out::Composing, "", "n", &N, 0, 1)));
-    assert!(c.ctl.key(keysym("n")));
-    assert!(!c.ctl.streaming());
-    assert_eq!(c.gw.count("PinyinKey"), 1);
-}
-
-#[test]
-fn without_a_card_or_in_a_sensitive_field_the_panel_setting_is_ignored() {
-    // No card (helper process unavailable, or never present): classic path.
-    let c = Ctx::new();
-    c.ctl.set_panel_mode_source(Rc::new(|| true));
-    c.gw.open_session.push(open_ok("s-1"));
-    c.gw.pinyin_key
-        .push(key_ok(result(Out::Composing, "", "n", &N, 0, 1)));
-    assert!(c.press("n"));
-    assert!(!c.ctl.streaming());
-
-    // Sensitive input box: classic path even when there is a card.
-    let c = card_ctx();
-    c.ctl.set_panel_mode_source(Rc::new(|| true));
-    c.ctl
-        .set_input_context(Some(pinshuo_proto::client::InputContext {
-            field_kind: pinshuo_proto::client::InputFieldKind::Sensitive as i32,
-            ..Default::default()
-        }));
-    c.gw.open_session.push(open_ok("s-1"));
-    c.gw.pinyin_key
-        .push(key_ok(result(Out::Composing, "", "n", &N, 0, 1)));
-    assert!(c.ctl.key(keysym("n")));
-    assert!(!c.ctl.streaming());
-}

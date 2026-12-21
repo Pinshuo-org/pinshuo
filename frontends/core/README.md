@@ -22,14 +22,14 @@ Logs record only method names and status codes, never pinyin, candidates or reco
 | `voice`, `voice_view` | Voice state machine (`VoiceController`: hold, tap, Esc, mutual exclusion with pinyin, keyboard handling for multi-engine lanes and the choice card) and where the voice panel is drawn |
 | `ui_client`, `card_view`, `candidate_ui` | Client for the UI helper process (`pinshuo-ui`), candidate card, candidate window style (`custom`/`system`); contract `protocol/ui/ui.proto` |
 | `status_watcher` | Subscribes to Gateway status |
-| `config_files`, `speech_engines`, `pinyin_engines`, `voice_key` | Preference files in `~/.config/pinshuo/`: `speech-engines`, `pinyin-engines`, `voice-key`, `candidate-ui`, `pinyin-input`, etc. |
+| `config_files`, `speech_engines`, `pinyin_engines`, `voice_key` | Preference files in `~/.config/pinshuo/`: `speech-engines`, `pinyin-engines`, `voice-key`, `candidate-ui`, etc. |
 | `types` | Value types shared across modules |
 
 ## Configuration (environment variables take precedence over files)
 
 - `PINSHUO_GATEWAY_ADDR`: Gateway address. If it is missing or invalid, the frontend refuses to load and names the variable in the log.
 - `PINSHUO_VOICE_KEY`: hold-to-speak key (X11 key name, default `Alt_R`); otherwise the `voice-key` file is read; an invalid key name falls back to `Alt_R`.
-- `PINSHUO_PINYIN_ENGINES`: pinyin backend preference (same syntax as above); otherwise the `pinyin-engines` file is read. It is re-read on every pinyin key press (and every segment resolve request) and sent to the Gateway as `PinyinKeyRequest.pinyin_engines` and `PinyinResolveRequest.pinyin_engines`; the Gateway adopts it on the first key press of a composition (decision 0025). With no preference, all pinyin backends configured in the Gateway are used.
+- `PINSHUO_PINYIN_ENGINES`: pinyin backend preference (same syntax as above); otherwise the `pinyin-engines` file is read. It is re-read on every pinyin key press and sent to the Gateway as `PinyinKeyRequest.pinyin_engines` and `PinyinResolveRequest.pinyin_engines`; the Gateway adopts it on the first key press of a composition (decision 0025). With no preference, all pinyin backends configured in the Gateway are used.
 - `PINSHUO_SPEECH_ENGINES`: recognition engine preference (ids separated by `,`, `+` or whitespace); otherwise the `speech-engines` file is read. It is re-read on every voice key press and sent to the Gateway in `SpeechPress`. With no preference, all engines configured in the Gateway are used.
 - UI helper process: `PINSHUO_UI=off` disables it; `PINSHUO_UI_SOCKET` (default `$XDG_RUNTIME_DIR/pinshuo-ui.sock`); `PINSHUO_UI_BIN` (default `pinshuo-ui`; set it to empty to only connect to an existing helper and not launch one); `PINSHUO_UI_PREVIEW=1` (still send Scenes when the helper cannot overlay, to see the effect; the system UI stays as it is). When the helper has no overlay capability, it is not used by default.
 

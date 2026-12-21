@@ -190,7 +190,6 @@ fn typed_card_scene(seq: u64, preedit: &str, count: usize, page_count: u32, run_
             }),
             run_text: run_text.into(),
             picked_in_page: None,
-            segments: vec![],
             thumbnails: vec![],
         }),
         ..Default::default()
@@ -232,7 +231,6 @@ async fn overlay_card_keeps_layout_stable_while_typing_rapidly() {
             page: None,
             run_text: "今天你好".into(),
             picked_in_page: None,
-            segments: vec![],
             thumbnails: vec![],
         }),
         ..Default::default()
@@ -686,94 +684,6 @@ async fn overlay_locator_puts_the_card_at_the_system_popup() {
     assert!(!report_popup(&script, 500.0, 300.0, 300.0, 150.0).await, "the script must get false when there is no card");
 }
 
-/// panel input (card with a segment bar): the card size does not change for any key. A full candidate page, an empty one while waiting for a result (the core frontend also leaves no page), and
-/// a result that really has no candidates: the card's width and height are the same in all three screens (the candidate area often keeps five rows, with a fixed width).
-#[tokio::test]
-#[ignore = "needs headless sway: tests/run-in-container.sh overlay"]
-async fn overlay_segment_card_has_a_fixed_size_whatever_the_candidates() {
-    let helper = Helper::spawn("overlay-segment-fixed").await;
-    let (tx, mut inbound) = show(&helper, Some(placement_message(400.0, 300.0, 2.0, 20.0)), Some(appearance_message(PanelPosition::Unspecified)), segment_scene(1)).await;
-    let (x0, y0, x1, y1) = Shot::take().bright_box().expect("no card on screen");
-    let (full_w, full_h) = (x1 - x0, y1 - y0);
-
-    // another letter typed: the cell under the caret (hao, unresolved) is waiting for a result, and the candidate page is empty.
-    let mut waiting = waiting_segment_scene(2);
-    if let Some(card) = waiting.card.as_mut() {
-        card.page = Some(CandidatePage { snapshot: 2, page_size: 5, ..Default::default() });
-    }
-    tx.send(scene_message(waiting)).await.unwrap();
-    assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
-    settle().await;
-    let (x0, y0, x1, y1) = Shot::take().bright_box().expect("no card on screen");
-    assert!((x1 - x0).abs_diff(full_w) <= 2, "card width must not change while waiting for a result: before {full_w}, now {}", x1 - x0);
-    assert!((y1 - y0).abs_diff(full_h) <= 2, "card height must not change while waiting for a result: before {full_h}, now {}", y1 - y0);
-
-    // the result came back, but this cell really has no candidates (the cell is resolved): the candidate area is empty and the card keeps its original size.
-    let mut empty = segment_scene(3);
-    if let Some(card) = empty.card.as_mut() {
-        card.page = Some(CandidatePage { snapshot: 3, page_size: 5, ..Default::default() });
-        if let Some(last) = card.segments.last_mut() {
-            last.resolved = true;
-        }
-    }
-    tx.send(scene_message(empty)).await.unwrap();
-    assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
-    settle().await;
-    let (x0, y0, x1, y1) = Shot::take().bright_box().expect("no card on screen");
-    assert!((x1 - x0).abs_diff(full_w) <= 2, "card width must not change without candidates either: before {full_w}, now {}", x1 - x0);
-    assert!((y1 - y0).abs_diff(full_h) <= 2, "card height must not change without candidates either: before {full_h}, now {}", y1 - y0);
-}
-
-/// panel input (card with a segment bar): at the start it follows the caret (the system candidate window position); once a composition segment is locked, the candidate window flips above and below the caret and moves sideways, but the card does not move at all.
-#[tokio::test]
-#[ignore = "needs headless sway and dbus-daemon: tests/run-in-container.sh overlay"]
-async fn overlay_segment_card_follows_at_first_then_stays_put_while_the_system_popup_jumps_around() {
-    let bus = PrivateBus::start();
-    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let _kwin = zbus::connection::Builder::address(bus.address.as_str())
-        .unwrap()
-        .name("org.kde.KWin")
-        .unwrap()
-        .serve_at("/Scripting", FakeScripting { calls: calls.clone() })
-        .unwrap()
-        .build()
-        .await
-        .expect("fake KWin cannot connect to the private bus");
-    let script = zbus::connection::Builder::address(bus.address.as_str()).unwrap().build().await.unwrap();
-
-    let helper = Helper::spawn_with_env("overlay-locator-segments", &[("DBUS_SESSION_BUS_ADDRESS", bus.address.as_str())]).await;
-    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
-    let _ = recv(&mut inbound).await;
-    for _ in 0..40 {
-        if calls.lock().unwrap().iter().any(|c| c == "start") {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    tx.send(placement_unknown()).await.unwrap();
-    assert!(!report_popup(&script, 500.0, 40.0, 300.0, 48.0).await);
-    tx.send(scene_message(segment_scene(1))).await.unwrap();
-    assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
-    settle().await;
-    let (x0, y0, _, _) = Shot::take().bright_box().expect("no card on screen");
-    // at the start it follows the caret: card left edge 6 px left of the candidate window's left edge (500 - 6), top edge near the candidate window's top edge (40 + 6).
-    near(x0, 494, "at the start the card follows the system candidate window's x");
-    assert!(y0 < 120, "at the start the card follows the candidate window's y (top edge 40): top edge {y0}");
-    // after the locked wait (220 ms), the card no longer follows however the candidate window moves.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-
-    // the candidate window flips above and below the caret, moves right, and changes height: the card does not move.
-    for (x, y, h) in [(509.0, 300.0, 48.0), (509.0, 40.0, 258.0), (518.0, 300.0, 90.0), (518.0, 40.0, 258.0), (700.0, 520.0, 132.0), (640.0, 100.0, 258.0)] {
-        assert!(report_popup(&script, x, y, 300.0, h).await);
-        tx.send(scene_message(segment_scene(2))).await.unwrap();
-        assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
-        settle().await;
-        let (x1, y1, _, _) = Shot::take().bright_box().expect("no card on screen");
-        near(x1, x0 as i64, "however the candidate window moves, the panel-input card does not move horizontally");
-        near(y1, y0 as i64, "however the candidate window moves, the panel-input card does not move vertically");
-    }
-}
-
 /// no caret and no output specified: the Placement the Wayland frontend sends in locator mode.
 fn placement_unknown() -> FrontendMessage {
     FrontendMessage {
@@ -924,31 +834,8 @@ async fn no_overlay_without_layer_shell_and_it_says_so() {
 }
 
 // ---------------------------------------------------------------------------
-// streaming segment input: the window receives the mouse when the candidate card has a segment bar (X11, real pointer), and still passes clicks through without one; neither case changes keyboard focus.
+// X11, real pointer: a candidate card in synchronous composition stays click-through.
 // ---------------------------------------------------------------------------
-
-fn segment_scene(seq: u64) -> Scene {
-    let mut scene = typed_card_scene(seq, "ni hao", 3, 1, "");
-    if let Some(card) = scene.card.as_mut() {
-        card.segments = vec![
-            pinshuo_proto::ui::CardSegment { text: "你".into(), resolved: true, focused: false },
-            pinshuo_proto::ui::CardSegment { text: "好".into(), resolved: true, focused: true },
-        ];
-    }
-    scene
-}
-
-/// after `segment_scene` the cell under the caret changed again: it is waiting for a result, and the frontend keeps drawing the previous page of candidates (dimmed, not clickable).
-fn waiting_segment_scene(seq: u64) -> Scene {
-    let mut scene = segment_scene(seq);
-    if let Some(card) = scene.card.as_mut() {
-        if let Some(last) = card.segments.last_mut() {
-            last.text = "hao".into();
-            last.resolved = false;
-        }
-    }
-    scene
-}
 
 /// wait for one helper message, up to `ms` milliseconds; returns None if there is none.
 async fn message_within(inbound: &mut Streaming<HelperMessage>, ms: u64) -> Option<helper_message::Message> {
@@ -956,40 +843,6 @@ async fn message_within(inbound: &mut Streaming<HelperMessage>, ms: u64) -> Opti
         Ok(Ok(Some(m))) => m.message,
         _ => None,
     }
-}
-
-#[tokio::test]
-#[ignore = "needs Xvfb: tests/run-in-container.sh overlay"]
-async fn x11_segment_strip_and_rows_can_be_clicked_without_taking_focus() {
-    let focus_before = tool("xdotool", &["getwindowfocus"]);
-    let helper = Helper::spawn("x11-segment-click").await;
-    let (tx, mut inbound) = show(&helper, Some(placement_message(400.0, 300.0, 2.0, 20.0)), Some(appearance_message(PanelPosition::Unspecified)), segment_scene(1)).await;
-    settle().await;
-    // the segment bar is at (20, 8) inside the card, height 30 (font 20), the first block starts at the bar's left edge, block height 24, 3 px margin above and below.
-    // the card follows the caret (start): caret (400, 300) height 20, card left edge 6 px left of the caret and top edge 6 px below it, i.e. (394, 326). There is no grim on X11, so these values are used.
-    let (cx, cy) = (394_i64, 326_i64);
-    tool("xdotool", &["mousemove", &(cx + 20 + 12).to_string(), &(cy + 8 + 15).to_string(), "click", "1"]);
-    match message_within(&mut inbound, 3000).await {
-        Some(helper_message::Message::SegmentPicked(p)) => assert_eq!((p.scene_seq, p.index), (1, 0), "clicking the first block = segment 0"),
-        other => panic!("clicking the segment bar should give SegmentPicked, got {other:?}"),
-    }
-
-    // click the second candidate row: rows are 6 px (gap) below the segment bar, 40 px tall with 2 px spacing; in-page index 1, and the snapshot is of this page.
-    let row1_y = cy + 8 + 30 + 6 + (40 + 2) + 20;
-    tool("xdotool", &["mousemove", &(cx + 100).to_string(), &row1_y.to_string(), "click", "1"]);
-    match message_within(&mut inbound, 3000).await {
-        Some(helper_message::Message::CandidatePicked(p)) => assert_eq!((p.scene_seq, p.index_in_page, p.snapshot), (1, 1, 1)),
-        other => panic!("clicking a candidate row should give CandidatePicked, got {other:?}"),
-    }
-    assert_eq!(tool("xdotool", &["getwindowfocus"]), focus_before, "picking changed input focus");
-
-    // the cell under the caret changed again and is waiting for a result: the card shows the previous page dimmed, and clicking it should select nothing.
-    tx.send(scene_message(waiting_segment_scene(2))).await.unwrap();
-    assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
-    settle().await;
-    tool("xdotool", &["mousemove", &(cx + 100).to_string(), &row1_y.to_string(), "click", "1"]);
-    let stale_click = message_within(&mut inbound, 800).await;
-    assert!(stale_click.is_none(), "clicking a stale candidate row while waiting for a result must not pick anything, got {stale_click:?}");
 }
 
 #[tokio::test]

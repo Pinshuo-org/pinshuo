@@ -29,7 +29,6 @@ Gateway                         UI helper process (Rust + Qt Quick)
 | Helper process → frontend | `HelperHello` | Protocol version, version number, capabilities (overlay, follow caret, mouse selection, animation, `locates_system_popup`, `toolbar`, `settings_panel`, `tray`) |
 | | `SceneResult` | One per `Scene`: `SHOWN`, `HIDDEN` or `FAILED` (with reason) |
 | | `CandidatePicked`, `PageRequested`, `CancelRequested` | Mouse interactions. The frontend turns them into `PinyinSelect`, `PinyinPage` and `SpeechCancel` in `client.proto` |
-| | `SegmentPicked` | The user clicked a segment of the candidate card's segment bar (streaming segmented input, decision 0021). The frontend moves the cursor to that segment |
 
 ## Rules that must be followed
 
@@ -54,13 +53,9 @@ Gateway                         UI helper process (Rust + Qt Quick)
    - When the frontend stream closes (the frontend exits or crashes), the helper process marks the tray as "frontend not connected" by itself (it does not know the Gateway's status at this point). So "Gateway not online" and "frontend not online" are two different displays.
    - `tray` being true only means the helper process implements it; when the desktop has no system tray, the helper process draws nothing, and input is unaffected.
 
-## Segment bar (`CandidateCard.segments`, decision 0021)
+## Removed: segment bar
 
-During streaming segmented input, the frontend gives each segment in input order in `CandidateCard.segments` (field 6, optional repeated field): `text` (for segments with a parse result, the selected text; otherwise the pinyin letters), `resolved`, and `focused` (the segment the cursor is in; at most one; the candidate page belongs to it). The helper process draws them as a row of clickable segments on the pre-edit line. When empty, it is synchronous composition, and the card drawing and click pass-through are the same as before.
-
-- Clicking a segment sends `SegmentPicked{scene_seq, index}`, where `index` is the index into `segments` (the helper process does not truncate; if too long it scrolls horizontally); clicking a candidate sends `CandidatePicked{scene_seq, index_in_page, snapshot}`. `scene_seq` is the `seq` of the `Scene` that displayed it, and `snapshot` is that page's `CandidatePage.snapshot`. The frontend discards picks that are not from the latest `Scene`, and candidate picks whose snapshot does not match.
-- The window only receives mouse input when the card has a segment bar (`HelperFeatures.segment_pick`), and it stays without keyboard focus so it never takes the input focus from the application. When the frontend reads `segment_pick` as false (an old helper process), the segment bar is still sent, but cannot be clicked; the keyboard is unaffected.
-- `text` is input content and must not be written to logs.
+`CandidateCard.segments` (6), `HelperMessage.segment_picked` (7) and `HelperFeatures.segment_pick` (9) were removed on 2026-12-20 with the frontend's panel input; the numbers and names are reserved.
 
 ## Lane-picked on the recognition channel (`HelperMessage.lane_picked`, decision 0028)
 

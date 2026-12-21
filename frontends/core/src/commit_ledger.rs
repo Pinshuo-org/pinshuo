@@ -21,12 +21,11 @@ pub const MAX_ENTRIES: usize = 32;
 /// Most code points kept in total, over all entries (ADR 0062 item 2).
 pub const MAX_CODE_POINTS: usize = 256;
 
-/// Which commit site produced the text. Pinyin is the classic path; `Symbol` is a symbol committed without a composition; `Panel` is streaming segmented input (decision 0046), which in production is the only streaming path; `Voice` is the final result, suffix included.
+/// Which commit site produced the text. Pinyin is the classic path; `Symbol` is a symbol committed without a composition; `Voice` is the final result, suffix included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommitKind {
     Pinyin,
     Symbol,
-    Panel,
     Voice,
 }
 

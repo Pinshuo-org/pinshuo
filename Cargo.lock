@@ -1419,7 +1419,6 @@ dependencies = [
  "pinshuo-chain",
  "pinshuo-config",
  "pinshuo-proto",
- "pinshuo-scheme",
  "pinshuo-symbols",
  "tempfile",
  "tokio",

@@ -102,6 +102,7 @@ message PinyinDecision {
   repeated PinyinCandidate shown = 7;  // The first several items in the candidate list at selection time (including the selected one), by rank
   uint32 backends_total = 8;      // Number of pinyin backends that took part in this merge
   // Decision 0054: true when the frontend reported this selection (panel input: segmentation and selection live in the frontend, `PinyinReportSelections`).
+  // Panel input and `PinyinReportSelections` were removed on 2026-12-20; nothing produces this flag any more, but it stays so that records already written still decode.
   // Then `sources` is empty, `from_personal_lexicon` is false and `backends_total` is 0, because the Gateway never saw the merged list; they mean "unknown", not "none".
   // `letters` is the letters of that one segment, `consumed` and `rank` are as the frontend showed them (rank counts the segment's own candidate list), and `shown` has the first items of it (without sources).
   bool from_segments = 9;

@@ -59,17 +59,6 @@ Window {
     property bool cardShown: false              // The card is still on screen (including the pause before it leaves)
     property var cands: []
     property var cThumbs: []
-    // In panel input (the segment bar), when the segment under the cursor has just changed and the new result has not come back yet, the frontend keeps drawing the previous candidate page (hold_page in the core),
-    // so the card and the system candidate window do not shrink to one line and grow back to five on every key; the old page cannot be clicked, and when the new result arrives it is replaced in place (decision 0046).
-    // When the frontend did not keep a page for us (the candidate page is empty), the card keeps a page itself.
-    property bool candsStale: false
-    // It dims only after a short wait has gone on for a while, so the whole page does not flicker on every key.
-    property bool dimStaleCands: false
-    onCandsStaleChanged: {
-        if (candsStale) staleDelay.start()
-        else { staleDelay.stop(); dimStaleCands = false }
-    }
-    Timer { id: staleDelay; interval: 150; onTriggered: root.dimStaleCands = true }
     property int hlIdx: 0
     property int pageNo: 1
     property int pageTotal: 1
@@ -91,7 +80,6 @@ Window {
     // Lines given to each row: the highlighted one first, then in order; the total of extra lines never exceeds extraLinesMax.
     readonly property var rowAlloc: {
         var out = [1, 1, 1, 1, 1, 1, 1, 1, 1]
-        if (segMode) return out                 // Panel input: the card size is fixed, long candidates use an ellipsis, and do not wrap to grow taller
         var left = extraLinesMax
         var order = [hlRow]
         for (var i = 0; i < Math.min(maxRows, cands.length); ++i) if (i !== hlRow) order.push(i)
@@ -114,36 +102,6 @@ Window {
         var out = [], y = 0
         for (var i = 0; i < maxRows; ++i) { out.push(y); y += rowHeightOf(i) + rowGap }
         return out
-    }
-
-    // ---- Segment bar for streaming segmented input (decision 0021) ----
-    // Each segment is { text, resolved, focused }. When non-empty, the preedit line becomes a row of segments: clicking a segment moves the cursor there, and clicking a candidate row selects it; the window therefore receives mouse input.
-    property var cardSegs: []
-    property string segsRaw: ""                 // The raw text parsed last time: not rebuilt if unchanged
-    // Mouse mode: true when the card appears with a segment bar, and reset only when the card hides. It does not follow segs, so the window flags do not flip while showing during a pause between words (which would flicker).
-    property bool segMode: false
-    function noteSegs() {
-        const raw = ui.segments
-        if (raw === segsRaw) return
-        segsRaw = raw
-        var next = []
-        if (raw !== "") { try { next = JSON.parse(raw) } catch (e) { next = [] } }
-        cardSegs = next
-        syncSegModel(next)
-        if (next.length > 0) segMode = true
-    }
-    // Segment cells are updated in place: each key changes only the cells that changed, without rebuilding the whole row (a rebuild would flash the whole bar).
-    ListModel { id: segModel }
-    function syncSegModel(next) {
-        while (segModel.count > next.length) segModel.remove(segModel.count - 1)
-        for (var i = 0; i < next.length; ++i) {
-            const it = { text: String(next[i].text), resolved: next[i].resolved === true, focused: next[i].focused === true }
-            if (i >= segModel.count) { segModel.append(it); continue }
-            const cur = segModel.get(i)
-            if (cur.text !== it.text) segModel.setProperty(i, "text", it.text)
-            if (cur.resolved !== it.resolved) segModel.setProperty(i, "resolved", it.resolved)
-            if (cur.focused !== it.focused) segModel.setProperty(i, "focused", it.focused)
-        }
     }
 
     // ---- Multi-backend pinyin (decisions 0009, 0014): who gave which candidate, who is taking part, and why the first item is what it is ----
@@ -304,9 +262,7 @@ Window {
     }
 
     readonly property int hlRow: Math.min(Math.max(0, hlIdx), Math.max(0, cands.length - 1))
-    // Panel input: the candidate area always keeps maxRows rows, the width is fixed at cardMaxW, and the footer height is fixed, so the card size never changes on any key (decision 0046).
-    readonly property bool fixedCard: segMode && !strip
-    readonly property int layRows: fixedCard ? maxRows : Math.min(maxRows, Math.max(cands.length, holdRows))
+    readonly property int layRows: Math.min(maxRows, Math.max(cands.length, holdRows))
     // Height taken by candidate rows: rows present use their own height (wrapped ones are taller); empty rows kept to hold the count are counted as one line.
     readonly property real rowsHNow: layRows > 0 ? rowTops[layRows - 1] + rowHeightOf(layRows - 1) : 0
     readonly property real rowsH: layStrip ? rowsHNow : Math.max(rowsHNow, holdRowsH)
@@ -317,13 +273,13 @@ Window {
     Behavior on accBlock { enabled: root.cardShown && !root.calm; NumberAnimation { duration: root.dur(240); easing.type: Easing.OutCubic } }
     readonly property real preBlock: layStrip ? 0 : preH + (layRows > 0 ? gap + rowsH : 0)
     readonly property real footTop: pad + accBlock + preBlock
-    readonly property real preW: (cardSegs.length > 0 ? segRow.width : preRow.width) + 30
+    readonly property real preW: preRow.width + 30
     readonly property real accW: acc.length > 0 ? accMeasure.implicitWidth + 24 : 0
     // In compact mode the engine strip fills one row (fixed width: when the highlight or names move, the card does not stretch or shrink)
     readonly property real footW: multiPinyin && !strip ? (chipsCompact ? cardMaxW - pad * 2 : chipsFullSum + 24 + pageReserve) : 0
     readonly property real rawPanelW: Math.min(cardMaxW, Math.max(240, Math.max(maxRowW, preW, accW, footW) + pad * 2))
-    readonly property real panelW: fixedCard ? cardMaxW : Math.min(cardMaxW, Math.max(rawPanelW, layStrip ? 0 : holdW))
-    readonly property real panelH: footTop + pad + (fixedCard ? footH : (layStrip ? 0 : Math.max(footRaw, holdFoot)))
+    readonly property real panelW: Math.min(cardMaxW, Math.max(rawPanelW, layStrip ? 0 : holdW))
+    readonly property real panelH: footTop + pad + (layStrip ? 0 : Math.max(footRaw, holdFoot))
 
     function esc(t) { return t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") }
     readonly property string accHtml: {
@@ -378,22 +334,11 @@ Window {
         syncPreedit(ui.preedit)
         const incoming = ui.candidates === "" ? [] : ui.candidates.split("\u001f")
         const thumbs = ui.thumbnails === "" ? [] : ui.thumbnails.split("\u001f")
-        // The old page is kept only while the cell under the cursor is still waiting for a result; if the result came back with genuinely no candidates, it is honestly left empty.
-        var focusedPending = false
-        if (ui.segments !== "") {
-            try { const chips = JSON.parse(ui.segments); for (var k = 0; k < chips.length; ++k) if (chips[k].focused === true && chips[k].resolved !== true) focusedPending = true } catch (e) {}
-        }
-        const holdPage = !opening && incoming.length === 0 && cands.length > 0 && focusedPending && ui.preedit !== ""
-        if (!holdPage) {
-            cands = incoming
-            cThumbs = thumbs.length === incoming.length ? thumbs : []
-            hlIdx = ui.highlight; pageNo = ui.pageIndex + 1; pageTotal = Math.max(1, ui.pageCount)
-        }
-        // While the frontend waits for a result it keeps drawing the previous page (hold_page in the core); here it dims the page when "the cell under the cursor is waiting", so it cannot be clicked.
-        candsStale = focusedPending && cands.length > 0
+        cands = incoming
+        cThumbs = thumbs.length === incoming.length ? thumbs : []
+        hlIdx = ui.highlight; pageNo = ui.pageIndex + 1; pageTotal = Math.max(1, ui.pageCount)
         pPref = ui.pinyinPreferred
         noteLanes()
-        noteSegs()
         strip = ui.preedit === "" && cands.length === 0 && ui.runText !== ""
         if (ui.picked >= 0) pickIdx = ui.picked
         // The cumulative line grew and still starts with the old text: the new segment was just committed, so tint it with the accent color and let it fall back.
@@ -417,7 +362,7 @@ Window {
         if (exitAnim.running) return
         if (lingerTimer.running) return
         leaveConfirmed = acc.length > 0
-        if (acc.length > 0) { cands = []; cThumbs = []; candsStale = false; hlIdx = 0; pageNo = 1; pageTotal = 1; pickIdx = -1; preModel.clear(); clearLanes(); cardSegs = []; syncSegModel([]); segsRaw = ""; strip = true; lingerTimer.interval = 1500 }
+        if (acc.length > 0) { cands = []; cThumbs = []; hlIdx = 0; pageNo = 1; pageTotal = 1; pickIdx = -1; preModel.clear(); clearLanes(); strip = true; lingerTimer.interval = 1500 }
         else lingerTimer.interval = 480      // Cancel or single-character commit: pause one beat longer so the next key can catch it
         lingerTimer.restart()
     }
@@ -433,9 +378,6 @@ Window {
         resetLayout()
         acc = ""; lastCommit = ""; strip = false; freshAnim.stop(); fresh = 0
         cands = []; cThumbs = []; pickIdx = -1; lift = 0; appear = 0; preModel.clear(); clearLanes()
-        cardSegs = []; syncSegModel([]); segsRaw = ""; segMode = false
-        candsStale = false
-        latch = null; latchFrozen = false; latchSettle.stop()
         cardShown = false
         panel.width = panelW
     }
@@ -636,10 +578,10 @@ Window {
           : voiceShown ? voiceBoxH + 2 * vpad + (noticeShown ? 72 : 0)
           : (cardShown ? cardMaxH + (noticeShown ? 12 : 0) : 0) + (noticeShown ? 60 : 0) + 2 * shadowPad
     color: "transparent"
-    // Overlay mode (0 normal window, 1 layer-shell, 2 X11): does not take focus, click-through. Exceptions: when the choice card appears, when a channel in the comparison panel already has text, or when the candidate card has a segment bar: the window receives mouse input so items can be clicked.
+    // Overlay mode (0 normal window, 1 layer-shell, 2 X11): does not take focus, click-through. Exceptions: when the choice card appears, when a channel in the comparison panel already has text: the window receives mouse input so items can be clicked.
     // On X11 it also bypasses the window manager, which would otherwise add borders, focus and placement policy. The layer-shell layer and keyboard interactivity are set in the C++ shell.
     flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
-           | (ui.overlayMode !== 0 && !(root.multiShown && root.choiceOn) && !(root.multiShown && root.lanePickable) && !root.segMode ? Qt.WindowTransparentForInput : 0)
+           | (ui.overlayMode !== 0 && !(root.multiShown && root.choiceOn) && !(root.multiShown && root.lanePickable) ? Qt.WindowTransparentForInput : 0)
            | (ui.overlayMode === 2 ? Qt.X11BypassWindowManagerHint : (ui.overlayMode === 0 || ui.overlayMode === 3 ? Qt.Tool : 0))
 
     // ---- Placement ----
@@ -683,43 +625,14 @@ Window {
             else y = s.virtualY + Math.max(36, s.height * 0.12) - vpad
             return Qt.point(Math.round(x), Math.round(y))
         }
-        const p = cardPlan()
+        const p = livePlan
         return Qt.point(Math.round(p.x) - shadowPad, Math.round(p.y) - shadowPad)
     }
-    // ---- In panel input (segment bar) the card does not follow the caret (decision 0046) ----
-    // The card used to sit at the system candidate window's position, and that window follows the preedit caret in the application. Panel-input preedit mixes Chinese characters and letters, so the caret moves right on every key,
-    // and when the result returns the candidate window's height changes, so KWin flips it back and forth above and below the caret (measured: y flipped two or three times between below and above on each key), and the card flipped with it.
-    // In panel input the card is a separate input region: it does not read the candidate window's position, only which screen it is on. It goes in the lower half of that screen, with its left edge fixed at the position centered for the maximum width,
-    // and stays still within one composition. The system candidate window is still drawn, made transparent, but it no longer decides the card's position.
-    // Experiment: the panel-input card also follows the caret (the card size is now fixed, to see whether it jitters). When true, cardPlan does not use fixedPlan.
-    readonly property bool panelFollowsCaret: true
-    function fixedPlan(s) {
-        const edge = 8
-        const x = s.virtualX + (s.width - cardMaxW) / 2
-        const y = Math.min(s.virtualY + s.height * 0.55, s.virtualY + s.height - cardMaxH - 64)
-        return { x: x, y: Math.max(s.virtualY + edge, y), above: false }
-    }
-
     // Candidate card placement: returns the global coordinates of the card's top-left corner (excluding the shadow margin), and whether the card is above the caret.
     // The window is opened at the card's maximum height, so placement looks only at cardMaxH, not at the current number of rows:
     //   - The flip decision does not jitter with the candidate count or preedit length (otherwise near the bottom edge of the screen it could jump above and below the caret on every key);
     //   - When the card is above the caret, it sticks to the window's bottom edge (panel.y computes it from the animating height); the window itself does not move, only the card grows or shrinks inside it.
-    // Panel input follows the caret, but within one composition it follows only at the start (the first half second of entry, before the system candidate window's position is reported), and then holds still (position latch):
-    // Measured: with more content, the system candidate window flips above and below the caret on every key and jumps sideways when squeezed by the screen edge, and the card jumps with it on every key (most noticeable near the screen edge).
-    property var latch: null
-    property bool latchFrozen: false
-    function updateLatch() {
-        if (!segMode || !panelFollowsCaret) { latch = null; latchFrozen = false; latchSettle.stop(); return }
-        if (latchFrozen) return
-        latch = livePlan
-        if ((ui.caretKnown || ui.popupKnown) && !latchSettle.running) latchSettle.start()
-    }
-    // After the first position report arrives, keep following for another 220 ms (the first one or two keys, while the candidate window is still small and not squeezed into flipping; the old position also has time to be replaced by the new one), then hold.
-    Timer { id: latchSettle; interval: 220; onTriggered: root.latchFrozen = true }
     readonly property var livePlan: livePlanCalc()
-    onLivePlanChanged: updateLatch()
-    onSegModeChanged: updateLatch()
-    function cardPlan() { return (segMode && panelFollowsCaret && latch) ? latch : livePlan }
     function livePlanCalc() {
         const screens = Qt.application.screens
         if (screens.length === 0) return { x: 40, y: 40, above: false }
@@ -727,12 +640,6 @@ Window {
         const cw = panelW
         const ch = cardMaxH
         let px, py, s, above = false
-        if (segMode && !panelFollowsCaret) {
-            // Panel input: does not follow the caret (see fixedPlan).
-            const fs = screenNamed(ui.popupOutput) || screenNamed(ui.outputName) || screenAt(ui.caretX, ui.caretY) || screenAt(ui.popupX, ui.popupY) || screens[0]
-            const f = fixedPlan(fs)
-            return { x: clamp(f.x, fs.virtualX + edge, fs.virtualX + fs.width - cw - edge), y: clamp(f.y, fs.virtualY + edge, fs.virtualY + fs.height - ch - edge), above: false }
-        }
         if (ui.caretKnown) {
             s = screenNamed(ui.outputName) || screenAt(ui.caretX, ui.caretY) || screens[0]
             px = ui.caretX
@@ -763,7 +670,7 @@ Window {
         py = clamp(py, s.virtualY + edge, s.virtualY + s.height - ch - edge)
         return { x: px, y: py, above: above }
     }
-    readonly property bool placeAbove: cardShown && !voiceShown && cardPlan().above
+    readonly property bool placeAbove: cardShown && !voiceShown && livePlan.above
     readonly property point target: targetPosition()
     // The window slides when the caret moves (no sliding on entry or with reduced motion); the voice capsule does not slide.
     // Assign instead of binding: a binding stops following once an animation or assignment interrupts it, so write the value explicitly each time the target changes.
@@ -927,7 +834,7 @@ Window {
             x: root.pad + 12
             y: root.pad + root.accBlock
             height: root.preH
-            visible: !root.strip && root.cardSegs.length === 0
+            visible: !root.strip
             Row {
                 id: preRow
                 height: parent.height
@@ -970,75 +877,6 @@ Window {
                     loops: Animation.Infinite
                     NumberAnimation { to: 0.15; duration: 700; easing.type: Easing.InOutSine }
                     NumberAnimation { to: 1; duration: 700; easing.type: Easing.InOutSine }
-                }
-            }
-        }
-
-        // Segment bar: one small block per segment, with the cursor's segment highlighted. Segments with a result show the selected text; segments still waiting show the pinyin (paler, italic).
-        // Clicking a block moves the cursor to that segment, and the candidate rows switch to its candidates. When it does not fit it scrolls horizontally; the segment under the cursor always stays visible.
-        Item {
-            id: segStrip
-            x: root.pad + 12
-            y: root.pad + root.accBlock
-            height: root.preH
-            width: Math.max(0, panel.width - (root.pad + 12) * 2)
-            visible: !root.strip && root.cardSegs.length > 0
-            clip: true
-            function reveal() {
-                var fl = 0, fr = 0
-                for (var i = 0; i < segRep.count; ++i) {
-                    const it = segRep.itemAt(i)
-                    if (it && it.isFocus) { fl = it.x; fr = it.x + it.width }
-                }
-                var off = -segRow.x
-                if (fr - off > width) off = fr - width
-                if (fl - off < 0) off = fl
-                segRow.x = -Math.max(0, Math.min(off, Math.max(0, segRow.width - width)))
-            }
-            onWidthChanged: Qt.callLater(reveal)
-            Connections { target: root; function onCardSegsChanged() { Qt.callLater(segStrip.reveal) } }
-            Row {
-                id: segRow
-                height: parent.height
-                spacing: 4
-                Repeater {
-                    id: segRep
-                    model: segModel
-                    delegate: Rectangle {
-                        id: chip
-                        required property string text
-                        required property bool resolved
-                        required property bool focused
-                        required property int index
-                        readonly property bool isFocus: focused
-                        readonly property bool ready: resolved
-                        anchors.verticalCenter: parent.verticalCenter
-                        height: parent.height - 6
-                        width: chipText.implicitWidth + 18
-                        radius: 8
-                        color: isFocus ? Qt.alpha(root.pal.accent, 0.26)
-                             : (chipMouse.containsMouse ? Qt.alpha(root.pal.mute, 0.26) : Qt.alpha(root.pal.mute, 0.12))
-                        border.width: isFocus ? 1.5 : 0
-                        border.color: root.pal.accent
-                        Behavior on color { ColorAnimation { duration: root.dur(100) } }
-                        Text {
-                            id: chipText
-                            anchors.centerIn: parent
-                            text: chip.text
-                            font.family: root.pal.family
-                            font.pixelSize: Math.round(root.fs * 0.8)
-                            font.italic: !chip.ready
-                            font.letterSpacing: chip.ready ? 0 : 0.4
-                            color: chip.ready ? root.pal.text : root.pal.mute
-                        }
-                        MouseArea {
-                            id: chipMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: ui.segmentPick(chip.index)
-                        }
-                    }
                 }
             }
         }
@@ -1100,7 +938,7 @@ Window {
                 width: panel.width - root.pad * 2
                 height: root.rowH + (lines - 1) * root.candLineH
                 visible: active
-                opacity: root.pickIdx >= 0 && !picked ? 0.22 : (root.dimStaleCands ? 0.45 : 1)
+                opacity: root.pickIdx >= 0 && !picked ? 0.22 : 1
                 Behavior on opacity { NumberAnimation { duration: root.dur(120); easing.type: Easing.OutCubic } }
 
                 onWantChanged: root.setWidth(index, active ? want : 0)
@@ -1141,13 +979,6 @@ Window {
                     transform: Translate { y: (1 - row.enter) * (root.entering ? 12 : 5) }
                     scale: row.picked ? 1.025 : 1
                     Behavior on scale { NumberAnimation { duration: root.dur(190); easing.type: Easing.OutBack } }
-
-                    MouseArea {   // Streaming segmented input: click a row to select it (a card in a synchronous composition is click-through and does not receive the click)
-                        anchors.fill: parent
-                        enabled: root.segMode && row.active && !root.candsStale
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: ui.candidatePick(row.index)
-                    }
 
                     Rectangle {   // The selected row becomes solid
                         anchors.fill: parent

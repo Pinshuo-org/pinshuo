@@ -15,7 +15,6 @@
 //! | `toolbar` | — | `off` turns the floating toolbar off; no file, or any other content, means on (see `toolbar.rs`) |
 //! | `symbol-width` | — | Symbol width: `half` (default, half-width) or `full` (full-width). The toolbar's full/half button writes it; the frontend reads it before a symbol key when there is no composition (`crates/pinshuo-symbols`, `frontends/core/src/symbol_settings.rs`). Only `full` means full-width |
 //! | `punctuation` | — | Punctuation style: `english` (default) or `chinese` (Chinese punctuation `，。！？` etc., quotes in pairs). The toolbar's punctuation button writes it, read the same way. Only `chinese` means Chinese punctuation |
-//! | `pinyin-input` | — | Pinyin input mode: `classic` (default, pre-edits in place in the app) or `panel` (panel input: pinyin is split into chunks automatically, and a character on the candidate card is clicked to edit it alone; decision 0046). Unrecognized content falls back to the default. The frontend rereads it before each composition; panel input also requires the candidate window style to be `custom` and the input box not to be a password field |
 //! | `candidate-ui` | — | Pinyin candidate window style: `custom` (default) uses Pinshuo's own candidate card; `system` uses only the input method framework's own candidate window. Unrecognized content falls back to the default. The frontend rereads it before each card is sent |
 //! | `candidate-theme`, `candidate-scheme` | — | Candidate card colors: theme `system` (default, colors follow the system) or one of five (`dai`, `indigo`, `amber`, `rouge`, `moss`, each with a light and a dark version); light/dark `auto` (default, follows the system), `light` or `dark`. Unrecognized content falls back to the default. The card rereads it each time it appears (`theme.rs`) |
 //! | `speech-engines` | `PINSHUO_SPEECH_ENGINES` (separated by commas, plus signs or whitespace) | Preference for speech recognition engines, e.g. `doubao,sensevoice`. No file or no environment variable (or an empty list) means no preference: the Gateway uses all engines it is configured with. The six known ids are written in a fixed order; other ids (backends the user configured in the Gateway) are kept after them |
@@ -170,8 +169,6 @@ pub const SPEECH_ENGINES_FILE: &str = "speech-engines";
 pub const PINYIN_ENGINE_IDS: [&str; 4] = ["doubao", "sogou", "wanxiang", "xunfei"];
 pub const PINYIN_ENGINES_ENV: &str = "PINSHUO_PINYIN_ENGINES";
 pub const PINYIN_ENGINES_FILE: &str = "pinyin-engines";
-/// Pinyin input mode: `classic` (default, pre-edits in place in the app) or `panel` (panel input: pinyin is split into chunks automatically, and characters on the card are clicked to edit; decision 0046). The frontend reads it (`frontends/core/src/pinyin_input.rs`).
-pub const PINYIN_INPUT_FILE: &str = "pinyin-input";
 /// Candidate window style: `custom` (default, Pinshuo's own candidate card) or `system` (only the input method framework's own window). The frontend reads it (`frontends/core/src/candidate_ui.rs`).
 pub const CANDIDATE_UI_FILE: &str = "candidate-ui";
 /// Candidate card theme (`system` or an id in `theme::CARD_THEMES`) and light/dark (`auto`, `light`, `dark`). The helper process reads it itself (`theme.rs`); the frontend does not touch it.

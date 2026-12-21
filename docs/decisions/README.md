@@ -48,7 +48,7 @@ Each record contains: context, decision, and consequences (including what was gi
 | [0043](0043-settings-vocabulary-page.md) | A "Vocabulary" page in the settings panel: reads and writes the vocabulary files directly, and the UI helper process depends on `pinshuo-config` |
 | [0044](0044-lexicon-sentence-correction.md) | Whole-sentence correction from the personal lexicon: substitute the lexicon's spelling into the voted sentence, as a candidate right after it |
 | [0045](0045-gateway-owns-microphone.md) | The Gateway captures the microphone itself and pushes the audio to backends through `SpeechAudio` |
-| [0046](0046-panel-input-auto-chunk.md) | Panel input: automatic chunking by character, and clicking one character changes only that chunk |
+| [0046](0046-panel-input-auto-chunk.md) | Panel input: automatic chunking by character, and clicking one character changes only that chunk (withdrawn 2026-12-20, with the frontend engine: only in-place input remains) |
 | [0047](0047-prefix-candidate-batches.md) | Panel input: choosing a candidate that consumes only a prefix splits the segment by letters consumed, and the rest is confirmed batch by batch |
 | [0048](0048-gateway-mounts-audio-socket-by-default.md) | The Gateway mounts the host's audio socket by default, and warns when the settings disagree |
 | [0049](0049-ingest-pull-export.md) | Decision event export: an in-memory buffer in the Gateway plus a pull service; the collector in another container fetches from it |

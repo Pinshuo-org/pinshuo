@@ -23,7 +23,7 @@ use pinshuo_proto::ui::helper_message::Message as HelperBody;
 use pinshuo_proto::ui::ui_service_server::{UiService, UiServiceServer};
 use pinshuo_proto::ui::{
     CancelRequested, CandidatePicked, ChoicePicked, DisplayFailure, DisplayState, LanePicked, FrontendMessage, HelperFeatures, HelperHello,
-    HelperMessage, SceneResult, SegmentPicked,
+    HelperMessage, SceneResult,
 };
 use tokio::net::UnixListener;
 use tokio::sync::{mpsc, oneshot, Notify};
@@ -97,8 +97,6 @@ pub struct SeenScene {
     pub card_lanes: Vec<String>,
     pub card_preferred: i32,
     pub card_highlight: u32,
-    /// Segment bar (streaming segmented input): each segment is "text" plus a status suffix: "?" still waiting for a result, "*" the segment the cursor is on.
-    pub card_segments: Vec<String>,
 }
 
 /// The Placement received, and how many Scenes had been received before it (used to check "position before Scene").
@@ -160,8 +158,6 @@ pub struct State {
     pub settings_panel: AtomicBool,
     /// `tray` in Hello (can show service status in the tray).
     pub tray: AtomicBool,
-    /// `segment_pick` in Hello (a candidate card with a segment bar can be picked with the mouse).
-    pub segment_pick: AtomicBool,
     /// When true, a Hello received gets no HelperHello back (simulates a stuck helper process; the frontend gives up after 1 second).
     pub no_hello: AtomicBool,
     reply: AtomicU8,
@@ -182,7 +178,6 @@ impl State {
             toolbar: AtomicBool::new(true),
             settings_panel: AtomicBool::new(true),
             tray: AtomicBool::new(true),
-            segment_pick: AtomicBool::new(true),
             no_hello: AtomicBool::new(false),
             reply: AtomicU8::new(0),
             record: Mutex::new(Record::default()),
@@ -219,11 +214,6 @@ impl State {
     /// Pushes a `ChoicePicked` on the current stream (simulates a mouse click on item `index` of the choice card). `scene_seq` is the Scene seq. Returns whether there is a stream to push to.
     pub fn push_choice_picked(&self, scene_seq: u64, index: u32) -> bool {
         self.push(HelperBody::ChoicePicked(ChoicePicked { scene_seq, index }))
-    }
-
-    /// Pushes a `SegmentPicked` on the current stream (simulates a mouse click on segment `index` of the segment bar). Returns whether there is a stream to push to.
-    pub fn push_segment_picked(&self, scene_seq: u64, index: u32) -> bool {
-        self.push(HelperBody::SegmentPicked(SegmentPicked { scene_seq, index }))
     }
 
     /// Pushes a `CandidatePicked` on the current stream (simulates a mouse click on a row of the candidate page). Returns whether there is a stream to push to.
@@ -338,11 +328,6 @@ fn seen_scene(scene: &pinshuo_proto::ui::Scene) -> SeenScene {
     if let Some(card) = &scene.card {
         seen.card_preedit = card.preedit.clone();
         seen.card_run = card.run_text.clone();
-        seen.card_segments = card
-            .segments
-            .iter()
-            .map(|s| format!("{}{}{}", s.text, if s.resolved { "" } else { "?" }, if s.focused { "*" } else { "" }))
-            .collect();
         if let Some(page) = &card.page {
             seen.card_texts = page.texts.clone();
             seen.card_highlight = page.highlight_in_page;
@@ -397,7 +382,6 @@ impl UiService for Service {
                         toolbar: state.toolbar.load(Ordering::SeqCst),
                         settings_panel: state.settings_panel.load(Ordering::SeqCst),
                         tray: state.tray.load(Ordering::SeqCst),
-                        segment_pick: state.segment_pick.load(Ordering::SeqCst),
                         ..Default::default()
                     }),
                 })),

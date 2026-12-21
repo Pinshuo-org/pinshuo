@@ -30,8 +30,6 @@ pub struct View {
     pub pinyin_lanes: String,
     /// Multiple pinyin backends: the reason for the first (preferred) item: 0 none, 1 the first item of the anchor engine, 2 majority agreement.
     pub pinyin_preferred: i32,
-    /// Segment bar for streaming segmented input (JSON array, see `segments_json`); empty when there are no segments (synchronous composition). When non-empty, the card receives mouse input.
-    pub segments: String,
 
     pub voice_visible: bool,
     pub voice_phase: i32,
@@ -90,7 +88,6 @@ impl View {
             if let Some(picked) = card.picked_in_page {
                 v.picked = picked as i32;
             }
-            v.segments = segments_json(&card.segments);
         }
 
         if let Some(voice) = &scene.voice {
@@ -164,7 +161,6 @@ impl View {
             "sources": serde_json::from_str::<Value>(&self.cand_sources).unwrap_or(Value::Null),
             "pinyin_lanes": serde_json::from_str::<Value>(&self.pinyin_lanes).unwrap_or(Value::Null),
             "preferred": self.pinyin_preferred,
-            "segments": serde_json::from_str::<Value>(&self.segments).unwrap_or(Value::Null),
             "voice": self.voice_visible,
             "phase": self.voice_phase,
             "outcome": self.voice_outcome,
@@ -200,25 +196,6 @@ pub fn pinyin_lanes_json(lanes: &[pinshuo_proto::client::PinyinLane]) -> String 
             let (name, color) = engines::describe(&lane.engine_id);
             let on = PinyinLaneState::try_from(lane.state) == Ok(PinyinLaneState::Active);
             json!({"id": lane.engine_id, "name": name, "color": color, "on": on})
-        })
-        .collect();
-    Value::Array(items).to_string()
-}
-
-/// Segment bar (JSON array, in input order): `text`, `resolved` (already has a resolved result), `focused` (the segment the cursor is in).
-/// Returns an empty string when there are no segments (the UI then draws no bar, and the card stays click-through). Not truncated: clicks send back the array index,
-/// which must match the index in the protocol's `segments`; overly long text is scrolled horizontally by the UI. At most one segment is highlighted: if several are `focused` in the protocol, only the first counts, so a bad value cannot draw two cursors.
-pub fn segments_json(segments: &[pinshuo_proto::ui::CardSegment]) -> String {
-    if segments.is_empty() {
-        return String::new();
-    }
-    let mut seen_focus = false;
-    let items: Vec<Value> = segments
-        .iter()
-        .map(|s| {
-            let focused = s.focused && !seen_focus;
-            seen_focus |= focused;
-            json!({"text": s.text, "resolved": s.resolved, "focused": focused})
         })
         .collect();
     Value::Array(items).to_string()
@@ -397,47 +374,8 @@ mod tests {
             }),
             run_text: "今天".into(),
             picked_in_page: None,
-            segments: vec![],
             thumbnails: vec![],
         }
-    }
-
-    fn seg(text: &str, resolved: bool, focused: bool) -> pinshuo_proto::ui::CardSegment {
-        pinshuo_proto::ui::CardSegment { text: text.into(), resolved, focused }
-    }
-
-    #[test]
-    fn a_card_without_segments_has_no_strip() {
-        let scene = Scene { card: Some(card(&["你好"], 0)), ..Default::default() };
-        assert_eq!(View::from_scene(&scene).segments, "");
-    }
-
-    #[test]
-    fn segments_keep_order_text_state_and_the_protocol_indexes() {
-        let mut c = card(&["好", "号"], 0);
-        c.segments = vec![seg("你", true, false), seg("hao", false, true), seg("ma", false, false)];
-        let v = View::from_scene(&Scene { card: Some(c), ..Default::default() });
-        let parsed: Value = serde_json::from_str(&v.segments).unwrap();
-        assert_eq!(
-            parsed,
-            json!([
-                {"text": "你", "resolved": true, "focused": false},
-                {"text": "hao", "resolved": false, "focused": true},
-                {"text": "ma", "resolved": false, "focused": false},
-            ])
-        );
-        assert_eq!(v.state_json()["segments"], parsed);
-    }
-
-    #[test]
-    fn only_the_first_focused_segment_counts_and_long_strips_are_not_truncated() {
-        let mut segments = vec![seg("a", false, true), seg("b", false, true)];
-        segments.extend((0..60).map(|i| seg(&format!("s{i}"), true, false)));
-        let parsed: Value = serde_json::from_str(&segments_json(&segments)).unwrap();
-        let arr = parsed.as_array().unwrap();
-        assert_eq!(arr.len(), 62, "indices must match the protocol and not be truncated");
-        assert_eq!(arr.iter().filter(|s| s["focused"] == true).count(), 1);
-        assert_eq!(arr[0]["focused"], true);
     }
 
     #[test]

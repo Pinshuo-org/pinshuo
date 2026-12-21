@@ -18,7 +18,7 @@ use pinshuo_frontend_core::client::Client;
 use pinshuo_frontend_core::host::UiHost;
 use pinshuo_frontend_core::pinyin::{CardSink, PinyinController};
 use pinshuo_frontend_core::session::{GatewaySession, SessionTable, WarnFn};
-use pinshuo_frontend_core::types::{CardPick, CaretRect, PinyinView};
+use pinshuo_frontend_core::types::{CaretRect, PinyinView};
 use pinshuo_frontend_core::ui_client::UiClient;
 use pinshuo_frontend_core::voice::{choice_key_from_keysym, ChoiceKeyKind, VoiceController, VoiceHost};
 use pinshuo_frontend_core::voice_key::VoiceKeyWatcher;
@@ -26,7 +26,7 @@ use pinshuo_frontend_core::voice_key::VoiceKeyWatcher;
 use crate::engine_base::{IBusEngine, IBusEngineImpl};
 use crate::ffi;
 use crate::host::{log_warn, IbusHost, IbusVoiceHost};
-use crate::keys::{blocks_pinyin, disallowed_modifiers_for_voice, is_segment_jump, keyval_from_name, resolve_voice_key, CHORD_MASK};
+use crate::keys::{blocks_pinyin, disallowed_modifiers_for_voice, keyval_from_name, resolve_voice_key, CHORD_MASK};
 
 // Same value as the fcitx5 plugin: the deadline covers the Gateway's backend timeout.
 pub const CALL_TIMEOUT: Duration = Duration::from_millis(700);
@@ -119,9 +119,6 @@ impl CardSink for IbusCard {
     }
     fn open_settings(&self, page: &str) {
         self.0.open_settings(page);
-    }
-    fn set_picker(&self, picker: Box<dyn Fn(CardPick)>) {
-        self.0.set_picker(picker);
     }
 }
 
@@ -249,9 +246,6 @@ mod imp {
                 return keyval == ffi::IBUS_KEY_ESCAPE && s.voice.cancel();
             }
             let Some(pinyin) = &s.pinyin else { return false };
-            if is_segment_jump(keyval, state) {
-                return pinyin.key_with_ctrl(keyval); // Only useful inside a composition started from the panel; otherwise hand back to the app
-            }
             if blocks_pinyin(keyval, state) {
                 return false; // Keys with Ctrl, Alt or Super, and non-symbol keys with Shift, go back to the app
             }

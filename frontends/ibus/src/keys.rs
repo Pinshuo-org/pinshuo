@@ -11,13 +11,6 @@ pub fn blocks_pinyin(keyval: u32, state: u32) -> bool {
     state & CHORD_MASK != 0 || (state & IBUS_SHIFT_MASK != 0 && !pinshuo_frontend_core::pinyin::is_symbol_key(keyval))
 }
 
-/// Keys that jump between segments in a composition started from the panel (decision 0046): only Ctrl with ← or → (lock bits such as NumLock and CapsLock do not count). Other Ctrl keys still go back to the app.
-pub fn is_segment_jump(keyval: u32, state: u32) -> bool {
-    const KEY_LEFT: u32 = 0xff51;
-    const KEY_RIGHT: u32 = 0xff53;
-    state & (IBUS_SHIFT_MASK | CHORD_MASK) == IBUS_CONTROL_MASK && matches!(keyval, KEY_LEFT | KEY_RIGHT)
-}
-
 /// In the choice card, number and arrow keys with these modifiers are handled as Other.
 pub const CHORD_MASK: u32 = IBUS_CONTROL_MASK | IBUS_MOD1_MASK | IBUS_SUPER_MASK;
 
@@ -70,17 +63,6 @@ pub fn keyval_from_name(name: &str) -> u32 {
 mod tests {
     use super::*;
     use std::cell::RefCell;
-
-    #[test]
-    fn only_plain_ctrl_left_and_right_are_segment_jumps() {
-        assert!(is_segment_jump(0xff51, IBUS_CONTROL_MASK));
-        assert!(is_segment_jump(0xff53, IBUS_CONTROL_MASK | 0x2 /* Lock */ | 0x10 /* NumLock */));
-        assert!(!is_segment_jump(0xff51, IBUS_CONTROL_MASK | IBUS_SHIFT_MASK));
-        assert!(!is_segment_jump(0xff51, IBUS_CONTROL_MASK | IBUS_MOD1_MASK));
-        assert!(!is_segment_jump(0xff51, 0));
-        assert!(!is_segment_jump(0xff52, IBUS_CONTROL_MASK));
-        assert!(!is_segment_jump(0x61, IBUS_CONTROL_MASK));
-    }
 
     #[test]
     fn shift_alone_lets_symbols_through_to_the_controller() {

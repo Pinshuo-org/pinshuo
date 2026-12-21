@@ -56,13 +56,6 @@ service ClientService {
   rpc PinyinPage(PinyinPageRequest) returns (PinyinPageResponse);
   rpc PinyinSelect(PinyinSelectRequest) returns (PinyinSelectResponse);
   rpc PinyinReset(PinyinResetRequest) returns (PinyinResetResponse);
-  // Streaming segmented input (decision 0021): requests resolution of one segment of pinyin letters and acknowledges receipt immediately; candidates arrive later through segment_resolved on PinyinEvents.
-  // The frontend keeps the segments, cursor and selection itself. These two RPCs are independent of the synchronous composition above (PinyinKey etc.); do not mix them in the same session.
-  rpc PinyinResolve(PinyinResolveRequest) returns (PinyinResolveResponse);
-  rpc PinyinResolveCancel(PinyinResolveCancelRequest) returns (PinyinResolveCancelResponse);
-  // Streaming segmented input (decision 0054): the frontend reports the segments the person picked, when the composition is committed, so the decision events (decision 0049) cover panel input too.
-  // Fire and forget: it changes nothing in the session and never blocks typing; the frontend ignores a failure.
-  rpc PinyinReportSelections(PinyinReportSelectionsRequest) returns (PinyinReportSelectionsResponse);
 
   // Voice: press to start recording, release to start recognition, cancel discards the draft. Results are pushed via SessionEvents.
   rpc SpeechPress(SpeechPressRequest) returns (SpeechPressResponse);
@@ -488,68 +481,6 @@ message PinyinResetResponse {
   }
 }
 
-// Streaming segmented input (decision 0021). Segments, cursor and selection are kept by the frontend; Gateway only handles "which candidates exist for this string of letters".
-message PinyinResolveRequest {
-  string session_id = 1;
-  uint64 segment_id = 2; // segment number assigned by the frontend, unique within one composition. Gateway echoes it unchanged and does not interpret it
-  uint64 revision = 3;   // revision number of this segment, incremented on each edit. Results return with it, and the frontend uses it to discard stale results
-  string letters = 4;    // pinyin letters of this segment, only a to z (case-insensitive), without spaces or apostrophes; length 1 to 64
-  // Non-zero: the revision of an old request for this segment that has not returned; Gateway may drop it. 0 means none.
-  uint64 supersedes = 5;
-  // Preferred pinyin backends; same rule as PinyinKeyRequest.pinyin_engines. Each request carries its own, applied to this segment. New field, field number 6.
-  repeated string pinyin_engines = 6;
-}
-
-message PinyinResolveResponse {
-  oneof outcome {
-    // Received and processing has started (does not mean there is a result). Results and failures are both delivered through segment_resolved on PinyinEvents.
-    google.protobuf.Empty accepted = 1;
-    ClientError error = 2;
-  }
-}
-
-message PinyinResolveCancelRequest {
-  string session_id = 1;
-  uint64 segment_id = 2;
-  uint64 revision = 3; // revision number of the request to cancel; newer requests are not affected
-}
-
-message PinyinResolveCancelResponse {
-  oneof outcome {
-    google.protobuf.Empty result = 1; // succeeds even if there is no such request
-    ClientError error = 2;
-  }
-}
-
-// Decision 0054. Segments, cursor, selection and commit live in the frontend, so the Gateway cannot see what was picked in panel input. When a composition is committed (Enter, space, or the
-// window policy pushing the oldest segments out), the frontend reports every committed segment that has text, in order: the ones the person picked with their rank, the ones left at the top candidate with rank 0
-// (without those the sample would hold only the picks that moved away from the default). The Gateway turns each entry into one `PinyinDecision` (ingest.proto) with `from_segments` set, if export is on and the input box is not sensitive.
-// Nothing here is logged. Limits: at most 64 segments; `letters` 1 to 64 letters a to z; `text` 1 to 256 bytes; at most 10 `shown`. A request that breaks them is rejected as a whole with INVALID_REQUEST.
-message PinyinReportSelectionsRequest {
-  string session_id = 1;
-  repeated SelectedSegment segments = 2;
-}
-
-message SelectedSegment {
-  string letters = 1;                    // the segment's letters as resolved
-  string text = 2;                       // the candidate that was committed for it
-  uint32 consumed = 3;                   // letters of `letters` the candidate consumed (equals the length when it took the whole segment); 0 means the whole segment
-  uint32 rank = 4;                       // index of the chosen candidate in the segment's candidate list, starting from 0
-  repeated SegmentCandidate shown = 5;   // the first candidates of that list, by rank (including the chosen one when rank is within them)
-}
-
-message SegmentCandidate {
-  string text = 1;
-  uint32 consumed = 2;
-}
-
-message PinyinReportSelectionsResponse {
-  oneof outcome {
-    google.protobuf.Empty result = 1;
-    ClientError error = 2;
-  }
-}
-
 // ---------------------------------------------------------------------------
 // Voice
 //
@@ -790,33 +721,16 @@ message PinyinCandidatesUpdated {
   CandidatePage page = 1;
 }
 
-// Resolution result of a segment (decision 0021). The same (segment_id, revision) may be pushed multiple times: the backend that answers first gives candidates first,
-// and when the others arrive they merge into a better result; each snapshot is larger than the last (monotonically increasing across the whole session, across segments and revisions).
-// The frontend adopts, for the same revision, only the result with the higher snapshot. texts are in merged order; candidates that match the whole letter string come before candidates that consume only a prefix,
-// and both kinds appear: how many letters a candidate consumed is shown by consumed (decision 0047).
-message PinyinSegmentResolved {
-  uint64 segment_id = 1;
-  uint64 revision = 2;
-  uint64 snapshot = 3;
-  repeated string texts = 4;
-  // One entry per configured pinyin backend: who gave a result and who missed it (DROPPED).
-  repeated PinyinLane lanes = 5;
-  // True: this is the last push for this request (all participating backends have answered or been abandoned). texts is empty when no backend gave a candidate.
-  bool done = 6;
-  // Same length as texts; each entry is the number of letters consumed after selecting this candidate (1 to the number of letters in this segment). Equal to the letter count means a whole-segment candidate; less means it consumes only a prefix,
-  // and the remaining letters are resolved next. A length mismatch, absent, or an entry of 0 or greater than the letter count is always treated as whole-segment.
-  repeated uint32 consumed = 7;
-}
-
 message PinyinEvent {
   uint64 seq = 1; // monotonically increasing within the same stream, starting at 1
+  // 5 used to be segment_resolved (streaming segmented input, decisions 0021 and 0046, removed 2026-12-20); the number and name are reserved and not reused.
+  reserved 5;
+  reserved "segment_resolved";
   oneof event {
     // Pinyin composition dropped (backend disconnected, reconnected, or became unavailable). The frontend should clear the preedit. Same as PinyinResult.composition_lost:
     // one loss is delivered only once.
     ClientError composition_lost = 2;
     PinyinCandidatesUpdated candidates_updated = 3;
-    // Resolution result of a segment (decision 0021); see PinyinSegmentResolved.
-    PinyinSegmentResolved segment_resolved = 5;
     // Session error: unknown or closed session (UNKNOWN_SESSION); the stream ends after this is pushed.
     ClientError error = 4;
   }

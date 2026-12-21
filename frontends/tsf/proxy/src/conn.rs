@@ -82,7 +82,7 @@ impl EffectBuffer {
     fn reshow_card(&mut self) {
         let view = self.last_view.clone();
         if let Some(card) = &self.card {
-            let core = CoreView { composing: view.composing, preedit: view.preedit.clone(), cursor: view.cursor, page: view.page.clone(), system_ui: true, segments: Vec::new() };
+            let core = CoreView { composing: view.composing, preedit: view.preedit.clone(), cursor: view.cursor, page: view.page.clone(), system_ui: true };
             card.show(&core, "", self.caret);
         }
         self.draw_system(&view);
@@ -133,7 +133,7 @@ impl PinyinHost for EffectBuffer {
                 card.warm_up(); // First composition: have the helper process start connecting, without blocking
             }
             let committed = std::mem::take(&mut self.pending_commit);
-            let core = CoreView { composing: view.composing, preedit: view.preedit.clone(), cursor: view.cursor, page: view.page.clone(), system_ui: true, segments: Vec::new() };
+            let core = CoreView { composing: view.composing, preedit: view.preedit.clone(), cursor: view.cursor, page: view.page.clone(), system_ui: true };
             card.show(&core, &committed, self.caret);
         }
         self.draw_system(view);

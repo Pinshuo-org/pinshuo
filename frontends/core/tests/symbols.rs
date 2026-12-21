@@ -121,28 +121,3 @@ fn after_the_composition_is_committed_the_next_symbol_is_converted() {
     assert!(c.ctl.key(COMMA));
     assert_eq!(commits(&c), ["你", "，"]);
 }
-
-#[test]
-fn streaming_commits_the_composition_then_the_converted_symbol() {
-    let c = Ctx::new();
-    c.gw.open_session.push(open_ok("s-1"));
-    assert!(c.ctl.set_streaming(true));
-    with_mode(&c, mode(SymbolWidth::Half, PunctStyle::Chinese));
-    assert!(c.ctl.key('n' as u32));
-    assert!(c.ctl.key('i' as u32));
-    assert!(c.ctl.composing() || c.ctl.streaming());
-    assert!(c.ctl.key(COMMA), "the converted symbol is committed by the controller, key consumed");
-    let done = commits(&c);
-    assert_eq!(done.last().map(String::as_str), Some("，"), "{done:?}");
-    assert!(done.len() >= 2, "composition commits first, symbol after: {done:?}");
-    assert!(!c.ctl.composing());
-}
-
-#[test]
-fn streaming_without_a_composition_converts_too() {
-    let c = Ctx::new();
-    assert!(c.ctl.set_streaming(true));
-    with_mode(&c, mode(SymbolWidth::Full, PunctStyle::English));
-    assert!(c.ctl.key(BANG));
-    assert_eq!(commits(&c), ["！"]);
-}
