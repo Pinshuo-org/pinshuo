@@ -1052,7 +1052,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
         "融合方式",
         Control::Choice,
         "",
-        "几路引擎的候选合成一份的办法。覆盖优先（默认）：整句和多路都给出的排前面；名次融合：只按各路名次打分合并；主引擎优先：照主引擎的顺序排，别的引擎只补充；多数优先：给出它的引擎越多越靠前；按权重：名次融合，但每个引擎的分量按下面一行的权重算。公开语料上的离线实验（没有上下文，不是线上实测）：名次融合和覆盖优先几乎一样；主引擎优先的首选命中少 1.5 到 4.9 个点；多数优先少 3.1 到 22.7 个点。按权重取决于你填的权重，没有评分。",
+        "几路引擎的候选合成一份的办法。覆盖优先（默认）：整句和多路都给出的排前面；名次融合：只按各路名次打分合并；主引擎优先：照主引擎的顺序排，别的引擎只补充；多数优先：给出它的引擎越多越靠前；按权重：名次融合，但每个引擎的分量按下面一行的权重算。公开语料上的离线实验（没有上下文，不是线上实测）：名次融合和覆盖优先的首选一样，第一页的命中少 0.04 到 11.6 个点（这个指标偏向整句覆盖）；主引擎优先的首选命中少 1.5 到 4.8 个点；多数优先少 1.6 到 5.3 个点。按权重取决于你填的权重，没有评分。",
         "拼音 融合 合并 策略 方式 多引擎 投票 覆盖 名次 主引擎 多数 候选整理 fusion strategy merge rrf anchor majority coverage",
     );
     pinyin_fusion.choices = choices(&[("coverage-majority", "覆盖优先"), ("rrf", "名次融合"), ("anchor", "主引擎优先"), ("majority", "多数优先"), ("weighted", "按权重")]);
@@ -2925,7 +2925,7 @@ mod tests {
         }
         // The fusion row quotes the offline scores of `docs/research/fusion-strategies.md` and says they are not online data; the weights row says it acts only with the weighted strategy and how the first place is chosen.
         let fusion = group.entries.iter().find(|e| e.key == "pinyin_fusion").unwrap();
-        for word in ["离线实验", "不是线上实测", "1.5 到 4.9", "3.1 到 22.7", "按权重"] {
+        for word in ["离线实验", "不是线上实测", "1.5 到 4.8", "1.6 到 5.3", "0.04 到 11.6", "按权重"] {
             assert!(fusion.desc.contains(word), "the fusion row says {word:?}: {}", fusion.desc);
         }
         let weights = group.entries.iter().find(|e| e.key == "pinyin_fusion_weights").unwrap();
