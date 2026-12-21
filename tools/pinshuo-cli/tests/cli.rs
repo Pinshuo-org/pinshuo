@@ -31,7 +31,14 @@ impl Env {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_pinshuo"))
+        self.run_with_stdin(args, None)
+    }
+
+    /// Like `run`, with `stdin` written to the program's standard input (closed at once when `None`).
+    fn run_with_stdin(&self, args: &[&str], stdin: Option<&str>) -> Output {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_pinshuo"))
             .arg("--config-dir")
             .arg(&self.config)
             .arg("--vocabulary-dir")
@@ -53,8 +60,17 @@ impl Env {
             .env_remove("PINSHUO_GATEWAY_ADDR")
             .env_remove("PINSHUO_RUN_DIR")
             .env_remove("XDG_RUNTIME_DIR")
-            .output()
-            .unwrap()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut pipe = child.stdin.take().unwrap();
+        if let Some(text) = stdin {
+            pipe.write_all(text.as_bytes()).unwrap();
+        }
+        drop(pipe);
+        child.wait_with_output().unwrap()
     }
 }
 
@@ -1298,4 +1314,36 @@ mod image {
         assert_eq!(o.status.code(), Some(1));
         assert!(json(&e.run(&["--json", "image", "list"]))["pictures"].as_array().unwrap().is_empty());
     }
+}
+
+#[test]
+fn a_secret_can_be_set_from_standard_input_and_is_not_echoed() {
+    let e = Env::new();
+    let o = e.run_with_stdin(&["config", "set", "voice-translate-azure-key", "-"], Some("  s3cret key \r\n"));
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(!out(&o).contains("s3cret"), "the key is not printed back: {}", out(&o));
+    assert_eq!(read(&e.config, "voice-translate-azure-key"), "s3cret key\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(e.config.join("voice-translate-azure-key")).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    // The settings page reads the same file back, and `get` prints it on request.
+    assert_eq!(out(&e.run(&["config", "get", "voice-translate-azure-key"])).trim(), "s3cret key");
+    // `--json` does not carry the value either.
+    let o = e.run_with_stdin(&["--json", "config", "set", "voice-translate-azure-key", "-"], Some("another\n"));
+    assert!(!out(&o).contains("another"), "{}", out(&o));
+    assert_eq!(read(&e.config, "voice-translate-azure-key"), "another\n");
+    // An empty input and a second line are refused and change nothing.
+    for bad in ["", "\n", "a\nb\n"] {
+        let o = e.run_with_stdin(&["config", "set", "voice-translate-azure-key", "-"], Some(bad));
+        assert_eq!(o.status.code(), Some(1), "{bad:?}: {}", err(&o));
+    }
+    assert_eq!(read(&e.config, "voice-translate-azure-key"), "another\n");
+    // Any other setting takes `-` too, and is echoed as before.
+    let o = e.run_with_stdin(&["config", "set", "symbol-width", "-"], Some("Full\n"));
+    assert!(out(&o).contains("symbol-width = full"), "{}", out(&o));
+    // Without `-` the value is the argument, as before.
+    assert!(e.run(&["config", "set", "voice-translate-azure-key", "viaarg"]).status.success());
+    assert_eq!(read(&e.config, "voice-translate-azure-key"), "viaarg\n");
 }

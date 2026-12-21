@@ -110,7 +110,8 @@ enum ConfigCommand {
     List,
     /// Show one setting
     Get { key: String },
-    /// Set a value (an invalid value is refused and the file is not changed). List values can be given as separate arguments, e.g. `config set speech-engines doubao sensevoice`
+    /// Set a value (an invalid value is refused and the file is not changed). List values can be given as separate arguments, e.g. `config set speech-engines doubao sensevoice`.
+    /// A single `-` as the value reads it from standard input (one line), so a secret such as the translation key stays out of the shell history and the process list: `pinshuo config set voice-translate-azure-key -`
     Set {
         key: String,
         #[arg(required = true, num_args = 1..)]
@@ -318,7 +319,12 @@ fn config(ctx: &Ctx, cmd: ConfigCommand) -> Output {
         }
         ConfigCommand::Set { key, value } => {
             let s = setting(&key)?;
-            let written = store.set(s, &value.join(" "))?;
+            let input = if value == ["-"] { read_value_from_stdin()? } else { value.join(" ") };
+            let written = store.set(s, &input)?;
+            // A secret is not echoed back: the point of taking it from standard input is that it stays off the screen and out of the transcript.
+            if s.is_secret() {
+                return Ok((json!({"key": key, "changed": true}), format!("{key} saved (not shown; `config get {key}` prints it)")));
+            }
             let text = format!("{key} = {written}");
             Ok((json!({"key": key, "value": written, "changed": true}), text))
         }
@@ -642,6 +648,12 @@ fn apply(
             unreachable!("export and merge are handled first in lexicon()")
         }
     }
+}
+
+/// The value of `config set <key> -`: standard input, one line; the final line break is not part of the value.
+fn read_value_from_stdin() -> Result<String, Failure> {
+    let text = std::io::read_to_string(std::io::stdin()).map_err(|e| Failure(format!("cannot read the value from standard input: {e}")))?;
+    Ok(text.strip_suffix('\n').map(|t| t.strip_suffix('\r').unwrap_or(t)).unwrap_or(&text).to_string())
 }
 
 /// Reads the import file (`-` is standard input) and parses it. If any line is invalid, the whole import is refused and all problem lines are listed at once.
