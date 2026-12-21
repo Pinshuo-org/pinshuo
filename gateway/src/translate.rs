@@ -1,6 +1,7 @@
 //! The translation step of a final voice text (decision 0066, plan step 3; online services since decision 0068).
 //!
-//! [`Translator`] is the [`VoiceFinalizer`] the Gateway binary wires when `[gateway] voice_translate` is on and a `voice_translate_provider` is named. For one utterance it takes the direction the person
+//! [`Translator`] is the [`VoiceFinalizer`] the Gateway binary wires when `[gateway] voice_translate` is on or a settings directory is there for the settings page to switch it on (decision 0069); whether it translates, and
+//! with which service, is decided for each utterance from the settings in force then. For one utterance it takes the direction the person
 //! chose, asks the online service ([`crate::translate_online`]: Azure AI Translator or the free Google endpoint) for the translation, and turns how it ended into a [`TranslationStatus`]. The rules of ADR 0060
 //! have already run (they run before every finalizer, see `speech::defer_final`), so the translation is the last step before the commit.
 //!
@@ -16,14 +17,15 @@
 //! The call is blocking: it runs on a blocking thread of the runtime, never a worker and never under a lock.
 //! **The source text leaves the machine** (ADR 0068). It is never logged, and neither is the answer: a log line has the direction, a character count, the status, the time, the service and a reason without text.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pinshuo_config::translate::{parse_direction, Direction};
 use pinshuo_proto::client::TranslationStatus;
 
 use crate::frontend::{FinalizeRequest, Finalized, VoiceFinalizer};
-use crate::translate_online::{from_section, CallError, Provider};
+use crate::config::GatewaySection;
+use crate::translate_online::{provider_now, CallError, Provider};
 
 /// The deadline of a call: this plus [`PER_CHAR`] for each source character, at most [`CAP`].
 const BASE: Duration = Duration::from_millis(1000);
@@ -44,36 +46,57 @@ pub(crate) fn deadline_for(chars: usize, budget: Duration) -> Duration {
     (BASE + PER_CHAR * chars as u32).min(CAP).min(budget)
 }
 
-/// Translates with an online service.
+/// Translates with an online service. The service, its address and key are read from the settings in force on every utterance (decision 0069), so the settings page decides and no restart is needed.
 pub struct Translator {
-    provider: Box<dyn Provider>,
+    section: GatewaySection,
+    /// The service the text was last sent to, to say so in the log when it changes.
+    announced: Mutex<Option<&'static str>>,
 }
 
 impl Translator {
-    /// The finalizer for a Gateway configuration: `None` when `voice_translate` is off. The one place that decides how the configuration becomes a translator, used by the binary and the tests.
+    /// The finalizer for a Gateway configuration: `None` when translation cannot be switched on at all, which is when `[gateway] voice_translate` is off and there is no settings directory for the page to write into.
+    /// The one place that decides how the configuration becomes a translator, used by the binary and the tests.
     /// Nothing is contacted here: a service that cannot be reached, or a key that is not in place yet, is a skipped translation at the time of the call and never a failed start.
     pub fn from_config(config: &crate::GatewayConfig) -> Result<Option<Arc<dyn VoiceFinalizer>>, String> {
-        Ok(from_section(&config.gateway)?.map(|provider| Arc::new(Self { provider }) as Arc<dyn VoiceFinalizer>))
+        let section = &config.gateway;
+        if !section.voice_translate && section.settings_dir_path().is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Arc::new(Self { section: section.clone(), announced: Mutex::new(None) }) as Arc<dyn VoiceFinalizer>))
     }
 
-    /// The name of the service in use, for the start-up line (`azure`, `google`).
+    /// The name of the service in use now, for the start-up line (`azure`, `google`); `None` when translation is off.
     pub fn provider_name(config: &crate::GatewayConfig) -> Option<&'static str> {
-        config.gateway.voice_translate_provider.filter(|_| config.gateway.voice_translate).map(|p| p.name())
+        config.gateway.translate_now().map(|now| now.provider.name())
+    }
+
+    /// Says in the log, once for each change, which service the text goes to: the consent of decision 0068 is visible where it matters.
+    fn announce(&self, provider: &'static str) {
+        let mut last = self.announced.lock().unwrap_or_else(|e| e.into_inner());
+        if *last != Some(provider) {
+            *last = Some(provider);
+            eprintln!("voice translation: the text of a translated utterance is sent to the online service {provider}");
+        }
     }
 }
 
 impl VoiceFinalizer for Translator {
     fn wants(&self, translate: &str) -> bool {
-        parse_direction(translate).is_some()
+        parse_direction(translate).is_some() && self.section.translate_now().is_some()
     }
 
     fn finalize(&self, request: FinalizeRequest) -> Finalized {
         let Some(direction) = parse_direction(&request.translate) else {
             return Finalized::unchanged(request.text);
         };
+        // The settings are read again for every utterance; switched off (or no service named) since `wants` was asked, the text goes on as it is.
+        let Some(provider) = provider_now(&self.section) else {
+            return Finalized::unchanged(request.text);
+        };
+        self.announce(provider.name());
         let started = Instant::now();
         let chars = request.text.chars().count();
-        let (done, why) = self.translate(direction, request.text, chars, request.budget);
+        let (done, why) = self.translate(provider.as_ref(), direction, request.text, chars, request.budget);
         // Direction, a count, the status, the time, the service and a reason; never the text.
         let why = why.map(|why| format!(", {why}")).unwrap_or_default();
         eprintln!(
@@ -82,7 +105,7 @@ impl VoiceFinalizer for Translator {
             direction.code(),
             chars,
             started.elapsed().as_millis(),
-            self.provider.name(),
+            provider.name(),
             why
         );
         done
@@ -90,13 +113,13 @@ impl VoiceFinalizer for Translator {
 }
 
 impl Translator {
-    fn translate(&self, direction: Direction, text: String, chars: usize, budget: Duration) -> (Finalized, Option<String>) {
+    fn translate(&self, provider: &dyn Provider, direction: Direction, text: String, chars: usize, budget: Duration) -> (Finalized, Option<String>) {
         let deadline = deadline_for(chars, budget);
         if !(MIN_CHARS..=MAX_CHARS).contains(&chars) || text.trim().is_empty() || deadline < FLOOR {
             return (Finalized { text, translation: TranslationStatus::Skipped }, Some("outside the window or no time left".into()));
         }
         let growth = if direction.source.code == "zh" { GROWTH_FROM_CHINESE } else { GROWTH_DEFAULT };
-        let (status, answer, why) = match self.provider.translate(direction.source, direction.target, &text, deadline) {
+        let (status, answer, why) = match provider.translate(direction.source, direction.target, &text, deadline) {
             Ok(answer) => judge(&text, chars, answer.trim(), growth),
             Err(CallError::Unavailable(why)) => (TranslationStatus::Skipped, None, Some(why)),
             Err(CallError::TimedOut) => (TranslationStatus::TimedOut, None, None),

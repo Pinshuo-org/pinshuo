@@ -538,6 +538,43 @@ async fn azure_without_a_key_is_skipped_and_never_called_and_a_key_put_in_place_
 }
 
 #[tokio::test]
+async fn the_settings_page_alone_switches_translation_on_names_the_service_and_holds_the_key() {
+    // Nothing about translation in gateway.toml: only a settings directory for the page to write into (decision 0069).
+    let settings = tempfile::tempdir().unwrap();
+    let put = |name: &str, text: &str| std::fs::write(settings.path().join(name), text).unwrap();
+    let extra = format!("settings_dir = \"{}\"\n", settings.path().display());
+    let mut w = world(Setup { on: false, extra, ..Setup::new("你好世界", answer(|_| "Hello, world.".into())) }).await;
+    let calls = |w: &World| w.completion.as_ref().unwrap().calls();
+
+    let said = say(&mut w, "zh-en").await;
+    assert_eq!((said.text.as_str(), said.translation), ("你好世界", TranslationStatus::Unspecified), "nothing is switched on: not asked, not called");
+    put("voice-translate-enabled", "on\n");
+    assert_eq!(say(&mut w, "zh-en").await.translation, TranslationStatus::Unspecified, "the switch without a named service sends nothing anywhere");
+    assert!(calls(&w).is_empty());
+
+    put("voice-translate-provider", "azure\n");
+    put("voice-translate-azure-endpoint", &format!("http://127.0.0.1:{}\n", w.port));
+    put("voice-translate-azure-region", &format!("{REGION}\n"));
+    put("voice-translate-azure-key", "PAGE-KEY\n");
+    let said = say(&mut w, "zh-en").await;
+    assert_eq!((said.text.as_str(), said.translation), ("Hello, world.", TranslationStatus::Applied), "no restart after the page wrote its files");
+    assert_eq!(
+        calls(&w),
+        [Call { provider: "azure", from: "zh-Hans".into(), to: "en".into(), chars: 4, key: Some("PAGE-KEY".into()), region: Some(REGION.into()) }],
+        "the key and the region are the page's"
+    );
+
+    put("voice-translate-azure-key", "NEW-KEY\n");
+    assert_eq!(say(&mut w, "zh-en").await.translation, TranslationStatus::Applied);
+    assert_eq!(calls(&w)[1].key.as_deref(), Some("NEW-KEY"), "a key typed on the page is used for the next utterance");
+
+    put("voice-translate-enabled", "off\n");
+    assert_eq!(say(&mut w, "zh-en").await.translation, TranslationStatus::Unspecified, "off on the page is off");
+    assert_eq!(calls(&w).len(), 2, "and nothing more was sent");
+    w.finish().await;
+}
+
+#[tokio::test]
 async fn google_needs_no_key() {
     let mut w = world(Setup { key: false, ..Setup::new("你好世界", answer(|_| "Hello".into())).google() }).await;
     assert_eq!(say(&mut w, "zh-en").await.translation, TranslationStatus::Applied);

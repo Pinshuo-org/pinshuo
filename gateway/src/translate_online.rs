@@ -4,7 +4,8 @@
 //! answered. The calls are blocking (`ureq`, rustls with the bundled web PKI roots, so the Gateway image needs no certificate package): the finalizer that holds a provider runs on a blocking thread, outside
 //! any lock (`frontend/finalize.rs`). The deadline is the whole call, connect and TLS included.
 //!
-//! - **Azure** (`/translate?api-version=3.0`, JSON in and out): the key is read from a file or the environment on every call, so a key that is put in place later, or replaced, is used without restarting.
+//! - **Azure** (`/translate?api-version=3.0`, JSON in and out): the key comes from the settings page (the file `voice-translate-azure-key` in the settings directory), else from the key file of `gateway.toml`, else from the
+//!   environment, and is read on every call, so a key that is put in place later, or replaced, is used without restarting.
 //! - **Google** (`translate_a/single?client=gtx`): the endpoint the web page uses. It takes no key, it is not a product with a contract: it can be rate limited or blocked at any time, and then every call fails
 //!   with the status the service gave. Use it as a free try-out; Azure is the one to depend on.
 //!
@@ -15,7 +16,7 @@ use std::time::Duration;
 
 use pinshuo_config::translate::Language;
 
-use crate::config::{GatewaySection, TranslateProvider};
+use crate::config::{GatewaySection, TranslateNow, TranslateProvider};
 
 const AZURE_ENDPOINT: &str = "https://api.cognitive.microsofttranslator.com";
 const GOOGLE_ENDPOINT: &str = "https://translate.googleapis.com/translate_a/single";
@@ -44,21 +45,23 @@ pub(crate) trait Provider: Send + Sync + 'static {
     fn translate(&self, from: &Language, to: &Language, text: &str, deadline: Duration) -> Result<String, CallError>;
 }
 
-/// The provider a configuration names. `None` when translation is off. A failure here is a malformed setting; a missing key is not (see the module notes).
-pub(crate) fn from_section(section: &GatewaySection) -> Result<Option<Box<dyn Provider>>, String> {
-    let Some(provider) = section.voice_translate_provider.filter(|_| section.voice_translate) else {
-        return Ok(None);
-    };
-    let endpoint = section.voice_translate_endpoint.as_deref().map(|e| e.trim_end_matches('/').to_string());
-    Ok(Some(match provider {
+/// The provider for the settings in force now (decision 0069: the settings page wins over `gateway.toml`, read on every call). `None` when translation is off or no service is named.
+pub(crate) fn provider_now(section: &GatewaySection) -> Option<Box<dyn Provider>> {
+    section.translate_now().map(|now| build(section, now))
+}
+
+fn build(section: &GatewaySection, now: TranslateNow) -> Box<dyn Provider> {
+    let endpoint = now.endpoint.as_deref().map(|e| e.trim_end_matches('/').to_string());
+    match now.provider {
         TranslateProvider::Azure => Box::new(Azure {
             http: agent(),
             endpoint: endpoint.unwrap_or_else(|| AZURE_ENDPOINT.to_string()),
+            key: now.azure_key,
             key_file: section.voice_translate_azure_key_file.clone(),
-            region: section.voice_translate_azure_region.clone(),
+            region: now.azure_region,
         }),
         TranslateProvider::Google => Box::new(Google { http: agent(), endpoint: endpoint.unwrap_or_else(|| GOOGLE_ENDPOINT.to_string()) }),
-    }))
+    }
 }
 
 fn agent() -> ureq::Agent {
@@ -107,6 +110,8 @@ fn status_error(status: u16) -> CallError {
 struct Azure {
     http: ureq::Agent,
     endpoint: String,
+    /// The key the settings page wrote (decision 0069). Wins over the file of `gateway.toml` and the environment variable. Never logged.
+    key: Option<String>,
     key_file: Option<String>,
     region: Option<String>,
 }
@@ -140,7 +145,7 @@ impl Provider for Azure {
     }
 
     fn translate(&self, from: &Language, to: &Language, text: &str, deadline: Duration) -> Result<String, CallError> {
-        let Some(key) = secret(self.key_file.as_deref(), KEY_ENV) else {
+        let Some(key) = self.key.clone().or_else(|| secret(self.key_file.as_deref(), KEY_ENV)) else {
             return Err(CallError::Unavailable("no Azure Translator key".into()));
         };
         let mut request = self
@@ -248,11 +253,11 @@ mod tests {
     #[test]
     fn only_a_switched_on_and_named_provider_is_built() {
         let section = |toml: &str| crate::GatewayConfig::from_toml_str(&format!("[gateway]\nlisten = \"tcp:127.0.0.1:1\"\n{toml}\n[[backend]]\nid = \"a\"\naddress = \"unix:/run/pinshuo/a.sock\"\n")).unwrap().gateway;
-        assert!(from_section(&section("")).unwrap().is_none());
-        assert!(from_section(&section("voice_translate_provider = \"azure\"")).unwrap().is_none(), "named but switched off");
-        let google = from_section(&section("voice_translate = true\nvoice_translate_provider = \"google\"")).unwrap().unwrap();
+        assert!(provider_now(&section("")).is_none());
+        assert!(provider_now(&section("voice_translate_provider = \"azure\"")).is_none(), "named but switched off");
+        let google = provider_now(&section("voice_translate = true\nvoice_translate_provider = \"google\"")).unwrap();
         assert_eq!(google.name(), "google");
-        let azure = from_section(&section("voice_translate = true\nvoice_translate_provider = \"azure\"")).unwrap().unwrap();
+        let azure = provider_now(&section("voice_translate = true\nvoice_translate_provider = \"azure\"")).unwrap();
         assert_eq!(azure.name(), "azure");
     }
 }

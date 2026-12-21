@@ -302,6 +302,12 @@ pub(crate) const VOICE_POSTPROCESS_FILE: &str = "voice-postprocess";
 pub(crate) const VOICE_POSTPROCESS_SPACING_FILE: &str = "voice-postprocess-spacing";
 pub(crate) const VOICE_POSTPROCESS_NUMBERS_FILE: &str = "voice-postprocess-numbers";
 pub(crate) const VOICE_POSTPROCESS_FILLERS_FILE: &str = "voice-postprocess-fillers";
+pub(crate) const VOICE_TRANSLATE_ENABLED_FILE: &str = "voice-translate-enabled";
+pub(crate) const VOICE_TRANSLATE_PROVIDER_FILE: &str = "voice-translate-provider";
+pub(crate) const VOICE_TRANSLATE_AZURE_ENDPOINT_FILE: &str = "voice-translate-azure-endpoint";
+pub(crate) const VOICE_TRANSLATE_GOOGLE_ENDPOINT_FILE: &str = "voice-translate-google-endpoint";
+pub(crate) const VOICE_TRANSLATE_AZURE_REGION_FILE: &str = "voice-translate-azure-region";
+pub(crate) const VOICE_TRANSLATE_AZURE_KEY_FILE: &str = "voice-translate-azure-key";
 pub(crate) const TAP_DECISION_LOG_FILE: &str = "tap-decision-log";
 pub(crate) const TAP_AUDIO_RETENTION_FILE: &str = "tap-audio-retention";
 pub(crate) const TAP_EVAL_CORPUS_FILE: &str = "tap-eval-corpus";
@@ -325,6 +331,39 @@ impl GatewaySection {
             word if word.eq_ignore_ascii_case("off") => Some(false),
             _ => None,
         }
+    }
+
+    /// The first line of a file in `settings_dir`, trimmed. `None` when there is no settings directory, no file, an unreadable one or an empty one (defer to `gateway.toml`).
+    fn read_line(&self, key: &str) -> Option<String> {
+        let dir = self.settings_dir_path()?;
+        let text = std::fs::read_to_string(dir.join(key)).ok()?;
+        let line = text.lines().next().unwrap_or("").trim();
+        (!line.is_empty()).then(|| line.to_string())
+    }
+
+    /// The translation settings in force now (decision 0069): the files the settings page writes into `settings_dir` win over `[gateway]`, and an absent or unreadable file defers to it. Read on every call,
+    /// so a change on the page is used for the next utterance and no restart is needed. `None` when translation is off or no service is named: the switch alone never decides where the text goes.
+    pub(crate) fn translate_now(&self) -> Option<TranslateNow> {
+        if !self.read_toggle(VOICE_TRANSLATE_ENABLED_FILE).unwrap_or(self.voice_translate) {
+            return None;
+        }
+        let provider = self
+            .read_line(VOICE_TRANSLATE_PROVIDER_FILE)
+            .and_then(|word| TranslateProvider::from_name(&word))
+            .or(self.voice_translate_provider)?;
+        // Each service has its own address: Azure's base URL is not Google's endpoint. The one `voice_translate_endpoint` of gateway.toml belongs to the service gateway.toml names, so it is not
+        // carried over to another service the page has chosen.
+        let endpoint_file = match provider {
+            TranslateProvider::Azure => VOICE_TRANSLATE_AZURE_ENDPOINT_FILE,
+            TranslateProvider::Google => VOICE_TRANSLATE_GOOGLE_ENDPOINT_FILE,
+        };
+        let endpoint = self
+            .read_line(endpoint_file)
+            .filter(|e| is_http_address(e))
+            .or_else(|| self.voice_translate_endpoint.clone().filter(|_| self.voice_translate_provider == Some(provider)));
+        let azure_region = self.read_line(VOICE_TRANSLATE_AZURE_REGION_FILE).or_else(|| self.voice_translate_azure_region.clone());
+        let azure_key = self.read_line(VOICE_TRANSLATE_AZURE_KEY_FILE);
+        Some(TranslateNow { provider, endpoint, azure_region, azure_key })
     }
 
     /// The voice post-processing rules to run, or `None` when disabled (ADR 0060, 0064).
@@ -362,6 +401,7 @@ impl GatewaySection {
         translation: Option<crate::frontend::TranslationCounts>,
     ) -> pinshuo_proto::client::LifecycleHooksStatus {
         let opts = self.voice_postprocess_options();
+        let configured_translation = self.translate_now().is_some();
         let spacing = self
             .read_toggle(VOICE_POSTPROCESS_SPACING_FILE)
             .unwrap_or(self.voice_postprocess_spacing);
@@ -387,8 +427,8 @@ impl GatewaySection {
             outcome_stats_enabled: self.tap_enabled(TAP_OUTCOME_STATS_FILE, true),
             voice_settled_total: outcomes.0,
             voice_undone_total: outcomes.1,
-            voice_translate_configured: self.voice_translate && self.voice_translate_provider.is_some(),
-            voice_translate_active: translation.is_some(),
+            voice_translate_configured: configured_translation,
+            voice_translate_active: translation.is_some() && configured_translation,
             voice_translated_total: translation.map_or(0, |c| c.applied),
             voice_translate_skipped_total: translation.map_or(0, |c| c.skipped),
             voice_translate_timed_out_total: translation.map_or(0, |c| c.timed_out),
@@ -489,7 +529,29 @@ pub enum TranslateProvider {
     Google,
 }
 
+/// The translation settings in force at one moment (decision 0069), see [`GatewaySection::translate_now`]. Not `Debug`: it holds the key.
+#[derive(Clone)]
+pub(crate) struct TranslateNow {
+    pub(crate) provider: TranslateProvider,
+    /// Replaces the built-in address of the service.
+    pub(crate) endpoint: Option<String>,
+    /// Azure only; `None` defers to the environment variable.
+    pub(crate) azure_region: Option<String>,
+    /// Azure only, from the settings page; `None` defers to `voice_translate_azure_key_file` and then to the environment variable.
+    pub(crate) azure_key: Option<String>,
+}
+
+/// An `http://` or `https://` address with something after the scheme.
+fn is_http_address(text: &str) -> bool {
+    (text.starts_with("https://") || text.starts_with("http://")) && text.len() >= 9
+}
+
 impl TranslateProvider {
+    /// The service with this name (case-insensitive), as the settings page writes it.
+    pub(crate) fn from_name(word: &str) -> Option<Self> {
+        [Self::Azure, Self::Google].into_iter().find(|p| p.name().eq_ignore_ascii_case(word.trim()))
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Azure => "azure",
@@ -1084,7 +1146,7 @@ impl GatewayConfig {
             ));
         }
         if let Some(endpoint) = &self.gateway.voice_translate_endpoint {
-            if !(endpoint.starts_with("https://") || endpoint.starts_with("http://")) || endpoint.len() < 9 {
+            if !is_http_address(endpoint) {
                 return Err(invalid("gateway.voice_translate_endpoint".to_string(), format!("must be an http:// or https:// address, got {endpoint:?}")));
             }
         }
@@ -1294,6 +1356,65 @@ address = "unix:/tmp/a.sock"
         assert!(parse("voice_translate_endpoint = \"relative/path\"").is_err(), "the endpoint is a URL");
         assert!(parse("voice_translate_endpoint = \"http://127.0.0.1:8080\"").is_ok());
         assert!(parse("voice_translate_service = \"unix:/run/pinshuo/translate.sock\"").is_err(), "the local model container is gone (ADR 0068)");
+    }
+
+    #[test]
+    fn the_translation_settings_files_win_over_toml_and_are_read_on_every_call() {
+        use pinshuo_config::settings as keys;
+        assert_eq!(VOICE_TRANSLATE_ENABLED_FILE, keys::VOICE_TRANSLATE_ENABLED.key);
+        assert_eq!(VOICE_TRANSLATE_PROVIDER_FILE, keys::VOICE_TRANSLATE_PROVIDER.key);
+        assert_eq!(VOICE_TRANSLATE_AZURE_ENDPOINT_FILE, keys::VOICE_TRANSLATE_AZURE_ENDPOINT.key);
+        assert_eq!(VOICE_TRANSLATE_GOOGLE_ENDPOINT_FILE, keys::VOICE_TRANSLATE_GOOGLE_ENDPOINT.key);
+        assert_eq!(VOICE_TRANSLATE_AZURE_REGION_FILE, keys::VOICE_TRANSLATE_AZURE_REGION.key);
+        assert_eq!(VOICE_TRANSLATE_AZURE_KEY_FILE, keys::VOICE_TRANSLATE_AZURE_KEY.key);
+        let dir = tempfile::tempdir().unwrap();
+        let put = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+        let g = parse(&format!("settings_dir = \"{}\"", dir.path().display())).unwrap().gateway;
+        assert!(g.translate_now().is_none(), "nothing in gateway.toml and nothing on the page: off");
+        // The switch alone is not consent: a service has to be named.
+        put("voice-translate-enabled", "on\n");
+        assert!(g.translate_now().is_none(), "on without a named service translates nothing");
+        put("voice-translate-provider", "Azure\n");
+        put("voice-translate-azure-key", "  secret-key  \nignored\n");
+        put("voice-translate-azure-region", "westus2\n");
+        put("voice-translate-azure-endpoint", "https://api.translator.azure.cn\n");
+        put("voice-translate-google-endpoint", "http://127.0.0.1:9/translate_a/single\n");
+        let now = g.translate_now().unwrap();
+        assert_eq!(now.provider, TranslateProvider::Azure);
+        assert_eq!(now.azure_key.as_deref(), Some("secret-key"));
+        assert_eq!((now.azure_region.as_deref(), now.endpoint.as_deref()), (Some("westus2"), Some("https://api.translator.azure.cn")));
+        // Changing a file changes the next call, and a bad word or address defers instead of guessing.
+        put("voice-translate-provider", "google\n");
+        put("voice-translate-google-endpoint", "not a url\n");
+        let now = g.translate_now().unwrap();
+        assert_eq!((now.provider, now.endpoint), (TranslateProvider::Google, None));
+        put("voice-translate-provider", "deepl\n");
+        assert!(g.translate_now().is_none(), "an unknown word is ignored, and toml names no service");
+        put("voice-translate-enabled", "off\n");
+        put("voice-translate-provider", "azure\n");
+        assert!(g.translate_now().is_none(), "off on the page switches it off");
+        // The page overrides toml in both directions; an absent file defers to toml.
+        let toml = parse(&format!("settings_dir = \"{}\"\nvoice_translate = true\nvoice_translate_provider = \"google\"\nvoice_translate_azure_region = \"fromtoml\"", dir.path().display())).unwrap().gateway;
+        assert!(toml.translate_now().is_none(), "the page says off, toml says on: the page wins");
+        std::fs::remove_file(dir.path().join("voice-translate-enabled")).unwrap();
+        std::fs::remove_file(dir.path().join("voice-translate-provider")).unwrap();
+        std::fs::remove_file(dir.path().join("voice-translate-azure-region")).unwrap();
+        let now = toml.translate_now().unwrap();
+        assert_eq!((now.provider, now.azure_region.as_deref()), (TranslateProvider::Google, Some("fromtoml")));
+        assert!(toml.lifecycle_hooks_status(false, false, false, (0, 0), None).voice_translate_configured);
+        // The one `voice_translate_endpoint` of gateway.toml belongs to the service gateway.toml names: choosing the other service on the page does not carry it over, and each service has its own file.
+        let both = parse(&format!("settings_dir = \"{}\"\nvoice_translate = true\nvoice_translate_provider = \"azure\"\nvoice_translate_endpoint = \"https://api.translator.azure.cn\"", dir.path().display())).unwrap().gateway;
+        assert_eq!(both.translate_now().unwrap().endpoint.as_deref(), Some("https://api.translator.azure.cn"));
+        put("voice-translate-provider", "google\n");
+        assert_eq!(both.translate_now().unwrap().endpoint, None, "Azure's address is not Google's");
+        put("voice-translate-google-endpoint", "http://127.0.0.1:9/translate_a/single\n");
+        put("voice-translate-azure-endpoint", "https://azure.example\n");
+        assert_eq!(both.translate_now().unwrap().endpoint.as_deref(), Some("http://127.0.0.1:9/translate_a/single"));
+        put("voice-translate-provider", "azure\n");
+        assert_eq!(both.translate_now().unwrap().endpoint.as_deref(), Some("https://azure.example"), "the page's Azure address wins over gateway.toml");
+        // No settings directory: only toml.
+        let alone = parse("voice_translate = true\nvoice_translate_provider = \"azure\"").unwrap().gateway;
+        assert_eq!(alone.translate_now().unwrap().provider, TranslateProvider::Azure);
     }
 
     #[test]
