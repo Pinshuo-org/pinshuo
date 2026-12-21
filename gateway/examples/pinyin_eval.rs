@@ -4,7 +4,7 @@
 //!    appending them to the raw results file (JSONL). It can be interrupted and rerun; existing (backend, input) pairs are skipped.
 //!    Before starting, it also reads each backend's own reported input-method software version (capability declaration `software.pinshuo.dev/*`) and appends it to `<raw results file>.software.jsonl`,
 //!    one line per engine per collection; fields not reported are null.
-//! 2. `fuse`: reads the raw results and, using the **production code** `pinyin_merge::merge` (the same source file pulled in via `#[path]`), offline-fuses any subset of backends,
+//! 2. `fuse`: reads the raw results and, using the **production code** `pinyin_merge` (the same source file pulled in via `#[path]`; `--strategy` picks one of the built-in fusion strategies of decision 0072), offline-fuses any subset of backends,
 //!    records for each input the rank of the reference answer in the fused result, the character error rate of the top candidate and whether the first character is right, writes JSON, and statistics are in `tools/pinyin-eval/analyze.py`.
 //!
 //! 3. `replay` (decision 0037): hands a file of selection records to the Gateway's personal lexicon in time order, and compares where the chosen word ranks under three orderings:
@@ -172,6 +172,9 @@ enum Command {
         dump: Option<std::path::PathBuf>,
         #[arg(long, default_value_t = 3)]
         dump_top: usize,
+        /// The fusion strategy (decision 0072): `coverage-majority` (the production default), `rrf`, `anchor` or `majority`. The lane order of a subset is its priority, which `anchor` follows.
+        #[arg(long, default_value = "coverage-majority")]
+        strategy: String,
     },
 }
 
@@ -766,7 +769,12 @@ fn fuse(
     limit: Option<usize>,
     dump: Option<std::path::PathBuf>,
     dump_top: usize,
+    strategy: &str,
 ) {
+    let strategy = pinyin_merge::FusionStrategy::from_id(strategy).unwrap_or_else(|| {
+        let known: Vec<&str> = pinyin_merge::FusionStrategy::ALL.iter().map(|s| s.id()).collect();
+        panic!("unknown strategy {strategy:?}; the built-in ones are {known:?}")
+    });
     let mut items = read_corpus(&corpus);
     if let Some(n) = limit {
         items.truncate(n);
@@ -823,7 +831,7 @@ fn fuse(
                 });
             }
             lanes_used.push(lists.len() as u32);
-            let merged = merge(&lists, total, MERGED_PAGES * PAGE_SIZE);
+            let merged = strategy.merge(&lists, total, MERGED_PAGES * PAGE_SIZE);
             if dump_this {
                 if let Some(f) = dump_file.as_mut() {
                     let top: Vec<_> = merged
@@ -976,7 +984,8 @@ async fn main() {
             limit,
             dump,
             dump_top,
-        } => fuse(corpus, raw, subsets, out, limit, dump, dump_top),
+            strategy,
+        } => fuse(corpus, raw, subsets, out, limit, dump, dump_top, &strategy),
         Command::Replay {
             corpus,
             raw,
