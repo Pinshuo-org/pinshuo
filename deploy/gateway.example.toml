@@ -140,6 +140,8 @@ speech_final_timeout_ms = 10000
 # 1.0 s plus 40 ms per character, at most 8 s and never more than speech_final_timeout_ms. On any failure (no network, no key, too slow, refused, a runaway answer) the source text is committed and the
 # frontend is told why. The choice card, the decision log and the evaluation corpus keep the source text; logs record the direction, a character count, the status, the time, the service and a reason
 # (a fixed phrase or `http <code>`), never the text or the key. Nothing is contacted at start: a missing key or network is a skipped translation, not a failed start.
+# The settings page (decision 0069) can set all of this instead, with effect for the next utterance and no restart: the switch, the service, the address of each service (they differ), the Azure region and the key are files in the settings
+# directory (`settings_dir` below) that win over what is written here, and an empty row on the page defers to this file again. A directory in `settings_dir` is all the page needs; nothing here is required.
 # voice_translate = false
 # The service is required when voice_translate is on, and has no default:
 #   "azure"  Azure AI Translator, needs a key (a free tier exists; see Azure's pricing page).
@@ -149,7 +151,7 @@ speech_final_timeout_ms = 10000
 # ~/.config/pinshuo-translate (PINSHUO_TRANSLATE_KEY_DIR) at /etc/pinshuo/translate. The region (`westus2`) is needed for a regional or multi-service key (or PINSHUO_TRANSLATE_AZURE_REGION).
 # voice_translate_azure_key_file = "/etc/pinshuo/translate/azure.key"
 # voice_translate_azure_region = "westus2"
-# Replaces the built-in address: for Azure the base URL of the resource (`https://api.translator.azure.cn`), for Google the URL of the translate_a/single endpoint; http:// is accepted (a proxy).
+# Replaces the built-in address of the service named above (on the settings page each service has its own address; this one is not carried over to the other service): for Azure the base URL of the resource (`https://api.translator.azure.cn`), for Google the URL of the translate_a/single endpoint; http:// is accepted (a proxy).
 # voice_translate_endpoint = "https://api.cognitive.microsofttranslator.com"
 # Input-context re-ranking (decision 0022): on the first keystroke of a composition, the frontend sends the program identifier and the text before the cursor, and Gateway uses it to move candidates that "appeared here just now" a little higher in the fused list. Re-ranking happens only locally and is not forwarded to any backend; the context of password-type input boxes is dropped entirely. Default true; false drops it on receipt.
 # context_rerank = true
