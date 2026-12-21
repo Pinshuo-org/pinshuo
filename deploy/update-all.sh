@@ -18,8 +18,11 @@
 #
 # Steps 3 to 6 keep going after a failure and the summary at the end lists what failed (exit code 1).
 #
-# Not updated: the commercial backends (sogou, qqpinyin, baidu, wetype). Their images are built by hand in pinshuo-ime-adapters;
-# `down` does not stop them, and the Gateway finds them again by itself.
+# Commercial backends: sogou and wetype (Wine) are built and recreated from the compose definitions in pinshuo-ime-adapters
+#   (deploy/commercial.sh build|up; step 2 builds them, so a failed build stops before anything is touched, and step 4b recreates the
+#   containers; their Wine prefixes are host directories and stay as they are). PINSHUO_UPDATE_COMMERCIAL=off skips both.
+# Not updated: qqpinyin and baidu (hand-made containers, trial backends). `down` does not stop the commercial containers,
+#   and the Gateway finds them again by itself.
 #
 # Sounds: the start sound plays before step 1, the end sound after the last step (a different one if something failed).
 #   PINSHUO_UPDATE_SOUND=off          no sound
@@ -183,6 +186,18 @@ step_images() {
     bash deploy/pinshuo.sh build collector || exit 1
     bash deploy/pinshuo.sh build records || exit 1
   ) || return 1
+  commercial_script && { bash "$ADAPTERS_ROOT/deploy/commercial.sh" build || return 1; }
+  return 0
+}
+
+# The compose-managed commercial backends (sogou, wetype) of pinshuo-ime-adapters, when present and not switched off.
+commercial_script() {
+  [ "${PINSHUO_UPDATE_COMMERCIAL:-on}" != off ] && [ -f "$ADAPTERS_ROOT/deploy/commercial.sh" ]
+}
+
+step_commercial() {
+  bash "$ADAPTERS_ROOT/deploy/commercial.sh" up || return 1
+  bash "$ADAPTERS_ROOT/deploy/commercial.sh" status
 }
 
 step_cli() {
@@ -253,5 +268,8 @@ run_step "build container images" step_images || exit 1
 
 run_step "install command line (pinshuo)" step_cli || true
 run_step "restart containers" step_containers || true
+if commercial_script; then
+  run_step "recreate commercial backends (sogou, wetype)" step_commercial || true
+fi
 run_step "install fcitx5 plugins" step_frontend || true
 run_step "install UI helper (pinshuo-ui)" step_helper || true

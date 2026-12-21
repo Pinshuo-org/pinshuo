@@ -13,7 +13,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-mkdir -p "$work/tree/deploy" "$work/bin" "$work/run"
+mkdir -p "$work/adapters/deploy" "$work/tree/deploy" "$work/bin" "$work/run"
 cp "$here/../update-all.sh" "$work/tree/deploy/update-all.sh"
 
 # The stub fails the build of "all" and succeeds for every other command, like a failed Doubao build followed by good ones.
@@ -29,6 +29,13 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$work/tree/target/release/pinshuo"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$work/tree/frontends/fcitx5/scripts/pinshuo-fcitx5.sh"
 chmod +x "$work/tree/target/release/pinshuo"
 export PINSHUO_BIN_DIR="$work/home/bin"
+# Stub of the adapters' deploy/commercial.sh: logs the call; `build` fails when STUB_FAIL_COMMERCIAL=1.
+cat > "$work/adapters/deploy/commercial.sh" <<'STUB'
+#!/usr/bin/env bash
+echo "commercial.sh $*" >> "$STUB_LOG"
+[ "${1:-}" = build ] && [ "${STUB_FAIL_COMMERCIAL:-0}" = 1 ] && exit 1
+exit 0
+STUB
 for tool in podman cargo systemctl; do
   printf '#!/usr/bin/env bash\necho "%s $*" >> "$STUB_LOG"\nexit 0\n' "$tool" > "$work/bin/$tool"
   chmod +x "$work/bin/$tool"
@@ -38,7 +45,7 @@ run() {
   : > "$work/log"
   set +e
   STUB_FAIL=$1 STUB_LOG="$work/log" XDG_RUNTIME_DIR="$work/run" XDG_STATE_HOME="$work/state" HOME="$work/home" \
-    PATH="$work/bin:$PATH" PINSHUO_ADAPTERS_DIR="$work/none" \
+    PATH="$work/bin:$PATH" PINSHUO_ADAPTERS_DIR="$work/adapters" \
     bash "$work/tree/deploy/update-all.sh" --no-pull --no-sound > "$work/out" 2>&1
   code=$?
   set -e
@@ -52,8 +59,15 @@ grep -q "build records\|build collector" "$work/log" && fail "after the failed b
 grep -q "systemctl --user restart" "$work/log" && fail "the stack must not be restarted after a failed build"
 grep -q "pinshuo.sh down" "$work/log" && fail "the containers must not be stopped after a failed build"
 
+# A failed commercial image build also stops before anything is restarted.
+STUB_FAIL_COMMERCIAL=1 run 0
+[ "$code" -ne 0 ] || fail "a failed commercial image build must make update-all exit non-zero"
+grep -q "systemctl --user restart" "$work/log" && fail "nothing may be restarted after a failed commercial build"
+grep -q "commercial.sh up" "$work/log" && fail "the commercial containers must not be recreated after a failed build"
+
 run 0
 [ "$code" -eq 0 ] || fail "with working builds update-all must succeed (exit code was $code)"
 grep -q "systemctl --user restart" "$work/log" || fail "the stack must be restarted when everything built"
+grep -q "commercial.sh build" "$work/log" && grep -q "commercial.sh up" "$work/log" || fail "the commercial backends must be built and recreated"
 
 echo "update-all failure handling: ok"
