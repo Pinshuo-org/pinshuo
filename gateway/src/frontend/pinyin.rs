@@ -457,8 +457,9 @@ pub(crate) async fn reset(core: &Core, session: &Session, retract: bool) -> Resu
         if let (Some(receipt), Some(lexicon)) = (st.last_write.take(), core.lexicon.as_ref()) {
             lexicon.rollback(&receipt);
         }
-        // Export (decision 0049): the same check, record one correction. Consumed when taken, regardless of whether there is a lexicon.
-        super::decision_log::undone_by_backspace(core, &mut st);
+        // The input ended `Undone` (decision 0071): the taps see it, the decision log records one correction (decision 0049). The decision number is consumed when taken, regardless of whether there is a lexicon.
+        let target = st.last_decision_seq.take();
+        super::taps::emit(core, &super::taps::Edge::PinyinUndone { target });
     }
     if st.composition.is_none() && !st.needs_reset {
         return Ok(());
@@ -643,7 +644,7 @@ async fn select_on_engine(
     });
     let result = select_on_engine_inner(core, handle, session, st, index, select_key).await?;
     if let Some(snapshot) = snapshot {
-        snapshot.commit(core, st, &result);
+        st.last_decision_seq = super::taps::emit_pinyin_chosen(core, &snapshot, &result);
     }
     Ok(result)
 }

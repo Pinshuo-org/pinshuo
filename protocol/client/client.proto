@@ -260,6 +260,10 @@ message LifecycleHooksStatus {
   uint64 voice_translate_skipped_total = 18;
   uint64 voice_translate_timed_out_total = 19;
   uint64 voice_translate_failed_total = 20;
+  // Pinyin outcomes (decision 0071): the same two counts as `voice_settled_total` and `voice_undone_total` for pinyin commits, in memory since the Gateway started, no text. Counted by the same
+  // outcome-statistics tap (`outcome_stats_enabled`). New fields; numbers 21 and 22 are newly assigned.
+  uint64 pinyin_settled_total = 21;
+  uint64 pinyin_undone_total = 22;
 }
 
 // Buffer usage of the decision-event export, for display only. Contains no event content. Byte counts are rounded to 1 KiB, so status is not resent when changes are small;
@@ -539,6 +543,9 @@ enum SpeechOutcomeKind {
   SPEECH_OUTCOME_KIND_UNSPECIFIED = 0; // ignored
   SPEECH_OUTCOME_KIND_SETTLED = 1;     // the undo window passed, or something else ended it, with the text in place
   SPEECH_OUTCOME_KIND_UNDONE = 2;      // the first key after the commit was Backspace
+  // Pinyin (decision 0071). The same call carries a pinyin commit's outcome so one fire-and-forget path serves both. Only PINYIN_SETTLED is sent: a pinyin Undone already reaches the Gateway as the
+  // `retract` flag of `PinyinReset`, which also undoes the lexicon count, so the frontend does not report it twice. An older Gateway ignores kinds it does not know, so it counts nothing for them.
+  SPEECH_OUTCOME_KIND_PINYIN_SETTLED = 3; // a pinyin commit stayed: the window passed, or another key, a reset or focus leaving came first
 }
 
 message SpeechOutcomeRequest {

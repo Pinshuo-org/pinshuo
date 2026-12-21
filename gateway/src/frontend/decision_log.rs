@@ -27,7 +27,8 @@ use super::session::{Core, SessionState};
 /// Maximum number of candidates carried in a pinyin choice snapshot (including the selected one).
 const SHOWN_MAX: usize = 10;
 
-/// Snapshot taken before a choice. After a successful commit, [`PinyinSnapshot::commit`] fills in the result and records it into the buffer.
+/// Snapshot taken before a choice. After a successful commit, [`PinyinSnapshot::record`] fills in the result and records it into the buffer.
+#[derive(Clone)]
 pub(super) struct PinyinSnapshot {
     letters: String,
     rank: u32,
@@ -107,37 +108,39 @@ impl PinyinSnapshot {
         })
     }
 
-    /// The choice result is in. It is recorded only if committed (`COMMITTED`); after recording, `seq` is kept in the session for a backspace that undoes right after.
-    pub fn commit(self, core: &Core, st: &mut SessionState, result: &pb::PinyinResult) {
-        st.last_decision_seq = None;
+    /// The choice result is in. It is recorded only if committed (`COMMITTED`); returns the `seq` the decision was recorded under, which the caller keeps in the session for a backspace that undoes right after.
+    /// Called by the decision-log tap on the `PinyinChosen` edge (decision 0071), so it takes `&self`: the edge only lends the snapshot.
+    pub fn record(&self, core: &Core, result: &pb::PinyinResult) -> Option<u64> {
         if result.code != pb::PinyinOutcome::Committed as i32 {
-            return;
+            return None;
         }
+        let this = self.clone();
         // When the engine did not report consumed letters (consumed is 0), infer them as "letters originally in the pre-edit minus letters remaining".
-        let consumed = if self.consumed != 0 {
-            self.consumed
+        let consumed = if this.consumed != 0 {
+            this.consumed
         } else {
             let left = super::pinyin_multi::letters(&result.preedit).len();
-            self.letters.len().saturating_sub(left) as u32
+            this.letters.len().saturating_sub(left) as u32
         };
         let payload = PinyinDecision {
-            letters: self.letters,
+            letters: this.letters,
             text: result.commit_text.clone(),
             consumed,
-            rank: self.rank,
-            sources: self.sources,
-            from_personal_lexicon: self.from_personal_lexicon,
-            shown: self.shown,
-            backends_total: self.backends_total,
+            rank: this.rank,
+            sources: this.sources,
+            from_personal_lexicon: this.from_personal_lexicon,
+            shown: this.shown,
+            backends_total: this.backends_total,
             from_segments: false,
         };
-        st.last_decision_seq = core.record_decision(|| Payload::Pinyin(payload));
+        core.record_decision(|| Payload::Pinyin(payload))
     }
 }
 
-/// A backspace right after commit undid the choice: records a correction pointing at the most recent pinyin decision. Takes `last_decision_seq`, so the same decision is never corrected twice.
-pub(super) fn undone_by_backspace(core: &Core, st: &mut SessionState) {
-    if let Some(target_seq) = st.last_decision_seq.take() {
+/// A backspace right after commit undid the choice: records a correction pointing at the most recent pinyin decision. `target` is the session's `last_decision_seq`, taken by the caller
+/// (so the same decision is never corrected twice) and handed over on the `PinyinUndone` edge (decision 0071).
+pub(super) fn undone_by_backspace(core: &Core, target: Option<u64>) {
+    if let Some(target_seq) = target {
         core.record_decision(|| {
             Payload::Correction(Correction {
                 target_seq,

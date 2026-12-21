@@ -19,6 +19,7 @@ When changing pinyin-related code, first check whether the corresponding require
 | Personal lexicon: frontend core (backspace-undo marker, sensitive context carrying only its type) | `cargo test -p pinshuo-frontend-core` |
 | Commit ledger (ADR 0062, phase 1): what each commit site records, caps, clears, privacy | `cargo test -p pinshuo-frontend-core --test commit_ledger` |
 | Commit ledger (ADR 0062, phase 2): host-reported field kind, the local read path's comparison, the caret window | `cargo test -p pinshuo-frontend-core --test commit_ledger_read`; the fcitx5 callback: `frontends/fcitx5/tests/run-in-container.sh shell` (scenario `text-before-cursor`) |
+| Pinyin lifecycle (decision 0071): stages and outcomes, how a commit ends, what the Gateway is told and counts | `cargo test -p pinshuo-chain pinyin`; `cargo test -p pinshuo-frontend-core --test pinyin_lifecycle`; `cargo test -p pinshuo-gateway --test client_status pinyin`; `cargo test -p pinshuo-gateway --test client_multi_pinyin decision_log_override` |
 
 All of the above run in the full-package test job in `.github/workflows/rust.yml`; they do not need to be added to CI separately. Random sequences use fixed seeds; failure messages include the seed and every operation up to the failure, so they can be reproduced exactly.
 
@@ -206,6 +207,31 @@ Voice translation in the frontend (decision 0066 step 5; `frontends/core/tests/v
 
 Not covered by an automated test: the phase 2 gate in the ADR (zero false mismatches over a manual matrix of at least three real applications) and the real-application measurement of caret events after our own commit. Both need a desktop session with real applications.
 
+### LC Pinyin lifecycle (decision 0071; `frontends/core/tests/pinyin_lifecycle.rs`, `crates/pinshuo-chain/src/pinyin.rs`, `gateway/tests/client_status.rs`)
+
+One lifecycle is one commit attempt: it starts with the first letter and ends in exactly one outcome (`Cancelled`, `Lost`, `Failed` before a commit; `Undone`, `Settled` after). No test prints letters or text; the log lines carry names only.
+
+| ID | Requirement | Test |
+| --- | --- | --- |
+| LC1 | The first letter starts a `Composing` lifecycle; a commit moves it to `Committed` (a Backspace would still undo it); with no letters left there is no composition lifecycle | `lc1_a_commit_goes_composing_committed` |
+| LC2 | A partial commit leaves a new `Composing` lifecycle for the letters that are left; the next key ends the first commit `Settled` and the second input goes on | `lc2_a_partial_commit_starts_the_next_lifecycle_for_the_letters_left` |
+| LC3 | A composition that is gone without a commit (Esc, backspace to nothing) ends `Cancelled`, and nothing is reported to the Gateway | `lc3_a_composition_that_is_gone_without_a_commit_is_cancelled` |
+| LC4 | Backspace as the first key after a commit ends it `Undone`, sends the retract flag once, is still handed to the application, and is not reported a second time | `lc4_backspace_as_the_first_key_after_a_commit_is_undone_and_is_not_reported_twice`, and `retract_flag_is_sent_only_for_the_immediate_backspace` in `retract_commit.rs` (unchanged) |
+| LC5 | Any other key after a commit ends it `Settled`, reported once as `PINYIN_SETTLED`; a later Backspace is not a retract and nothing is reported twice | `lc5_any_other_key_leaves_the_text_in_place_and_is_reported_once`, `another_key_between_the_commit_and_backspace_closes_the_window` in `retract_commit.rs` (unchanged) |
+| LC6 | The five-second window running out ends a commit `Settled` (one timer, reported once); a Backspace after it sends no retract; a second ending changes nothing | `lc6_the_window_running_out_settles_a_commit_and_a_later_backspace_is_not_a_retract` |
+| LC7 | An application reset while composing ends it `Lost`; focus leaving right after a commit ends the commit `Settled` and still reports it | `lc7_a_reset_or_focus_leaving_ends_a_composition_lost_and_a_commit_settled` |
+| LC8 | A failed call ends the composition `Failed` | `lc8_a_failed_call_ends_the_composition_failed` |
+| LC9 | A commit in a sensitive field keeps its lifecycle but is never reported, not even as a count | `lc9_a_commit_in_a_sensitive_field_is_never_reported` |
+| LC10 | A caret event does not end the window, so the lexicon rollback of ADR 0037 item 15 is still armed in an application that reports a caret move after our own commit | `lc10_a_caret_event_does_not_end_the_window_so_the_lexicon_rollback_still_arms` |
+| LC11 | A composition the Gateway lost (`composition_lost` in a reply) ends `Lost` | `lc11_a_composition_the_gateway_lost_ends_lost` |
+| LC12 | The lifecycle log lines carry stage and outcome names only, never text or letters | `lc12_the_lifecycle_log_lines_carry_names_only` |
+| LC13 | The table: `Composing` goes to `Committed` and nothing goes back or stays; `Composing` allows `Cancelled`, `Lost`, `Failed`; `Committed` allows `Undone`, `Settled`; every input has exactly one outcome; a move the table forbids changes nothing | `crates/pinshuo-chain/src/pinyin.rs` unit tests (`the_outcomes_each_stage_allows`, `an_input_has_exactly_one_outcome`, `a_move_the_table_forbids_changes_nothing`, and the others there) |
+| LC14 | The Gateway counts pinyin `Settled` (reported) and `Undone` (the retract flag) apart from voice, and the totals reach the status | `pinyin_outcomes_are_counted_apart_from_voice_and_reach_the_status` |
+| LC15 | The `tap-outcome-stats` file switches the pinyin counters off with the voice ones; the `tap-decision-log` file switches the pinyin decisions off and back on | `the_override_file_that_turns_voice_counters_off_turns_the_pinyin_ones_off_too`, `the_decision_log_override_file_switches_the_pinyin_decisions_off_and_back_on` |
+| LC16 | Moving the pinyin decision log behind the tap edges changed nothing it exports: the decision and its Backspace correction, once each, nothing in a sensitive field | the existing export tests in `client_multi_pinyin.rs` (`backspace_right_after_the_commit_records_one_correction`, the sensitive-field test, and the others there), unchanged |
+| LC17 | The wire: `SPEECH_OUTCOME_KIND_PINYIN_SETTLED = 3` is frozen, and the two new status fields round-trip through the UI protocol | `client_contract.rs` (`FROZEN_ENUM_VALUES`), `ui_contract.rs` |
+| LC18 | The settings page's overview describes the pinyin lifecycle (stages `composing`, `committed`; endings `cancelled`, `lost`, `failed`, `undone`, `settled`), only names the taps the voice rail already has, holds no text, and the two pinyin totals reach the page apart from the voice ones | `the_pinyin_lifecycle_is_described_beside_the_voice_one_and_its_totals_reach_qml` (`frontends/ui/src/settings_panel.rs`, container only) |
+
 ### D Double pinyin (ADR 0063)
 
 Double pinyin (flypy first) is a separate input path. **Update 2026-12-20:** the scheme crate (`crates/pinshuo-scheme`) and the frontend chunker (`keys.rs`, `SegmentedInput::with_keys`) were deleted together with panel input (decision 0046), because nothing in the product called them; rows that name "Crate" tests below describe tests that no longer exist and stay as the record of what the evaluation expects. The default is full pinyin. The engine, Gateway and user setting are planned. Each row says what exists. "Measured" means the offline evaluation in `tools/double-pinyin-eval/` (results in `docs/research/double-pinyin-eval.md`) already checks the fact; it is not an automated test. "Crate" means a test of the scheme table and parser, not of the engine.
@@ -237,6 +263,7 @@ These tests were checked after being written, by deliberately breaking the code 
 - Key layer: KP_Enter not committing, digit 0 handed back to the application, backspace on an empty composition swallowed, Esc turned into a commit, Ctrl+Home passed through: 5 kinds, all caught.
 - Engine layer: backspace undoing a selection instead of deleting a letter, old snapshots also selectable, Enter losing the last letter: 3 caught; "Esc does not clear selections" was not caught, and it is an equivalent mutation (the backend commits the partial selection on the spot, so the selected list in the simulated input method is always empty when the engine is used).
 - Gateway: digit-key row numbers misaligned, a fake backend not refreshing candidates on backspace (this one was missed at first, because randomly typed pinyin almost never matched the dictionary; after changing the test to stick to one word and type it letter by letter, with a coverage counter, it was caught).
+- Pinyin lifecycle (decision 0071): not reporting `PINYIN_SETTLED` (4 of the 12 frontend tests failed), a caret event ending the window (LC10), a sensitive commit reported (LC9), no timer for the window (LC6): all caught, each by the test that names it.
 - Reranking: group boundary ignoring ASCII, weak signals also taking part in sorting, reversed order on ties, reranking dropping a candidate: all 4 caught.
 
 ## Problems found by the tests and fixed
@@ -250,6 +277,7 @@ These tests were checked after being written, by deliberately breaking the code 
 
 ## Not yet covered
 
+- **Pinyin lifecycle in the adapters (decision 0071).** The fcitx5 (`rust`, `pinyin`) and IBus (`engine`) container scenarios were run after the change and pass, but no scenario drives a backspace right after a commit or waits out the 5-second window; that behaviour is tested only through the frontend core with a fake Gateway, and the real caret-event behaviour of applications after our own commit (LC10) is a design reason and has not been measured. The settings page block is checked by a metadata test and a rendered snapshot (looked at by eye, not compared).
 - **Real librime.** `backends/wanxiang/tests/real_rime*.rs` needs librime-devel, which the host does not have. This round they were not run in the container, and were not extended.
   The engine-layer model tests use `MockIme`, which reproduces librime's session semantics, but how long input and random sequences behave on real librime (for example the number of candidates and the time taken for very long pinyin) has not been verified.
 - **End to end at the input method adapter layer.** In the IBus, fcitx5 and TSF scenario tests, backspace, Enter, Esc and long input are still rare (IBus has only one pinyin scenario, and the TSF proxy tests have none). The mapping from framework keysyms to core keys is not guarded by a key matrix.

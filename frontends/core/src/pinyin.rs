@@ -20,7 +20,11 @@ use crate::client::{candidate_page_view, PinyinEventStream};
 use crate::commit_ledger::{commit_text, records_in, CommitKind, TailCheck};
 use std::time::Duration;
 
-use crate::host::UiHost;
+use crate::commit_watch::SETTLE_WINDOW;
+use crate::host::{TimerHandle, UiHost};
+use pinshuo_chain::lifecycle::Outcome;
+use pinshuo_chain::pinyin::{PinyinLifecycle, PinyinStage, PinyinState};
+use pinshuo_proto::client::SpeechOutcomeKind;
 use crate::session::{GatewaySession, SessionLease};
 use crate::symbol_settings::current_symbol_mode;
 use crate::types::{
@@ -206,8 +210,17 @@ struct Inner {
     quotes: QuoteState,
     /// Input context (decision 0022 / ADR 0022): the adapter updates it on focus and when the surrounding text changes; the first key press of a composition carries it.
     input_context: RefCell<Option<pinshuo_proto::client::InputContext>>,
-    /// The previous key press committed a word (and no other key has been pressed since): if the next key is backspace, it is "delete right after commit" (decision 0037 / ADR 0037).
-    just_committed: Cell<bool>,
+    /// The lifecycle of the composition in progress, and after it ended until the next one starts (decision 0071). `Composing` while letters are typed; it moves to `commit` at a commit and a new one starts for any letters left.
+    life: RefCell<Option<PinyinLifecycle>>,
+    /// The most recent commit while it can still be undone, and after it has ended until the next commit (decision 0071). Open (`Committed`) means "the previous key press committed a word and no other key has been pressed since":
+    /// if the next key is backspace, it is "delete right after commit" (decision 0037 / ADR 0037). Ended by a key, a timer, a newer commit, a reset or focus leaving; a caret event does not end it (see `PinyinController::commit_state`).
+    commit: RefCell<Option<PinyinLifecycle>>,
+    /// Whether the open commit may be counted by the Gateway: false when it happened in a sensitive field (nothing about it leaves the process).
+    commit_reportable: Cell<bool>,
+    /// Tells a timer which commit it was set for.
+    commit_seq: Cell<u64>,
+    /// Ends the open commit `Settled` when [`SETTLE_WINDOW`] has passed. Replaced by the next commit and dropped with the controller.
+    settle_timer: RefCell<Option<TimerHandle>>,
     /// A caret event this soon after our own commit is taken to be the commit moving the caret and does not clear the ledger (ADR 0062 decision B). Zero, the default, clears on every caret event, as in phase 1:
     /// the real-application measurement that sets the value has not been done.
     own_commit_caret_window: Cell<Duration>,
@@ -264,7 +277,11 @@ impl PinyinController {
                 symbols: RefCell::new(Rc::new(current_symbol_mode)),
                 quotes: QuoteState::new(),
                 input_context: RefCell::new(None),
-                just_committed: Cell::new(false),
+                life: RefCell::new(None),
+                commit: RefCell::new(None),
+                commit_reportable: Cell::new(false),
+                commit_seq: Cell::new(0),
+                settle_timer: RefCell::new(None),
                 own_commit_caret_window: Cell::new(Duration::ZERO),
             }
         });
@@ -361,6 +378,19 @@ impl PinyinController {
 
     pub fn composing(&self) -> bool {
         self.inner.view.borrow().composing
+    }
+
+    /// Where the composition in progress is, or how the last one ended (decision 0071). `None` before the first letter. For tests and diagnostics.
+    pub fn composition_state(&self) -> Option<PinyinState> {
+        self.inner.life.borrow().as_ref().map(PinyinLifecycle::state)
+    }
+
+    /// Where the most recent commit stands: `At(Committed)` while a Backspace would still undo it, then its outcome. `None` before the first commit. For tests and diagnostics.
+    ///
+    /// Unlike a voice commit (decision 0064 step 7) this does not end when the commit ledger is cleared by a caret event: the Gateway's lexicon rollback (decision 0037 item 15) has always been armed by the
+    /// first key after the commit, and most applications report a caret move right after our own commit, so ending it there would stop that rollback from ever being sent.
+    pub fn commit_state(&self) -> Option<PinyinState> {
+        self.inner.commit.borrow().as_ref().map(PinyinLifecycle::state)
     }
 
     /// Whether the event stream is subscribed right now (for tests and diagnostics).
@@ -461,7 +491,11 @@ impl Inner {
     }
 
     fn key(&self, keysym: u32) -> bool {
-        let after_commit = self.just_committed.replace(false); // any key press ends the "right after commit" window
+        // Any key press ends the "right after commit" window (decision 0071): Backspace as the first key, with no composition and no voice in the way, is `Undone` (and is what arms the retract below);
+        // anything else leaves the text in place, `Settled`.
+        let backspace = map_key_sym(keysym) == VK_BACKSPACE;
+        let after_commit = backspace && !self.is_composing() && !self.session.voice_active() && self.commit_open();
+        self.end_commit(if after_commit { Outcome::Undone } else { Outcome::Settled });
         // The same window for a voice commit (decision 0064 step 7): Backspace as the first key is Undone, any other key Settled. Only the outcome's name is logged.
         if let Some(outcome) = self.session.note_key_after_commit(map_key_sym(keysym) == VK_BACKSPACE) {
             self.host.log_info(&format!("pinshuo: utterance lifecycle: Committed -> {outcome:?}"));
@@ -551,7 +585,7 @@ impl Inner {
     }
 
     fn reset_by_application(&self) {
-        self.just_committed.set(false);
+        self.end_commit(Outcome::Settled);
         self.session.clear_ledger(); // ADR 0062: application reset
         if self.view.borrow().composing && self.session.is_open() {
             if let Err(failure) = self.session.client().pinyin_reset(&self.session.id()) {
@@ -576,7 +610,7 @@ impl Inner {
     }
 
     fn release_session(&self) {
-        self.just_committed.set(false);
+        self.end_commit(Outcome::Settled);
         self.session.clear_ledger(); // ADR 0062: focus out
         if self.view.borrow().composing && self.session.is_open() {
             if let Err(failure) = self.session.client().pinyin_reset(&self.session.id()) {
@@ -644,7 +678,7 @@ impl Inner {
             // The composition was lost on the Gateway: clear preedit and candidates. The user can keep typing afterwards.
             self.host
                 .log_info("pinshuo: composition lost on the gateway; preedit cleared");
-            self.drop_composition();
+            self.drop_composition_as(Outcome::Lost);
         }
         if reply.outcome == PinyinOutcome::Unhandled {
             return false; // composition unchanged; the key is passed back to the application
@@ -658,13 +692,15 @@ impl Inner {
                     crate::image_paste::display_from_env(),
                 );
             }
+            self.commit_picture();
         } else if reply.outcome == PinyinOutcome::Committed && !reply.commit_text.is_empty() {
             commit_text(&self.session, CommitKind::Pinyin, self.field_kind(), &reply.commit_text, |text| self.host.commit(text));
             committed = reply.commit_text.clone();
-            self.just_committed.set(true);
+            self.start_commit();
         }
         let composing = !reply.preedit.is_empty();
         self.set_composing(composing);
+        self.follow_composition(composing);
         {
             let mut view = self.view.borrow_mut();
             view.preedit = reply.preedit;
@@ -689,10 +725,16 @@ impl Inner {
         {
             self.session.forget(); // the Gateway no longer recognizes this session (e.g. it restarted): reopen on the next key press
         }
-        self.drop_composition();
+        self.drop_composition_as(Outcome::Failed);
     }
 
+    /// The composition is dropped without the person asking (focus left, the application reset the field, the Gateway lost it, an adapter called in): the input ended `Lost`.
     fn drop_composition(&self) {
+        self.drop_composition_as(Outcome::Lost);
+    }
+
+    fn drop_composition_as(&self, outcome: Outcome) {
+        self.end_composition(outcome);
         self.set_composing(false);
         {
             let mut view = self.view.borrow_mut();
@@ -701,6 +743,86 @@ impl Inner {
             view.page = CandidatePageView::default();
         }
         self.render("");
+    }
+
+    // -- Lifecycle (decision 0071) ---------------------------------------------------
+
+    /// A composition exists (or no longer does) after a reply. Starts the lifecycle at the first letter; a composition that is gone without a commit ended `Cancelled` (Esc, backspace down to nothing).
+    fn follow_composition(&self, composing: bool) {
+        let open = self.life.borrow().as_ref().is_some_and(|life| life.stage() == Some(PinyinStage::Composing));
+        match (composing, open) {
+            (true, false) => *self.life.borrow_mut() = Some(PinyinLifecycle::new()),
+            (false, true) => self.end_composition(Outcome::Cancelled),
+            _ => {}
+        }
+    }
+
+    /// Ends the composition in progress with `outcome`; nothing when there is none.
+    fn end_composition(&self, outcome: Outcome) {
+        let ended = match self.life.borrow_mut().as_mut() {
+            Some(life) if life.stage() == Some(PinyinStage::Composing) => life.finish(outcome).is_ok(),
+            _ => false,
+        };
+        if ended {
+            self.host.log_info(&format!("pinshuo: pinyin lifecycle: Composing -> {outcome:?}"));
+        }
+    }
+
+    /// Whether the last commit can still be undone.
+    fn commit_open(&self) -> bool {
+        self.commit.borrow().as_ref().is_some_and(|life| life.stage() == Some(PinyinStage::Committed))
+    }
+
+    /// The text has just been inserted: the composition's lifecycle moves to `Committed` and becomes the one being watched. A commit still being watched has stayed in place (`Settled`).
+    /// The caller goes on to `follow_composition` for any letters left, which starts the next lifecycle.
+    fn start_commit(&self) {
+        self.end_commit(Outcome::Settled);
+        let mut life = self.life.borrow_mut().take().unwrap_or_default();
+        if life.advance(PinyinStage::Committed).is_err() {
+            return; // the composition had already ended some other way: nothing to watch
+        }
+        *self.commit.borrow_mut() = Some(life);
+        self.commit_reportable.set(self.field_kind() != InputFieldKind::Sensitive);
+        let seq = self.commit_seq.get() + 1;
+        self.commit_seq.set(seq);
+        let id = self.id;
+        let timer = self.host.start_timer(SETTLE_WINDOW, Box::new(move || with_live(id, |inner| inner.settle_commit(seq))));
+        let old = self.settle_timer.borrow_mut().replace(timer);
+        drop(old);
+    }
+
+    /// A picture went in (ADR 0067): nothing was recorded and nothing can be undone, so the input ends at once. Not reported to the Gateway; its counts are about text.
+    fn commit_picture(&self) {
+        let mut life = self.life.borrow_mut().take().unwrap_or_default();
+        if life.advance(PinyinStage::Committed).is_ok() && life.finish(Outcome::Settled).is_ok() {
+            self.host.log_info("pinshuo: pinyin lifecycle: Composing -> Committed -> Settled");
+        }
+        *self.life.borrow_mut() = None;
+    }
+
+    /// The window ran out for commit `seq`. A commit that ended some other way, or a newer one, is left alone.
+    fn settle_commit(&self, seq: u64) {
+        if self.commit_seq.get() == seq {
+            self.end_commit(Outcome::Settled);
+        }
+    }
+
+    /// Ends the open commit with `outcome` (`Settled` or `Undone`). A second ending changes nothing: every way out races with the others. Only the outcome's name is logged.
+    /// `Settled` is counted by the Gateway; `Undone` is not reported here, because it reaches the Gateway as the `retract` of `PinyinReset`, which also undoes the lexicon count (decision 0037 item 15).
+    fn end_commit(&self, outcome: Outcome) {
+        let ended = match self.commit.borrow_mut().as_mut() {
+            Some(life) if life.stage() == Some(PinyinStage::Committed) => life.finish(outcome).is_ok(),
+            _ => false,
+        };
+        if !ended {
+            return;
+        }
+        let old = self.settle_timer.borrow_mut().take();
+        drop(old);
+        self.host.log_info(&format!("pinshuo: pinyin lifecycle: Committed -> {outcome:?}"));
+        if outcome == Outcome::Settled && self.commit_reportable.get() && self.session.is_open() {
+            self.session.client().report_speech_outcome(&self.session.id(), SpeechOutcomeKind::PinyinSettled, 0);
+        }
     }
 
     fn set_composing(&self, value: bool) {

@@ -423,6 +423,8 @@ fn optional_fields_distinguish_unset_from_default() {
                 voice_translate_skipped_total: 1,
                 voice_translate_timed_out_total: 2,
                 voice_translate_failed_total: 3,
+                pinyin_settled_total: 17,
+                pinyin_undone_total: 4,
             }),
         })),
     };

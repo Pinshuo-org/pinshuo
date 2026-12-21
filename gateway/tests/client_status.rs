@@ -383,6 +383,66 @@ async fn reported_outcomes_are_counted_and_the_totals_reach_the_status() {
     bounded("shut down fake backend", backend.shutdown()).await.expect("fake backend should be able to shut down");
 }
 
+fn pinyin_totals(o: &pb::StatusOverview) -> Option<(u64, u64)> {
+    o.lifecycle_hooks.as_ref().map(|h| (h.pinyin_settled_total, h.pinyin_undone_total))
+}
+
+/// Backspace right after a pinyin commit: the frontend sends `PinyinReset` with the undo flag, which is how the Gateway learns a pinyin commit was `Undone` (decision 0071).
+async fn pinyin_retract(client: &mut Client, session_id: &str) {
+    bounded("PinyinReset", client.pinyin_reset(pb::PinyinResetRequest { session_id: session_id.into(), retract_last_commit: true }))
+        .await
+        .expect("PinyinReset transport must succeed");
+}
+
+#[tokio::test]
+async fn pinyin_outcomes_are_counted_apart_from_voice_and_reach_the_status() {
+    let (backend, backend_addr) = start_fake("fake-pinyin", &[EngineCapability::Pinyin]).await;
+    let frontend = start_frontend(&[("alpha", backend_addr)]).await;
+    let mut client = connect(frontend.addr).await;
+    let mut stream = bounded("WatchStatus", client.watch_status(WatchStatusRequest {})).await.unwrap().into_inner();
+    let first = next_overview(&mut stream).await;
+    assert_eq!((totals(&first), pinyin_totals(&first)), (Some((0, 0, true)), Some((0, 0))));
+
+    let session = open_session(&mut client).await;
+    // Settled is the frontend's report; Undone is the retract flag the Gateway already got.
+    for _ in 0..2 {
+        let reply = report(&mut client, &session, pb::SpeechOutcomeKind::PinyinSettled).await;
+        assert!(matches!(reply.outcome, Some(pb::speech_outcome_response::Outcome::Result(()))), "{reply:?}");
+    }
+    pinyin_retract(&mut client, &session).await;
+    report(&mut client, &session, pb::SpeechOutcomeKind::Settled).await; // a voice outcome, to show the two do not mix
+
+    let counted = overview_until(&mut stream, |o| pinyin_totals(o) == Some((2, 1)) && totals(o) == Some((1, 0, true))).await;
+    assert_eq!((pinyin_totals(&counted), totals(&counted)), (Some((2, 1)), Some((1, 0, true))));
+    bounded("shut down frontend", frontend.server.shutdown()).await.expect("frontend should be able to shut down");
+    bounded("shut down fake backend", backend.shutdown()).await.expect("fake backend should be able to shut down");
+}
+
+#[tokio::test]
+async fn the_override_file_that_turns_voice_counters_off_turns_the_pinyin_ones_off_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let extra = format!("settings_dir = {:?}", dir.path().to_str().unwrap());
+    std::fs::write(dir.path().join("tap-outcome-stats"), "off\n").unwrap();
+    let (backend, backend_addr) = start_fake("fake-pinyin", &[EngineCapability::Pinyin]).await;
+    let frontend = start_frontend_with(&[("alpha", backend_addr, "")], &extra).await;
+    let mut client = connect(frontend.addr).await;
+    let mut stream = bounded("WatchStatus", client.watch_status(WatchStatusRequest {})).await.unwrap().into_inner();
+    let first = overview_until(&mut stream, |o| totals(o).is_some()).await;
+    assert_eq!(totals(&first), Some((0, 0, false)));
+
+    let session = open_session(&mut client).await;
+    report(&mut client, &session, pb::SpeechOutcomeKind::PinyinSettled).await;
+    pinyin_retract(&mut client, &session).await;
+    std::fs::write(dir.path().join("tap-outcome-stats"), "on\n").unwrap();
+    let on = overview_until(&mut stream, |o| totals(o).is_some_and(|t| t.2)).await;
+    assert_eq!(pinyin_totals(&on), Some((0, 0)), "what arrived while it was off was not counted");
+    report(&mut client, &session, pb::SpeechOutcomeKind::PinyinSettled).await;
+    let counted = overview_until(&mut stream, |o| pinyin_totals(o) == Some((1, 0))).await;
+    assert_eq!(pinyin_totals(&counted), Some((1, 0)));
+    bounded("shut down frontend", frontend.server.shutdown()).await.expect("frontend should be able to shut down");
+    bounded("shut down fake backend", backend.shutdown()).await.expect("fake backend should be able to shut down");
+}
+
 #[tokio::test]
 async fn the_override_file_turns_the_outcome_counters_off_and_back_on() {
     let dir = tempfile::tempdir().unwrap();

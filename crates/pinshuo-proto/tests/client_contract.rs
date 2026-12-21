@@ -223,6 +223,7 @@ const FROZEN_ENUM_VALUES: &[(&str, &str, i32)] = &[
     ("SpeechOutcomeKind", "SPEECH_OUTCOME_KIND_UNSPECIFIED", 0),
     ("SpeechOutcomeKind", "SPEECH_OUTCOME_KIND_SETTLED", 1),
     ("SpeechOutcomeKind", "SPEECH_OUTCOME_KIND_UNDONE", 2),
+    ("SpeechOutcomeKind", "SPEECH_OUTCOME_KIND_PINYIN_SETTLED", 3),
     ("ClientErrorCode", "CLIENT_ERROR_CODE_UNSPECIFIED", 0),
     ("ClientErrorCode", "CLIENT_ERROR_CODE_INVALID_REQUEST", 1),
     ("ClientErrorCode", "CLIENT_ERROR_CODE_UNKNOWN_SESSION", 2),

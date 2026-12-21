@@ -4,6 +4,8 @@
 //! utterance, and a panic in it is caught and logged by name only, so a tap can never fail or slow the main flow beyond its own work. Anything a tap needs that is costly to build is a lazy closure in the edge,
 //! so with nothing subscribed (export off) nothing is built.
 //!
+//! Pinyin joins the same edges (decision 0071): `PinyinChosen`, `PinyinSettled` and `PinyinUndone`. The decision log's pinyin snapshot and its Backspace correction used to be called by hand from `pinyin.rs` and `pinyin_multi.rs`.
+//!
 //! Registered today: the decision log (decisions 0049, 0053, 0054), which used to be called by hand from nine places in `speech.rs` and `speech_multi.rs`. Audio retention and the evaluation corpus join in the
 //! next part of step 2. What each tap records is unchanged; the exported events are byte for byte what they were.
 //!
@@ -49,6 +51,13 @@ pub(super) enum Edge<'a> {
     /// The frontend reports that the first key after the commit was Backspace: `Committed` to `Undone` (step 8). `target` is the number of the decision the text was recorded under, when the frontend has it (step 9):
     /// it is what the decision log needs to say which decision was undone. A number only; no text.
     Undone { target: Option<u64> },
+    /// A pinyin candidate was committed (decision 0071): leaving `Composing`. `snapshot` is what the composition looked like before the choice (letters, candidates, sources), built only when export is on and the
+    /// field is not sensitive. `decided` is where a tap that recorded it leaves the decision's number, so the session can keep it for a Backspace right after.
+    PinyinChosen { snapshot: &'a decision_log::PinyinSnapshot, result: &'a pinshuo_proto::client::PinyinResult, decided: &'a Cell<Option<u64>> },
+    /// The frontend reports that a pinyin commit stayed: `Committed` to `Settled`. Nothing but the fact.
+    PinyinSettled,
+    /// The first key after a pinyin commit was Backspace: `Committed` to `Undone`. It reaches the Gateway as the `retract` flag of `PinyinReset`. `target` is the decision recorded for that commit, when there is one.
+    PinyinUndone { target: Option<u64> },
 }
 
 /// A watcher. It gets every edge and ignores the ones it does not care about. It returns nothing.
@@ -76,7 +85,9 @@ impl Tap<Core> for DecisionLogTap {
             return;
         }
         match edge {
-            Edge::Captured { .. } | Edge::Settled => {}
+            Edge::Captured { .. } | Edge::Settled | Edge::PinyinSettled => {}
+            Edge::PinyinChosen { snapshot, result, decided } => decided.set(snapshot.record(core, result)),
+            Edge::PinyinUndone { target } => decision_log::undone_by_backspace(core, *target),
             Edge::Selected { selection, text, engines, shown_for, timing, lanes, decided } => {
                 decided.set(decision_log::speech(core, *selection, text, engines, *shown_for, timing, lanes));
             }
@@ -151,12 +162,19 @@ impl Tap<Core> for CorpusTap {
 pub(super) struct OutcomeCounters {
     settled: AtomicU64,
     undone: AtomicU64,
+    pinyin_settled: AtomicU64,
+    pinyin_undone: AtomicU64,
 }
 
 impl OutcomeCounters {
-    /// `(settled, undone)`.
-    pub(super) fn totals(&self) -> (u64, u64) {
-        (self.settled.load(Ordering::Relaxed), self.undone.load(Ordering::Relaxed))
+    /// `(voice settled, voice undone, pinyin settled, pinyin undone)`.
+    pub(super) fn totals(&self) -> (u64, u64, u64, u64) {
+        (
+            self.settled.load(Ordering::Relaxed),
+            self.undone.load(Ordering::Relaxed),
+            self.pinyin_settled.load(Ordering::Relaxed),
+            self.pinyin_undone.load(Ordering::Relaxed),
+        )
     }
 }
 
@@ -172,6 +190,8 @@ impl Tap<Core> for OutcomeStatsTap {
         let counter = match edge {
             Edge::Settled => &core.outcomes.settled,
             Edge::Undone { .. } => &core.outcomes.undone,
+            Edge::PinyinSettled => &core.outcomes.pinyin_settled,
+            Edge::PinyinUndone { .. } => &core.outcomes.pinyin_undone,
             _ => return,
         };
         if core.gateway.config().gateway.tap_enabled(crate::config::TAP_OUTCOME_STATS_FILE, true) {
@@ -201,6 +221,13 @@ pub(super) fn emit_selected(
 ) -> Option<u64> {
     let decided = Cell::new(None);
     emit(core, &Edge::Selected { selection, text, engines, shown_for, timing, lanes, decided: &decided });
+    decided.get()
+}
+
+/// Emits the `PinyinChosen` edge of a commit and returns the number the decision log gave the decision, if it recorded one (decision 0071). The caller keeps it in the session for a Backspace right after.
+pub(super) fn emit_pinyin_chosen(core: &Core, snapshot: &decision_log::PinyinSnapshot, result: &pinshuo_proto::client::PinyinResult) -> Option<u64> {
+    let decided = Cell::new(None);
+    emit(core, &Edge::PinyinChosen { snapshot, result, decided: &decided });
     decided.get()
 }
 

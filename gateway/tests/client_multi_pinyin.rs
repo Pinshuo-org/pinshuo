@@ -2333,6 +2333,30 @@ mod export_rpc {
         rig.finish().await;
     }
 
+    /// Decision 0071: the pinyin decision log is a tap now, so the `tap-decision-log` override file that already switches the voice one off switches this one off too, and back on.
+    #[tokio::test]
+    async fn the_decision_log_override_file_switches_the_pinyin_decisions_off_and_back_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = tempfile::tempdir().unwrap();
+        std::fs::write(settings.path().join("tap-decision-log"), "off\n").unwrap();
+        let extra = format!("{}settings_dir = {:?}\n", export_config(dir.path()), settings.path().to_str().unwrap());
+        let mut rig = rig_extra(vec![fake("a", xiyou()), fake("b", xiyou())], 150, true, &extra).await;
+        let mut export = exporter(&rig).await;
+        let session = open(&mut rig.client).await;
+        compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+        choose(&mut rig.client, &session, 1).await;
+        let off = pull(&mut export, "", 0, 0).await;
+        assert!(off.events.is_empty(), "the tap is off: nothing is recorded: {off:?}");
+
+        std::fs::write(settings.path().join("tap-decision-log"), "on\n").unwrap();
+        compose(&mut rig.client, &session, "xiyou", None, &[]).await;
+        choose(&mut rig.client, &session, 1).await;
+        let on = pull(&mut export, &off.boot_id, 0, 0).await;
+        assert_eq!(on.events.len(), 1, "{on:?}");
+        assert!(matches!(on.events[0].payload, Some(Payload::Pinyin(_))));
+        rig.finish().await;
+    }
+
     #[tokio::test]
     async fn pulling_follows_the_cursor_and_a_new_boot_id_starts_over() {
         let dir = tempfile::tempdir().unwrap();

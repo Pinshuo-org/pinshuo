@@ -397,7 +397,7 @@ impl GatewaySection {
         export_configured: bool,
         audio_retention_configured: bool,
         eval_corpus_configured: bool,
-        outcomes: (u64, u64),
+        outcomes: (u64, u64, u64, u64),
         translation: Option<crate::frontend::TranslationCounts>,
     ) -> pinshuo_proto::client::LifecycleHooksStatus {
         let opts = self.voice_postprocess_options();
@@ -427,6 +427,8 @@ impl GatewaySection {
             outcome_stats_enabled: self.tap_enabled(TAP_OUTCOME_STATS_FILE, true),
             voice_settled_total: outcomes.0,
             voice_undone_total: outcomes.1,
+            pinyin_settled_total: outcomes.2,
+            pinyin_undone_total: outcomes.3,
             voice_translate_configured: configured_translation,
             voice_translate_active: translation.is_some() && configured_translation,
             voice_translated_total: translation.map_or(0, |c| c.applied),
@@ -1330,7 +1332,7 @@ address = "unix:/tmp/a.sock"
         assert!(!cfg.tap_enabled(pinshuo_config::settings::TAP_OUTCOME_STATS.key, true));
         std::fs::remove_file(dir.path().join("tap-outcome-stats")).unwrap();
 
-        let status = cfg.lifecycle_hooks_status(true, true, false, (7, 2), None);
+        let status = cfg.lifecycle_hooks_status(true, true, false, (7, 2, 0, 0), None);
         assert!(status.outcome_stats_enabled && status.voice_settled_total == 7 && status.voice_undone_total == 2);
         assert!(status.settings_dir_configured);
         assert!(status.voice_postprocess_enabled && !status.voice_postprocess_spacing && status.voice_postprocess_numbers && status.voice_postprocess_fillers);
@@ -1401,7 +1403,7 @@ address = "unix:/tmp/a.sock"
         std::fs::remove_file(dir.path().join("voice-translate-azure-region")).unwrap();
         let now = toml.translate_now().unwrap();
         assert_eq!((now.provider, now.azure_region.as_deref()), (TranslateProvider::Google, Some("fromtoml")));
-        assert!(toml.lifecycle_hooks_status(false, false, false, (0, 0), None).voice_translate_configured);
+        assert!(toml.lifecycle_hooks_status(false, false, false, (0, 0, 0, 0), None).voice_translate_configured);
         // The one `voice_translate_endpoint` of gateway.toml belongs to the service gateway.toml names: choosing the other service on the page does not carry it over, and each service has its own file.
         let both = parse(&format!("settings_dir = \"{}\"\nvoice_translate = true\nvoice_translate_provider = \"azure\"\nvoice_translate_endpoint = \"https://api.translator.azure.cn\"", dir.path().display())).unwrap().gateway;
         assert_eq!(both.translate_now().unwrap().endpoint.as_deref(), Some("https://api.translator.azure.cn"));
@@ -1419,14 +1421,14 @@ address = "unix:/tmp/a.sock"
 
     #[test]
     fn the_status_says_whether_translation_is_configured_and_wired_and_carries_the_counts() {
-        let off = parse("").unwrap().gateway.lifecycle_hooks_status(false, false, false, (0, 0), None);
+        let off = parse("").unwrap().gateway.lifecycle_hooks_status(false, false, false, (0, 0, 0, 0), None);
         assert!(!off.voice_translate_configured && !off.voice_translate_active);
         let on = parse("voice_translate = true\nvoice_translate_provider = \"google\"").unwrap().gateway;
         let counts = crate::frontend::TranslationCounts { applied: 5, skipped: 1, timed_out: 2, failed: 3 };
-        let wired = on.lifecycle_hooks_status(false, false, false, (0, 0), Some(counts));
+        let wired = on.lifecycle_hooks_status(false, false, false, (0, 0, 0, 0), Some(counts));
         assert!(wired.voice_translate_configured && wired.voice_translate_active);
         assert_eq!((wired.voice_translated_total, wired.voice_translate_skipped_total, wired.voice_translate_timed_out_total, wired.voice_translate_failed_total), (5, 1, 2, 3));
-        let unwired = on.lifecycle_hooks_status(false, false, false, (0, 0), None);
+        let unwired = on.lifecycle_hooks_status(false, false, false, (0, 0, 0, 0), None);
         assert!(unwired.voice_translate_configured && !unwired.voice_translate_active, "configured, but this process has no translation step");
     }
 

@@ -319,6 +319,7 @@ impl ClientService for ClientServiceImpl {
             Ok(pb::SpeechOutcomeKind::Undone) => {
                 taps::emit(&self.core, &taps::Edge::Undone { target: Some(req.decision_seq).filter(|seq| *seq != 0) })
             }
+            Ok(pb::SpeechOutcomeKind::PinyinSettled) => taps::emit(&self.core, &taps::Edge::PinyinSettled),
             _ => {} // unspecified, or a kind a newer frontend knows: nothing to count, and not an error
         }
         Ok(Response::new(pb::SpeechOutcomeResponse { outcome: Some(speech_outcome_response::Outcome::Result(())) }))

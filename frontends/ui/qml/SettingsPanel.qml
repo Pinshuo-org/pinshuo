@@ -369,6 +369,15 @@ Window {
         return "";
     }
 
+    // The same two totals for pinyin (decision 0071); the other pinyin outcomes are not counted anywhere.
+    function pinyinOutcomeCount(id) {
+        var h = backend.hooks;
+        if (!h || !h.known || !h.outcomeStatsEnabled) return "";
+        if (id === "settled") return " " + h.pinyinSettledTotal;
+        if (id === "undone") return " " + h.pinyinUndoneTotal;
+        return "";
+    }
+
     function outcomeName(id) {
         var meta = win.lifecycleMeta;
         if (!meta) return id;
@@ -1171,6 +1180,72 @@ Window {
                                             font.pixelSize: 11
                                         }
                                     }
+                                }
+                            }
+                            // The pinyin lifecycle (decision 0071): two stages, the endings before and after the commit, and the two totals the Gateway counts. Names and numbers only, never text.
+                            Column {
+                                id: pinyinLife
+                                objectName: "pinyinLifecycle"
+                                visible: !!(win.lifecycleMeta && win.lifecycleMeta.pinyin)
+                                width: detail.width
+                                spacing: 6
+                                topPadding: 10
+                                readonly property var meta: (win.lifecycleMeta && win.lifecycleMeta.pinyin) || ({ stages: [], outcomes: [], taps: [] })
+                                Text { width: parent.width; text: pinyinLife.meta.title + " · " + pinyinLife.meta.eng; color: win.ink; font.pixelSize: 15; font.weight: Font.DemiBold; wrapMode: Text.Wrap }
+                                Text { width: parent.width; text: pinyinLife.meta.summary || ""; color: win.mute; font.pixelSize: 12; wrapMode: Text.Wrap }
+                                Flow {
+                                    width: detail.width
+                                    spacing: 6
+                                    Repeater {
+                                        model: pinyinLife.meta.stages
+                                        delegate: Rectangle {
+                                            required property var modelData
+                                            required property int index
+                                            height: 22
+                                            width: Math.ceil(pyStageTxt.implicitWidth) + 20
+                                            radius: 11
+                                            color: win.well
+                                            border.width: 1
+                                            border.color: win.line
+                                            Text { id: pyStageTxt; anchors.centerIn: parent; text: (parent.index + 1) + " " + parent.modelData.name + " · " + parent.modelData.eng; color: win.ink; font.pixelSize: 11 }
+                                        }
+                                    }
+                                }
+                                Repeater {
+                                    model: pinyinLife.meta.stages
+                                    delegate: Text {
+                                        required property var modelData
+                                        width: detail.width
+                                        text: modelData.name + "：" + modelData.summary
+                                        color: win.mute
+                                        font.pixelSize: 11
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
+                                Flow {
+                                    width: detail.width
+                                    spacing: 6
+                                    Text { height: 20; verticalAlignment: Text.AlignVCenter; text: "终态："; color: win.mute; font.pixelSize: 11; font.weight: Font.DemiBold }
+                                    Repeater {
+                                        model: pinyinLife.meta.outcomes
+                                        delegate: Rectangle {
+                                            required property var modelData
+                                            height: 22
+                                            width: Math.ceil(pyOutTxt.implicitWidth) + 20
+                                            radius: 11
+                                            color: win.well
+                                            border.width: 1
+                                            border.color: win.line
+                                            Text { id: pyOutTxt; anchors.centerIn: parent; text: parent.modelData.name + win.pinyinOutcomeCount(parent.modelData.id); color: win.ink; font.pixelSize: 11 }
+                                        }
+                                    }
+                                }
+                                Text {
+                                    width: detail.width
+                                    text: "旁路钩子：" + pinyinLife.meta.taps.map(function (t) { return t.name + "（" + t.egress + "）"; }).join("、") + "。开关在上面各自的节点里，拼音和语音共用。"
+                                    color: win.mute
+                                    font.pixelSize: 11
+                                    wrapMode: Text.Wrap
                                 }
                             }
                             }

@@ -1,4 +1,4 @@
-//! The inline hook chain (decision 0064, step 3). The utterance lifecycle both sides share lives next to it in [`lifecycle`].
+//! The inline hook chain (decision 0064, step 3). The utterance lifecycle both sides share lives next to it in [`lifecycle`], and the pinyin one (decision 0071) in [`pinyin`].
 //!
 //! A chain is an ordered list of [`Hook`]s. Each gets the current text and what is known about the input ([`Ctx`]) and answers with an [`Intent`], not a string: replace the text, append to it,
 //! annotate it (shown only in our own interface), skip, or stop the chain. The runner ([`Chain::run`]) enforces the contract so a hook cannot fail the flow:
@@ -14,6 +14,7 @@
 
 pub mod lifecycle;
 pub mod llm;
+pub mod pinyin;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::time::{Duration, Instant};

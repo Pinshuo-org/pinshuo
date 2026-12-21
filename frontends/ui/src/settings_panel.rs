@@ -326,7 +326,29 @@ fn lifecycle_metadata() -> Value {
               "summary": "前端链的最后一个钩子：在文字后面接上「（小尾巴）」再写进应用；黑名单里的程序不加。" },
             { "id": "outcome-stats", "kind": "tap", "stage": "committed", "side": "frontend", "name": "结局统计", "sub": "旁路 · 本机", "egress": "本机", "toggle": { "key": "tap_outcome_stats", "off": "off" },
               "summary": "上屏后进入 Settled 或 Undone 时，只在 Gateway 内存里把两个数加一，不记文字。" }
-        ]
+        ],
+        // The pinyin lifecycle (decision 0071, `crates/pinshuo-chain/src/pinyin.rs`): one per commit attempt, two stages; the frontend core owns it, the Gateway only counts the two endings after the commit.
+        // Shown under the voice outcomes on the overview. The counts come from the same outcome-statistics tap (`pinyinSettledTotal`, `pinyinUndoneTotal`); no text or pinyin is ever shown here.
+        "pinyin": {
+            "title": "拼音输入的生命周期",
+            "eng": "Pinyin lifecycle",
+            "summary": "一次上屏尝试一个生命周期，由前端核心管：先在 Composing 里敲字母，选定后进入 Committed。上屏之后的结局同语音一样：退格撤销，或者落定。",
+            "stages": [
+                { "id": "composing", "name": "编辑", "eng": "Composing", "side": "frontend", "summary": "敲字母、翻页、选候选；选了一部分时剩下的字母继续留在这里。", "outcomes": ["cancelled", "lost", "failed"] },
+                { "id": "committed", "name": "上屏", "eng": "Committed", "side": "frontend", "summary": "文字已写进应用；5 秒内第一个按键是退格就算撤销，否则落定。", "outcomes": ["undone", "settled"] }
+            ],
+            "outcomes": [
+                { "id": "cancelled", "name": "已取消", "eng": "Cancelled", "note": "编辑时按了 Esc 或退格删光了字母。" },
+                { "id": "lost", "name": "已丢失", "eng": "Lost", "note": "失焦、切换输入法或会话中断时，编辑中的内容被丢掉。" },
+                { "id": "failed", "name": "失败", "eng": "Failed", "note": "向 Gateway 取候选或上屏的调用出错。" },
+                { "id": "undone", "name": "已撤销", "eng": "Undone", "note": "上屏后 5 秒内的第一个按键是退格。只表示人开始删，不读应用里的文字；Gateway 靠它撤销个人词库的那次计数。" },
+                { "id": "settled", "name": "已落定", "eng": "Settled", "note": "5 秒内没有撤销；或先出现了别的按键、失焦。图片上屏和密码框里的上屏不上报。" }
+            ],
+            "taps": [
+                { "id": "decision-log", "name": "决策导出", "edge": "上屏、撤销时（沿用同一个开关）", "egress": "可离机", "textKept": true, "settingKey": "tap_decision_log" },
+                { "id": "outcome-stats", "name": "结局统计", "edge": "进入 Settled / Undone", "egress": "本机", "textKept": false, "settingKey": "tap_outcome_stats" }
+            ]
+        }
     })
 }
 
@@ -1373,6 +1395,8 @@ impl Model {
                 "voiceTranslateSkippedTotal": s.voice_translate_skipped_total,
                 "voiceTranslateTimedOutTotal": s.voice_translate_timed_out_total,
                 "voiceTranslateFailedTotal": s.voice_translate_failed_total,
+                "pinyinSettledTotal": s.pinyin_settled_total,
+                "pinyinUndoneTotal": s.pinyin_undone_total,
             }),
         }
     }
@@ -2505,6 +2529,8 @@ fn parse_sample_hooks(text: &str) -> Option<pinshuo_proto::client::LifecycleHook
         voice_translate_skipped_total: v.get("voiceTranslateSkippedTotal").and_then(Value::as_u64).unwrap_or(0),
         voice_translate_timed_out_total: v.get("voiceTranslateTimedOutTotal").and_then(Value::as_u64).unwrap_or(0),
         voice_translate_failed_total: v.get("voiceTranslateFailedTotal").and_then(Value::as_u64).unwrap_or(0),
+        pinyin_settled_total: v.get("pinyinSettledTotal").and_then(Value::as_u64).unwrap_or(0),
+        pinyin_undone_total: v.get("pinyinUndoneTotal").and_then(Value::as_u64).unwrap_or(0),
         ..Default::default()
     })
 }
@@ -3349,6 +3375,43 @@ mod tests {
         // The snapshot sample reads the same keys back.
         let sample = parse_sample_hooks(&status.to_string()).unwrap();
         assert_eq!((sample.voice_settled_total, sample.voice_undone_total, sample.outcome_stats_enabled), (12, 3, false));
+    }
+
+    /// Decision 0071: the overview also describes the pinyin lifecycle: two stages, the five endings, and the same two totals as the voice ones, counted apart.
+    #[test]
+    fn the_pinyin_lifecycle_is_described_beside_the_voice_one_and_its_totals_reach_qml() {
+        let lifecycle = pages_json_with(&[], &[], false);
+        let pinyin = &lifecycle.as_array().unwrap()[0]["lifecycle"]["pinyin"];
+        let ids = |v: &Value| v.as_array().unwrap().iter().map(|x| x["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(ids(&pinyin["stages"]), ["composing", "committed"], "the stage names are the ones of `PinyinStage`");
+        assert_eq!(ids(&pinyin["outcomes"]), ["cancelled", "lost", "failed", "undone", "settled"]);
+        let stages = pinyin["stages"].as_array().unwrap();
+        assert_eq!(stages[0]["outcomes"], json!(["cancelled", "lost", "failed"]), "before the commit");
+        assert_eq!(stages[1]["outcomes"], json!(["undone", "settled"]), "after the commit");
+        // Every ending a stage names is one the list defines, and the taps are the two voice ones with their own switches (no new switch).
+        let defined = ids(&pinyin["outcomes"]);
+        for stage in stages {
+            for o in stage["outcomes"].as_array().unwrap() {
+                assert!(defined.iter().any(|d| d == o.as_str().unwrap()), "{o}");
+            }
+        }
+        assert_eq!(ids(&pinyin["taps"]), ["decision-log", "outcome-stats"]);
+        let voice_taps: Vec<String> = ids(&lifecycle.as_array().unwrap()[0]["lifecycle"]["taps"]);
+        for tap in ids(&pinyin["taps"]) {
+            assert!(voice_taps.contains(&tap), "{tap} is a tap the voice rail already has, with its switch");
+        }
+        // Nothing in it holds user text: the metadata is fixed copy.
+        assert!(pinyin["outcomes"].as_array().unwrap().iter().all(|o| o.get("text").is_none()));
+
+        // The two pinyin totals travel apart from the voice ones, both ways.
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        m.set_hooks_status(Some(pinshuo_proto::client::LifecycleHooksStatus { outcome_stats_enabled: true, voice_settled_total: 12, voice_undone_total: 3, pinyin_settled_total: 40, pinyin_undone_total: 5, settings_dir_configured: true, ..Default::default() }));
+        let status = m.hooks_status_json();
+        assert_eq!((status["pinyinSettledTotal"].as_u64(), status["pinyinUndoneTotal"].as_u64()), (Some(40), Some(5)));
+        assert_eq!((status["voiceSettledTotal"].as_u64(), status["voiceUndoneTotal"].as_u64()), (Some(12), Some(3)));
+        let sample = parse_sample_hooks(&status.to_string()).unwrap();
+        assert_eq!((sample.pinyin_settled_total, sample.pinyin_undone_total), (40, 5));
     }
 
     #[test]

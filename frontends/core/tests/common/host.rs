@@ -26,8 +26,17 @@ struct PostQueue {
     changed: Condvar,
 }
 
+/// A timer the test fires by hand (`TestHost::fire_timers`); until then it waits, like a real one that has not run out.
+struct TimerState {
+    delay: Duration,
+    callback: RefCell<Option<Box<dyn FnOnce()>>>,
+    cancelled: Rc<Cell<bool>>,
+    fired: Cell<bool>,
+}
+
 #[derive(Default)]
 pub struct TestHost {
+    timers: RefCell<Vec<Rc<TimerState>>>,
     pub renders: RefCell<Vec<PinyinView>>,
     pub commits: RefCell<Vec<String>>,
     pub infos: RefCell<Vec<String>>,
@@ -43,6 +52,29 @@ pub struct TestHost {
 impl TestHost {
     pub fn new() -> Rc<Self> {
         Rc::new(Self::default())
+    }
+
+    /// Triggers every timer that is not cancelled and whose delay is at most `up_to` (in creation order), each only once. Returns how many were triggered.
+    pub fn fire_timers(&self, up_to: Duration) -> usize {
+        let current: Vec<Rc<TimerState>> = self.timers.borrow().clone(); // a callback may create new timers
+        let mut fired = 0;
+        for timer in current {
+            if timer.cancelled.get() || timer.fired.get() || timer.delay > up_to {
+                continue;
+            }
+            timer.fired.set(true);
+            fired += 1;
+            let callback = timer.callback.borrow_mut().take();
+            if let Some(callback) = callback {
+                callback();
+            }
+        }
+        fired
+    }
+
+    /// Number of timers still waiting to fire.
+    pub fn pending_timers(&self) -> usize {
+        self.timers.borrow().iter().filter(|t| !t.cancelled.get() && !t.fired.get()).count()
     }
 
     /// Runs the closures already posted on the test thread (acting as the framework main thread). Returns how many were run.
@@ -120,8 +152,15 @@ impl TestHost {
 }
 
 impl UiHost for TestHost {
-    fn start_timer(&self, _delay: Duration, _f: Box<dyn FnOnce()>) -> TimerHandle {
-        TimerHandle::inert()
+    fn start_timer(&self, delay: Duration, f: Box<dyn FnOnce()>) -> TimerHandle {
+        let cancelled = Rc::new(Cell::new(false));
+        self.timers.borrow_mut().push(Rc::new(TimerState {
+            delay,
+            callback: RefCell::new(Some(f)),
+            cancelled: cancelled.clone(),
+            fired: Cell::new(false),
+        }));
+        TimerHandle::new(move || cancelled.set(true))
     }
 
     fn main_thread_poster(&self) -> MainPoster {

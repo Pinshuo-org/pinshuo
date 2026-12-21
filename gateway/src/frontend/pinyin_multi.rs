@@ -660,7 +660,7 @@ async fn select_on_lanes(
     });
     let result = select_on_lanes_inner(core, session, st, index, select_key).await?;
     if let Some(snapshot) = snapshot {
-        snapshot.commit(core, st, &result);
+        st.last_decision_seq = super::taps::emit_pinyin_chosen(core, &snapshot, &result);
     }
     Ok(result)
 }
