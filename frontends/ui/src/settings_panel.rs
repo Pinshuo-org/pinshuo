@@ -236,15 +236,22 @@ pub struct Group {
     pub note: String,
     /// Lifecycle stage id this group belongs to (`captured`, `recognizing`, `merging`, `selecting`, `finalizing`, `committed`, `appearance`), or empty for non-lifecycle pages.
     pub stage: &'static str,
+    /// Timeline node of the lifecycle page this group is the settings page of (a hook or tap id from `lifecycle_metadata().nodes`); empty means the stage's own settings.
+    pub node: &'static str,
     pub entries: Vec<Entry>,
 }
 
 fn group(title: &str, entries: Vec<Entry>) -> Group {
-    Group { title: title.into(), note: String::new(), stage: "", entries }
+    Group { title: title.into(), note: String::new(), stage: "", node: "", entries }
 }
 
 fn stage_group(stage: &'static str, title: &str, entries: Vec<Entry>) -> Group {
-    Group { title: title.into(), note: String::new(), stage, entries }
+    Group { title: title.into(), note: String::new(), stage, node: "", entries }
+}
+
+/// The settings of one hook or tap on the lifecycle timeline: shown when its position on the timeline is picked.
+fn node_group(stage: &'static str, node: &'static str, title: &str, entries: Vec<Entry>) -> Group {
+    Group { title: title.into(), note: String::new(), stage, node, entries }
 }
 
 #[derive(Clone, Debug)]
@@ -261,7 +268,7 @@ pub struct Page {
 pub fn resolve_page_alias(page: &str) -> (&str, &'static str) {
     match page {
         "voice" => ("lifecycle", "overview"),
-        "vocabulary" => ("lifecycle", "finalizing"),
+        "vocabulary" => ("lifecycle", "vocab"),
         "lifecycle" => ("lifecycle", "overview"),
         other => (other, ""),
     }
@@ -291,6 +298,34 @@ fn lifecycle_metadata() -> Value {
             { "id": "decision-log", "name": "决策导出", "stage": "selecting", "edge": "离开 Selecting / Missed / Rechosen", "egress": "可离机", "textKept": true, "settingKey": "tap_decision_log" },
             { "id": "eval-corpus", "name": "评测语料", "stage": "selecting", "edge": "离开 Selecting（仅人工确认）", "egress": "本机", "textKept": true, "settingKey": "tap_eval_corpus" },
             { "id": "outcome-stats", "name": "结局统计", "stage": "committed", "edge": "进入 Settled / Undone", "egress": "本机", "textKept": false, "settingKey": "tap_outcome_stats" }
+        ],
+        // The vertical timeline, top to bottom in the order one utterance really passes them (checked against `gateway/src/frontend/speech*.rs` and `frontends/core/src/voice.rs`).
+        // `stage` nodes are the stages above; `inline` nodes change the text and sit on the line; `tap` nodes only watch and branch off it; `boundary` is where `SpeechFinal` leaves the Gateway.
+        // `toggle` names the setting its switch flips: on means a value other than `off`, and `onFrom` names the setting whose first item is the value to switch on with.
+        "nodes": [
+            { "id": "captured", "kind": "stage" },
+            { "id": "audio-retention", "kind": "tap", "stage": "captured", "side": "gateway", "name": "音频留存", "sub": "旁路 · 本机", "egress": "本机", "resource": "speech_audio_retain_dir", "toggle": { "key": "tap_audio_retention", "off": "off" },
+              "summary": "离开 Captured 后，把这句话的音频存成本机文件。只旁观，不改任何文字。" },
+            { "id": "recognizing", "kind": "stage" },
+            { "id": "merging", "kind": "stage" },
+            { "id": "vocab", "kind": "inline", "stage": "merging", "side": "gateway", "name": "词表替换", "sub": "内置 · 热词与术语", "egress": "本机",
+              "summary": "每一路识别的最终文字先做精确替换，多路到齐后再做读音（模糊）替换，然后才进入选择或定稿；选择卡、决策导出和评测语料看到的都是替换后的文字。" },
+            { "id": "selecting", "kind": "stage" },
+            { "id": "decision-log", "kind": "tap", "stage": "selecting", "side": "gateway", "name": "决策导出", "sub": "旁路 · 可离机", "egress": "可离机（拉取）", "resource": "export_listen", "toggle": { "key": "tap_decision_log", "off": "off" },
+              "summary": "离开 Selecting（以及未出字、重选）时，把这次决策写进内存缓冲，由收集服务来拉取。只旁观，含识别文字。" },
+            { "id": "eval-corpus", "kind": "tap", "stage": "selecting", "side": "gateway", "name": "评测语料", "sub": "旁路 · 本机", "egress": "本机", "resource": "speech_corpus", "toggle": { "key": "tap_eval_corpus", "off": "off" },
+              "summary": "只在人工确认选择卡时，把各路结果和确认的文字追加到本机文件，用来比较引擎。含识别文字。" },
+            { "id": "finalizing", "kind": "stage" },
+            { "id": "postprocess", "kind": "inline", "stage": "finalizing", "side": "gateway", "name": "后处理链", "sub": "Inline · 50 ms/规则", "egress": "本机", "toggle": { "key": "postprocess_enabled", "off": "off" },
+              "summary": "定稿的第一步：按 中英文间距、数字规范化、语气词清理 的顺序串行跑，重复到文字不再变化；任何一步超时或出错，就用原文字。" },
+            { "id": "translate", "kind": "inline", "stage": "finalizing", "side": "gateway", "name": "语音翻译", "sub": "Inline · 链尾 · 离机", "egress": "可离机", "toggle": { "key": "translate_direction", "off": "off", "onFrom": "translate_directions" },
+              "summary": "后处理链之后、SpeechFinal 之前的最后一步：把文字发给在线翻译服务，失败或超时就上屏原文。关闭时不翻译。" },
+            { "id": "boundary", "kind": "boundary", "name": "SpeechFinal 发出", "sub": "之后不可取消" },
+            { "id": "committed", "kind": "stage" },
+            { "id": "suffix", "kind": "inline", "stage": "committed", "side": "frontend", "name": "上屏小尾巴", "sub": "Inline · 链尾 · 100 ms", "egress": "本机", "toggle": { "key": "suffix_enabled", "off": "off" },
+              "summary": "前端链的最后一个钩子：在文字后面接上「（小尾巴）」再写进应用；黑名单里的程序不加。" },
+            { "id": "outcome-stats", "kind": "tap", "stage": "committed", "side": "frontend", "name": "结局统计", "sub": "旁路 · 本机", "egress": "本机", "toggle": { "key": "tap_outcome_stats", "off": "off" },
+              "summary": "上屏后进入 Settled 或 Undone 时，只在 Gateway 内存里把两个数加一，不记文字。" }
         ]
     })
 }
@@ -810,6 +845,14 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
         "多路识别返回后自动做读音归并、槽位对齐与投票；结果一致或只有一种文字时跳过选择直接定稿。当前没有可调开关。",
         "生命周期 归并 投票 对齐 跳过 选择 merging",
     );
+    let finalizing_info = entry(
+        "finalizing_stage_info",
+        "定稿的顺序",
+        Control::Info,
+        "",
+        "词表替换在选择之前就做完了。定稿先跑后处理链，再翻译（开了才有），最后发出 SpeechFinal；发出之后这句话不能再取消，上屏的事交给前端。每一步的开关在时间线上的对应位置。",
+        "生命周期 定稿 顺序 后处理 翻译 finalizing",
+    );
     let selecting_info = entry(
         "selecting_stage_info",
         "选择卡按键与重开",
@@ -920,28 +963,36 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
     terms_group.note = TERMS_GROUP_NOTE.into();
 
     engines_group.stage = "recognizing";
-    hotwords_group.stage = "finalizing";
-    hotwords_group.title = "链前词表 · 语音热词".into();
-    terms_group.stage = "finalizing";
-    terms_group.title = "链前词表 · 语音术语".into();
+    hotwords_group.stage = "merging";
+    hotwords_group.node = "vocab";
+    hotwords_group.title = "语音热词".into();
+    terms_group.stage = "merging";
+    terms_group.node = "vocab";
+    terms_group.title = "语音术语".into();
 
     vec![
         Page {
             id: "lifecycle",
-            title: "生命周期",
+            title: "语音输入",
             summary: "围绕同一条语音话语生命周期，查看 6 个阶段、6 个终态、各路钩子时限与是否离机，并直接调整设置。".into(),
             lifecycle: lifecycle_metadata(),
             groups: vec![
-                stage_group("captured", "采集 · Captured", vec![sc_voice_key, sound_start, tap_audio_retention]),
+                stage_group("captured", "采集 · Captured", vec![sc_voice_key, sound_start]),
+                node_group("captured", "audio-retention", "音频留存", vec![tap_audio_retention]),
                 engines_group,
                 stage_group("merging", "归并投票 · Merging", vec![merging_info]),
-                stage_group("selecting", "选择 · Selecting", vec![selecting_info, tap_decision_log, tap_eval_corpus]),
                 hotwords_group,
                 terms_group,
-                stage_group("finalizing", "词表文件", vec![vocab_dir]),
-                stage_group("finalizing", "定稿后处理链 · Finalizing", vec![postprocess_enabled, postprocess_spacing, postprocess_numbers, postprocess_fillers]),
-                stage_group("finalizing", "语音翻译 · Translation", vec![translate_direction, translate_directions, translate_status]),
-                stage_group("committed", "上屏链尾与账本 · Committed", vec![suffix_enabled, suffix_text, suffix_blacklist, sound_done, ledger_info, tap_outcome_stats]),
+                node_group("merging", "vocab", "词表文件", vec![vocab_dir]),
+                stage_group("selecting", "选择 · Selecting", vec![selecting_info]),
+                node_group("selecting", "decision-log", "决策导出", vec![tap_decision_log]),
+                node_group("selecting", "eval-corpus", "评测语料", vec![tap_eval_corpus]),
+                stage_group("finalizing", "定稿 · Finalizing", vec![finalizing_info]),
+                node_group("finalizing", "postprocess", "定稿后处理链 · Finalizing", vec![postprocess_enabled, postprocess_spacing, postprocess_numbers, postprocess_fillers]),
+                node_group("finalizing", "translate", "语音翻译 · Translation", vec![translate_direction, translate_directions, translate_status]),
+                stage_group("committed", "上屏 · Committed", vec![sound_done, ledger_info]),
+                node_group("committed", "suffix", "上屏小尾巴", vec![suffix_enabled, suffix_text, suffix_blacklist]),
+                node_group("committed", "outcome-stats", "结局统计", vec![tap_outcome_stats]),
                 stage_group("appearance", "外观", vec![voice_size]),
                 stage_group("appearance", "位置", vec![position, screens]),
                 stage_group("appearance", "提示音音色与音量", vec![sound_style, sound_volume]),
@@ -1001,7 +1052,7 @@ pub fn pages_json_with(engines: &[String], pinyin_engines: &[String], gateway_kn
                     "id": p.id, "title": p.title, "summary": p.summary,
                     "lifecycle": p.lifecycle,
                     "groups": p.groups.iter().map(|g| json!({
-                        "title": g.title, "note": g.note, "stage": g.stage,
+                        "title": g.title, "note": g.note, "stage": g.stage, "node": g.node,
                         "entries": g.entries.iter().map(|e| json!({
                             "key": e.key, "label": e.label, "control": e.control.name(), "env": e.env, "desc": e.desc,
                             "keywords": e.keywords, "preview": e.preview, "color": e.color,
@@ -2451,7 +2502,7 @@ mod tests {
         let pages = pages();
         assert_eq!(pages.iter().map(|p| p.id).collect::<Vec<_>>(), ["lifecycle", "pinyin", "images", "maintenance", "toolbar", "shortcuts", "general"], "matches the page ids of OpenSettings in protocol/ui");
         assert_eq!(resolve_page_alias("voice"), ("lifecycle", "overview"));
-        assert_eq!(resolve_page_alias("vocabulary"), ("lifecycle", "finalizing"));
+        assert_eq!(resolve_page_alias("vocabulary"), ("lifecycle", "vocab"));
         assert_eq!(resolve_page_alias("lifecycle"), ("lifecycle", "overview"));
         assert_eq!(resolve_page_alias("pinyin"), ("pinyin", ""));
         let entries = all_entries(&fallback_engines());
@@ -2634,21 +2685,22 @@ mod tests {
     }
 
     #[test]
-    fn the_vocabulary_section_lives_inside_lifecycle_finalizing() {
+    fn the_vocabulary_section_is_the_vocab_node_before_selecting() {
         let pages = pages();
         let page = pages.iter().find(|p| p.id == "lifecycle").unwrap();
         let groups: Vec<(&str, &str, Vec<(&str, Control)>)> = page
             .groups
             .iter()
-            .filter(|g| g.title.contains("词表"))
+            .filter(|g| g.node == "vocab")
             .map(|g| (g.stage, g.title.as_str(), g.entries.iter().map(|e| (e.key.as_str(), e.control)).collect()))
             .collect();
+        // Exact replacement happens on each lane's final text and the fuzzy one when the lanes are merged (`speech_multi.rs`), both before Selecting, so the node sits at Merging, not in the chain.
         assert_eq!(
             groups,
             [
-                ("finalizing", "链前词表 · 语音热词", vec![("hotwords", Control::List)]),
-                ("finalizing", "链前词表 · 语音术语", vec![("terms", Control::List)]),
-                ("finalizing", "词表文件", vec![("vocab_dir", Control::Info)]),
+                ("merging", "语音热词", vec![("hotwords", Control::List)]),
+                ("merging", "语音术语", vec![("terms", Control::List)]),
+                ("merging", "词表文件", vec![("vocab_dir", Control::Info)]),
             ]
         );
         let json = pages_json();
@@ -2884,18 +2936,22 @@ mod tests {
         let groups = lifecycle["groups"].as_array().unwrap();
         assert_eq!(
             groups.iter().map(|g| g["title"].as_str().unwrap()).collect::<Vec<_>>(),
-            ["采集 · Captured", "识别引擎", "归并投票 · Merging", "选择 · Selecting", "链前词表 · 语音热词", "链前词表 · 语音术语", "词表文件", "定稿后处理链 · Finalizing", "语音翻译 · Translation", "上屏链尾与账本 · Committed", "外观", "位置", "提示音音色与音量"]
+            ["采集 · Captured", "音频留存", "识别引擎", "归并投票 · Merging", "语音热词", "语音术语", "词表文件", "选择 · Selecting", "决策导出", "评测语料", "定稿 · Finalizing", "定稿后处理链 · Finalizing", "语音翻译 · Translation", "上屏 · Committed", "上屏小尾巴", "结局统计", "外观", "位置", "提示音音色与音量"]
         );
-        let size = &groups[10]["entries"][0];
+        let at = |title: &str| groups.iter().position(|g| g["title"] == title).unwrap_or_else(|| panic!("no group {title}"));
+        let size = &groups[at("外观")]["entries"][0];
         assert_eq!(size["key"], "size");
         assert_eq!(size["control"], "choice");
         assert_eq!(size["choices"][2], json!({"value": "large", "label": "大"}));
-        assert!(groups[1]["note"].as_str().unwrap().contains("至少留一个"));
-        assert_eq!(groups[1]["entries"][0]["control"], "switch");
-        assert_eq!(groups[1]["entries"][0]["color"], engines::describe("doubao").1, "Doubao's color matches its multi-engine channel");
-        assert_eq!(groups[11]["entries"][1]["control"], "screens");
-        assert_eq!(groups[9]["entries"][0]["control"], "switch");
-        assert_eq!(groups[9]["entries"][1]["control"], "text");
+        let engines_at = at("识别引擎");
+        assert!(groups[engines_at]["note"].as_str().unwrap().contains("至少留一个"));
+        assert_eq!(groups[engines_at]["entries"][0]["control"], "switch");
+        assert_eq!(groups[engines_at]["entries"][0]["color"], engines::describe("doubao").1, "Doubao's color matches its multi-engine channel");
+        assert_eq!(groups[at("位置")]["entries"][1]["control"], "screens");
+        let suffix = &groups[at("上屏小尾巴")];
+        assert_eq!((suffix["stage"].as_str(), suffix["node"].as_str()), (Some("committed"), Some("suffix")));
+        assert_eq!(suffix["entries"][0]["control"], "switch");
+        assert_eq!(suffix["entries"][1]["control"], "text");
         assert!(serde_json::from_str::<Value>(&v.to_string()).is_ok());
     }
 
@@ -2950,6 +3006,41 @@ mod tests {
         assert!(!m.failed());
         assert_eq!(std::fs::read_to_string(dir.path().join("tap-audio-retention")).unwrap(), "off\n");
         assert!(m.notice().contains("约 5 秒内生效"));
+    }
+
+    /// The lifecycle page is a vertical timeline: stages and the hooks on them, in the order one utterance really passes them, each position with the settings page it opens.
+    #[test]
+    fn the_timeline_lists_stages_and_hooks_in_the_order_an_utterance_passes_them() {
+        let pages = pages();
+        let page = pages.iter().find(|p| p.id == "lifecycle").unwrap();
+        let nodes = page.lifecycle["nodes"].as_array().unwrap();
+        let ids: Vec<&str> = nodes.iter().map(|n| n["id"].as_str().unwrap()).collect();
+        assert_eq!(
+            ids,
+            ["captured", "audio-retention", "recognizing", "merging", "vocab", "selecting", "decision-log", "eval-corpus", "finalizing", "postprocess", "translate", "boundary", "committed", "suffix", "outcome-stats"]
+        );
+        // Translation is the last step of the Gateway chain, `SpeechFinal` leaves right after it, and the tail is the first hook the frontend runs: two consecutive positions around the boundary.
+        let at = |id: &str| ids.iter().position(|i| *i == id).unwrap();
+        assert_eq!((at("translate") + 1, at("boundary") + 1, at("committed") + 1), (at("boundary"), at("committed"), at("suffix")));
+        // The stage nodes are the six stages, in the stage order.
+        let stage_ids: Vec<&str> = page.lifecycle["stages"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap()).collect();
+        let stage_nodes: Vec<&str> = nodes.iter().filter(|n| n["kind"] == "stage").map(|n| n["id"].as_str().unwrap()).collect();
+        assert_eq!(stage_nodes, stage_ids);
+        for stage in &stage_ids {
+            assert!(page.groups.iter().any(|g| g.stage == *stage && g.node.is_empty()), "{stage}: its own settings page");
+        }
+        for node in nodes.iter().filter(|n| matches!(n["kind"].as_str(), Some("inline" | "tap"))) {
+            let id = node["id"].as_str().unwrap();
+            let groups: Vec<&Group> = page.groups.iter().filter(|g| g.node == id).collect();
+            assert!(!groups.is_empty(), "{id}: a settings page");
+            assert!(groups.iter().all(|g| g.stage == node["stage"].as_str().unwrap()), "{id}: its groups are on its stage");
+            if let Some(key) = node["toggle"]["key"].as_str() {
+                assert!(groups.iter().any(|g| g.entries.iter().any(|e| e.key == key)), "{id}: the switch `{key}` is one of its rows");
+            }
+        }
+        for g in page.groups.iter().filter(|g| !g.node.is_empty()) {
+            assert!(ids.contains(&g.node), "{}: names a position that is not on the timeline", g.node);
+        }
     }
 
     /// Voice translation (decision 0066 step 6): three rows in a group of their own at the finalizing stage, after the post-processing chain (translation is the last step there).
@@ -4207,6 +4298,10 @@ mod snapshot_tests {
             "settings-lifecycle-captured",
             "settings-lifecycle-selecting",
             "settings-lifecycle-finalizing",
+            "settings-lifecycle-vocab",
+            "settings-lifecycle-postprocess",
+            "settings-lifecycle-translate",
+            "settings-lifecycle-suffix",
             "settings-lifecycle-committed",
             "settings-lifecycle-appearance",
             "settings-lifecycle-full",
@@ -4239,7 +4334,7 @@ mod snapshot_tests {
         assert_eq!(first["stage"], "overview");
         assert_eq!(
             group_titles(&first),
-            ["采集 · Captured", "识别引擎", "归并投票 · Merging", "选择 · Selecting", "链前词表 · 语音热词", "链前词表 · 语音术语", "词表文件", "定稿后处理链 · Finalizing", "语音翻译 · Translation", "上屏链尾与账本 · Committed", "外观", "位置", "提示音音色与音量"]
+            ["采集 · Captured", "音频留存", "识别引擎", "归并投票 · Merging", "语音热词", "语音术语", "词表文件", "选择 · Selecting", "决策导出", "评测语料", "定稿 · Finalizing", "定稿后处理链 · Finalizing", "语音翻译 · Translation", "上屏 · Committed", "上屏小尾巴", "结局统计", "外观", "位置", "提示音音色与音量"]
         );
         assert!(rows(&first).contains(&"sc_voice_key".to_owned()));
         assert!(rows(&first).contains(&"translate_direction".to_owned()));
@@ -4273,9 +4368,37 @@ mod snapshot_tests {
         let selecting = state(&out, "settings-lifecycle-selecting");
         assert_eq!((selecting["stage"].as_str(), group_titles(&selecting)), (Some("selecting"), vec!["选择 · Selecting".to_owned()]));
         let committed = state(&out, "settings-lifecycle-committed");
-        assert_eq!((committed["stage"].as_str(), group_titles(&committed)), (Some("committed"), vec!["上屏链尾与账本 · Committed".to_owned()]));
+        assert_eq!((committed["stage"].as_str(), group_titles(&committed)), (Some("committed"), vec!["上屏 · Committed".to_owned()]));
         let appearance = state(&out, "settings-lifecycle-appearance");
         assert_eq!(group_titles(&appearance), ["外观", "位置", "提示音音色与音量"]);
+        // A hook or tap position opens only its own settings; the stage position holds the stage's own.
+        let own = |name: &str, stage: &str, titles: &[&str]| {
+            let st = state(&out, name);
+            assert_eq!((st["stage"].as_str(), group_titles(&st)), (Some(stage), titles.iter().map(|t| t.to_string()).collect::<Vec<_>>()), "{name}");
+        };
+        own("settings-lifecycle-finalizing", "finalizing", &["定稿 · Finalizing"]);
+        own("settings-lifecycle-postprocess", "postprocess", &["定稿后处理链 · Finalizing"]);
+        own("settings-lifecycle-translate", "translate", &["语音翻译 · Translation"]);
+        own("settings-lifecycle-suffix", "suffix", &["上屏小尾巴"]);
+        assert_eq!(rows(&state(&out, "settings-lifecycle-suffix")), ["suffix_enabled", "suffix_text", "suffix_blacklist"]);
+        assert_eq!(rows(&state(&out, "settings-lifecycle-translate")), ["translate_direction", "translate_directions", "translate_status"]);
+
+        // The timeline: top to bottom in the order an utterance passes the positions. Translation and the tail are two consecutive positions with the Gateway | frontend boundary between them,
+        // and the hooks that can be switched carry their switch on the timeline.
+        let timeline = first["timeline"].as_array().unwrap();
+        let order: Vec<&str> = timeline.iter().map(|n| n["id"].as_str().unwrap()).collect();
+        assert_eq!(order, ["captured", "audio-retention", "recognizing", "merging", "vocab", "selecting", "decision-log", "eval-corpus", "finalizing", "postprocess", "translate", "boundary", "committed", "suffix", "outcome-stats"]);
+        let (mut last_bottom, mut x0) = (-1.0_f64, None);
+        for n in timeline {
+            let (y, h, x) = (n["y"].as_f64().unwrap(), n["height"].as_f64().unwrap(), n["x"].as_f64().unwrap());
+            assert!(y >= last_bottom - 0.5, "{}: starts at {y}, below the one before (ends {last_bottom})", n["id"]);
+            assert!((x - *x0.get_or_insert(x)).abs() < 0.5, "{}: one vertical line, x {x}", n["id"]);
+            last_bottom = y + h;
+        }
+        let node = |id: &str| timeline.iter().find(|n| n["id"] == id).unwrap();
+        assert_eq!(timeline.iter().filter(|n| n["toggle"] == true).map(|n| n["id"].as_str().unwrap()).collect::<Vec<_>>(), ["audio-retention", "decision-log", "eval-corpus", "postprocess", "translate", "suffix", "outcome-stats"]);
+        assert_eq!(first["lifeMode"], true);
+        assert!(node("translate")["y"].as_f64().unwrap() < node("suffix")["y"].as_f64().unwrap(), "translation sits above the tail");
         // The overview has all stages and scrolls in a bounded window.
         let full = state(&out, "settings-lifecycle-full");
         assert!(full["contentHeight"].as_f64().unwrap() > 3000.0, "the full lifecycle overview lists every stage: {full}");
@@ -4340,16 +4463,13 @@ mod snapshot_tests {
         assert_eq!(std::fs::read_to_string(cfg.join("voice-screen")).unwrap(), "HDMI-A-1,ghost,eDP-1\n");
         assert!(!xdg.join("pinshuo").join("voice-sound-style").exists(), "snapshot mode does not touch the real config directory");
 
-        // Vocabulary section (inside lifecycle -> finalizing): hotwords, terms, vocab_dir, post-processing chain.
-        let finalizing = state(&out, "settings-lifecycle-finalizing");
+        // Vocabulary section (the vocabulary position on the lifecycle timeline, before Selecting): hotwords, terms, vocab_dir.
+        let finalizing = state(&out, "settings-lifecycle-vocab");
         assert_eq!(finalizing["page"], "lifecycle");
-        assert_eq!(finalizing["stage"], "finalizing");
-        assert_eq!(group_titles(&finalizing), ["链前词表 · 语音热词", "链前词表 · 语音术语", "词表文件", "定稿后处理链 · Finalizing", "语音翻译 · Translation"]);
-        assert_eq!(
-            rows(&finalizing),
-            ["hotwords", "terms", "vocab_dir", "postprocess_enabled", "postprocess_spacing", "postprocess_numbers", "postprocess_fillers", "translate_direction", "translate_directions", "translate_status"]
-        );
-        assert!(finalizing["contentHeight"].as_f64().unwrap() <= finalizing["viewHeight"].as_f64().unwrap() + 1.0, "the whole finalizing view fits: {finalizing}");
+        assert_eq!(finalizing["stage"], "vocab");
+        assert_eq!(group_titles(&finalizing), ["语音热词", "语音术语", "词表文件"]);
+        assert_eq!(rows(&finalizing), ["hotwords", "terms", "vocab_dir"]);
+        assert!(finalizing["contentHeight"].as_f64().unwrap() <= finalizing["viewHeight"].as_f64().unwrap() + 1.0, "the whole vocabulary view fits: {finalizing}");
         let list = |st: &Value, key: &str| -> Vec<Value> { serde_json::from_str(st["values"][key].as_str().unwrap()).unwrap() };
         let texts = |items: &[Value]| items.iter().map(|i| i["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
         assert_eq!(texts(&list(&finalizing, "hotwords")), ["雾凇", "台阶", "万象", "拼说"]);
@@ -4357,8 +4477,8 @@ mod snapshot_tests {
         assert!(finalizing["values"]["vocab_dir"].as_str().unwrap().replace('\\', "/").ends_with("/vocabulary"), "snapshot mode uses vocabulary in the snapshot directory: {}", finalizing["values"]["vocab_dir"]);
         assert!(finalizing["overrides"].get("vocab_dir").is_none());
         // The page has visible content: cards and ink-colored "添加" (add) buttons (one per group, at least a few hundred pixels).
-        assert!(count(&out.join("settings-lifecycle-finalizing.png"), test_color("card"), 100_000) > 20_000, "card background");
-        assert!(count(&out.join("settings-lifecycle-finalizing.png"), test_color("ink"), 100_000) - count(&out.join("settings-lifecycle-finalizing.png"), test_color("ink"), 188) > 1500, "the two add buttons are ink-colored");
+        assert!(count(&out.join("settings-lifecycle-vocab.png"), test_color("card"), 100_000) > 20_000, "card background");
+        assert!(count(&out.join("settings-lifecycle-vocab.png"), test_color("ink"), 100_000) - count(&out.join("settings-lifecycle-vocab.png"), test_color("ink"), 188) > 1500, "the two add buttons are ink-colored");
 
         // Add and delete: they write the files in the vocabulary directory and other lines are kept as-is.
         let edited = state(&out, "settings-vocabulary-edited");
@@ -4404,12 +4524,12 @@ mod snapshot_tests {
         let after: Value = serde_json::from_str(refused_number["values"]["gallery"].as_str().unwrap()).unwrap();
         assert_eq!(after["pictures"], gallery["pictures"]);
 
-        // Very long lists (300 hotwords, 80 terms): the finalizing view stays bounded (rail + two capped lists + post-processing card + the translation group, which raised the cap from 2700 to 3100); each list scrolls in its own fixed-height box.
+        // Very long lists (300 hotwords, 80 terms): the vocabulary view stays bounded (the timeline column beside it + two capped lists); each list scrolls in its own fixed-height box.
         let many = state(&out, "settings-vocabulary-many");
         assert_eq!(list(&many, "hotwords").len(), 300 + 4, "all 300 are written to the file and the list");
         assert_eq!(list(&many, "terms").len(), 80 + 3);
         let f = |v: &Value| v.as_f64().unwrap();
-        assert!(f(&many["contentHeight"]) < 3100.0, "the list is long, but the finalizing view height is still capped: {}", many["contentHeight"]);
+        assert!(f(&many["contentHeight"]) < 3100.0, "the list is long, but the vocabulary view height is still capped: {}", many["contentHeight"]);
         for key in ["hotwords", "terms"] {
             let l = &many["lists"][key];
             assert!(f(&l["height"]) <= 240.0 + 1.0, "{key}'s list box is at most 240 pixels tall: {l}");
@@ -4424,7 +4544,7 @@ mod snapshot_tests {
         // Responsive layout (the window is an ordinary resizable window; the page re-flows with its width). The old steps above ran at 780 wide:
         // a 188-pixel sidebar and one column. These run at other widths and name their own size in the plan.
         let lifecycle_full_780 = f(&full["contentHeight"]);
-        for name in ["settings-wide", "settings-wide-finalizing", "settings-wide-pinyin", "settings-mid", "settings-compact", "settings-compact-pinyin", "settings-wide-images", "settings-compact-images", "settings-compact-search"] {
+        for name in ["settings-wide", "settings-wide-translate", "settings-wide-pinyin", "settings-mid", "settings-compact", "settings-compact-pinyin", "settings-wide-images", "settings-compact-images", "settings-compact-search"] {
             let png = out.join(format!("{name}.png"));
             let (w, h, ch, bytes) = decode(&png);
             let st = state(&out, name);
@@ -4433,14 +4553,17 @@ mod snapshot_tests {
             let distinct: std::collections::HashSet<&[u8]> = bytes.chunks(ch).collect();
             assert!(distinct.len() > 20, "{name}: too few colors, looks like a blank image ({})", distinct.len());
         }
-        // Wide (a maximised window): sidebar 220, the page column capped at 960 and centred, the groups in two columns, so the overview is much shorter.
+        // Wide (a maximised window): sidebar 220, the page column capped at 960 and centred; the lifecycle timeline sits beside its settings, which are one column.
         let wide = state(&out, "settings-wide");
-        assert_eq!((wide["width"].as_u64(), wide["compact"].as_bool(), wide["columns"].as_u64()), (Some(1400), Some(false), Some(2)), "{wide}");
-        assert_eq!((f(&wide["sideWidth"]), f(&wide["pageWidth"])), (220.0, 960.0), "{wide}");
+        assert_eq!((wide["width"].as_u64(), wide["compact"].as_bool(), wide["columns"].as_u64()), (Some(1400), Some(false), Some(1)), "{wide}");
+        assert_eq!((f(&wide["sideWidth"]), f(&wide["pageWidth"]), wide["split"].as_bool(), f(&wide["timelineWidth"])), (220.0, 960.0, Some(true), 288.0), "{wide}");
         assert_eq!(group_titles(&wide), group_titles(&first), "the same groups, only laid out differently");
-        assert!(f(&wide["contentHeight"]) < lifecycle_full_780 * 0.8, "two columns make the overview shorter: {} against {lifecycle_full_780} at 780 wide", wide["contentHeight"]);
+        // The page column is centred in the 1180 px right of the sidebar, so its left edge is at 220 + 110, and the timeline card keeps 8 px inside it.
+        assert!((wide["timeline"][0]["x"].as_f64().unwrap() - 338.0).abs() < 3.0, "the timeline is the left column of the page: {}", wide["timeline"][0]);
+        assert!(f(&wide["contentHeight"]) < lifecycle_full_780, "side by side the overview is shorter than stacked at 780 wide: {} against {lifecycle_full_780}", wide["contentHeight"]);
         assert!(near(&pixel(&out.join("settings-wide.png"), 1400 - 16, 4), test_color("paper")), "the right edge of a wide window is page background");
-        assert_eq!(state(&out, "settings-wide-finalizing")["columns"], 2);
+        let wide_translate = state(&out, "settings-wide-translate");
+        assert_eq!((wide_translate["columns"].as_u64(), wide_translate["split"].as_bool(), group_titles(&wide_translate)), (Some(1), Some(true), vec!["语音翻译 · Translation".to_owned()]));
         assert_eq!(state(&out, "settings-wide-pinyin")["columns"], 2);
         assert_eq!(group_titles(&state(&out, "settings-wide-pinyin")), group_titles(&pinyin));
         // The gallery page takes the whole width even in a wide window (its grid and editor do not fit in half), and nothing on it is cut off at either end of the sizes.
@@ -4452,11 +4575,15 @@ mod snapshot_tests {
         // Mid-size: the sidebar stays, one column of 700.
         let mid = state(&out, "settings-mid");
         assert_eq!((mid["compact"].as_bool(), mid["columns"].as_u64(), f(&mid["sideWidth"]), f(&mid["pageWidth"])), (Some(false), Some(1), 188.0, 700.0), "{mid}");
+        assert_eq!(mid["split"], true, "700 wide is the least the timeline and its settings share");
         // Narrow: the sidebar becomes a header strip across the top (title, search and page chips), the page uses the full width, one column.
         let compact = state(&out, "settings-compact");
         assert_eq!((compact["compact"].as_bool(), compact["columns"].as_u64(), f(&compact["sideWidth"]), f(&compact["pageWidth"])), (Some(true), Some(1), 560.0, 520.0), "{compact}");
         assert!(f(&compact["sideHeight"]) > 80.0 && f(&compact["sideHeight"]) < 200.0, "the header strip is a strip, not a column: {}", compact["sideHeight"]);
         assert_eq!(group_titles(&compact), group_titles(&first), "narrow windows lose no group");
+        assert_eq!(compact["split"], false, "narrow: the timeline is above its settings");
+        let (line, group_top) = (compact["timeline"][0]["y"].as_f64().unwrap(), compact["timeline"].as_array().unwrap().last().unwrap()["y"].as_f64().unwrap());
+        assert!(group_top > line, "the timeline reads top to bottom here too");
         let compact_png = out.join("settings-compact.png");
         assert!(near(&pixel(&compact_png, 560 - 12, 400), test_color("paper")), "the page under the header strip is page background at the edge");
         assert!(near(&pixel(&compact_png, 560 - 12, 4), test_color("side")), "the header strip spans the whole width");
@@ -4481,7 +4608,7 @@ mod snapshot_tests {
         // The lifecycle page at the window size each kind of screen opens it at (`fitSize` of the usable area): the window fits the screen, the layout
         // follows its width, and nothing is elided, painted past its box or pushed out of the window, so nobody has to drag the window bigger.
         let screens: [(u64, u64); 8] = [(800, 600), (1024, 600), (1280, 720), (1366, 768), (1440, 900), (1920, 1080), (2560, 1440), (3840, 2160)];
-        let stage_ids = ["overview", "captured", "recognizing", "merging", "selecting", "finalizing", "committed", "appearance"];
+        let stage_ids = ["overview", "captured", "recognizing", "merging", "selecting", "finalizing", "committed", "appearance", "vocab", "postprocess", "translate", "suffix"];
         let mut checked = 0;
         for (i, (sw, sh)) in screens.into_iter().enumerate() {
             let stages: &[&str] = if i == 0 || i == 3 || i == 6 { &stage_ids } else { &stage_ids[..1] };
@@ -4497,11 +4624,11 @@ mod snapshot_tests {
                 assert_eq!(st["stage"], *stage, "{name}");
                 assert!(!st["groups"].as_array().unwrap().is_empty(), "{name}: the stage shows its groups");
                 assert_eq!(st["clipped"], json!([]), "{name}: something is cut off or sticks out of a {ww}x{wh} window");
-                let expect_columns = if ww >= 700 && (ww - if ww >= 1000 { 220 } else { 188 }) >= 900 && (ww - 220) as f64 - 64.0 >= 820.0 { 2 } else { 1 };
-                assert_eq!(st["columns"].as_u64(), Some(expect_columns), "{name}: columns at {ww} wide");
+                // The lifecycle page puts its settings in one column beside (or under) the timeline.
+                assert_eq!(st["columns"].as_u64(), Some(1), "{name}: columns at {ww} wide");
                 checked += 1;
             }
         }
-        assert_eq!(checked, 3 * 8 + 5, "every resolution step was checked");
+        assert_eq!(checked, 3 * 12 + 5, "every resolution step was checked");
     }
 }

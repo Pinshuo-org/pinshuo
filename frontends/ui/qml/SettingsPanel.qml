@@ -30,7 +30,7 @@ Window {
     readonly property real pageMax: win.paneWidth >= 900 ? 960 : (win.paneWidth >= 760 ? 700 : 620)
     readonly property real pageWidth: Math.max(240, Math.min(win.pageMax, win.paneWidth - 2 * win.pageMargin))
     // A page that holds the gallery editor takes the whole width: its grid and editor do not fit in half of it.
-    readonly property int columns: win.pageWidth >= 820 && !win.hasControl(win.shown, "gallery") ? 2 : 1
+    readonly property int columns: win.pageWidth >= 820 && !win.lifeMode && !win.hasControl(win.shown, "gallery") ? 2 : 1
     readonly property real columnGap: 20
 
     // palette: comes from the theme system (theme.rs `panel_palette`), the same theme and light/dark choice the candidate card and the toolbar use,
@@ -221,12 +221,62 @@ Window {
     readonly property var shown: win.computeShown(win.pageId, win.query, win.lifecycleStage)
     readonly property var current: win.pageById(win.pageId)
     readonly property var lifecycleMeta: (win.current && win.current.lifecycle) || null
-    readonly property var activeStageMeta: {
+    // The lifecycle page is a vertical timeline (stages and the hooks on them, top to bottom in the order an utterance passes them); the settings of the picked position fill the pane beside it.
+    // lifecycleStage holds the id of the picked position: "overview" (everything), a stage, a hook or tap, or "appearance".
+    readonly property bool lifeMode: !win.searching && !!win.lifecycleMeta
+    readonly property bool splitLife: win.pageWidth >= 700     // timeline and settings side by side; narrower, the timeline sits above the settings
+    readonly property real timelineWidth: 288
+    function stageById(id) {
         var meta = win.lifecycleMeta;
-        if (!meta || win.lifecycleStage === "overview" || win.lifecycleStage === "appearance") return null;
+        if (!meta) return null;
         for (var i = 0; i < meta.stages.length; i++)
-            if (meta.stages[i].id === win.lifecycleStage) return meta.stages[i];
+            if (meta.stages[i].id === id) return meta.stages[i];
         return null;
+    }
+    function nodeById(id) {
+        var meta = win.lifecycleMeta;
+        if (!meta || !meta.nodes) return null;
+        for (var i = 0; i < meta.nodes.length; i++)
+            if (meta.nodes[i].id === id && meta.nodes[i].kind !== "stage") return meta.nodes[i];
+        return null;
+    }
+    // What the head of the settings pane says about the picked position (null for the overview and the appearance view).
+    readonly property var activeHead: {
+        var id = win.lifecycleStage;
+        if (!win.lifecycleMeta || id === "overview" || id === "appearance") return null;
+        var st = win.stageById(id);
+        if (st) return { title: st.name + " · " + st.eng, line: (st.side === "frontend" ? "前端" : "Gateway") + " 的阶段", summary: st.summary, outcomes: st.outcomes || [], skipTo: st.skipTo || [] };
+        var nd = win.nodeById(id);
+        if (!nd) return null;
+        var on = win.stageById(nd.stage);
+        return { title: nd.name, line: "在「" + (on ? on.name : "") + "」阶段 · " + (nd.side === "frontend" ? "前端" : "Gateway") + " · " + (nd.kind === "tap" ? "旁路，只旁观，不改文字" : "在主线上，会处理文字"), summary: nd.summary, outcomes: [], skipTo: [] };
+    }
+    function toggleOn(t) {
+        if (!t) return false;
+        var v = backend.values[t.key];
+        return v !== undefined && v !== t.off;
+    }
+    function toggleFlip(t) {
+        if (!t) return;
+        if (win.toggleOn(t)) { backend.setValue(t.key, t.off); return; }
+        var on = "on";
+        if (t.onFrom) on = String(backend.values[t.onFrom] || "").split(",")[0] || "zh-en";   // the direction list's first item
+        backend.setValue(t.key, on);
+    }
+    function skipNames(ids) {
+        var out = [];
+        for (var i = 0; i < ids.length; i++) { var st = win.stageById(ids[i]); out.push(st ? st.name + " " + st.eng : ids[i]); }
+        return out.join("、");
+    }
+    // A pick on the timeline: the settings pane follows. Stacked under the timeline the pane is scrolled into view; beside it the page only moves up when the pane's head is out of sight.
+    function pick(id) {
+        win.lifecycleStage = id;
+        Qt.callLater(function () {
+            var top = Math.max(0, detail.mapToItem(flick.contentItem, 0, 0).y - 12);
+            var most = Math.max(0, flick.contentHeight - flick.height);
+            if (!win.splitLife) flick.contentY = Math.min(top, most);
+            else if (flick.contentY > top) flick.contentY = top;
+        });
     }
 
     function hookConfigured(resource) {
@@ -275,9 +325,9 @@ Window {
     function openPage(id) {
         var pages = backend.pages;
         if (id === "") return;
-        // Legacy OpenSettings aliases: voice -> lifecycle overview, vocabulary -> lifecycle finalizing (vocabulary boundary).
-        if (id === "voice") { win.pageId = "lifecycle"; win.lifecycleStage = "overview"; return; }
-        if (id === "vocabulary") { win.pageId = "lifecycle"; win.lifecycleStage = "finalizing"; return; }
+        // Legacy OpenSettings aliases: voice -> lifecycle overview, vocabulary -> the vocabulary position on the timeline.
+        if (id === "voice") { win.pageId = "lifecycle"; win.lifecycleStage = "overview"; flick.contentY = 0; return; }
+        if (id === "vocabulary") { win.pageId = "lifecycle"; win.lifecycleStage = "vocab"; flick.contentY = 0; return; }
         for (var i = 0; i < pages.length; i++)
             if (pages[i].id === id) { win.pageId = id; return; }
         if (pages.length > 0) win.pageId = pages[0].id;   // an unknown page opens the first
@@ -314,14 +364,14 @@ Window {
             if (needle === "" && p.id !== pid) continue;
             for (var j = 0; j < p.groups.length; j++) {
                 var g = p.groups[j], hits = [];
-                if (needle === "" && pid === "lifecycle" && stage !== "overview" && g.stage !== stage) continue;
+                if (needle === "" && pid === "lifecycle" && stage !== "overview" && (g.node || g.stage) !== stage) continue;
                 for (var k = 0; k < g.entries.length; k++) {
                     var e = g.entries[k];
                     if (needle === "" || (e.label + " " + e.desc + " " + e.keywords + " " + p.title + " " + g.title).toLowerCase().indexOf(needle) >= 0)
                         hits.push(e);
                 }
                 if (hits.length > 0)
-                    out.push({ title: needle === "" ? g.title : p.title + " · " + g.title, note: needle === "" ? g.note : "", stage: g.stage || "", entries: hits });
+                    out.push({ title: needle === "" ? g.title : p.title + " · " + g.title, note: needle === "" ? g.note : "", stage: g.stage || "", node: g.node || "", entries: hits });
             }
         }
         return out;
@@ -368,7 +418,7 @@ Window {
     }
 
     onPageIdChanged: { flick.contentY = 0; enter.restart(); }
-    onLifecycleStageChanged: { flick.contentY = 0; }
+    onLifecycleStageChanged: { if (!win.lifeMode) flick.contentY = 0; }
     onSearchingChanged: { flick.contentY = 0; enter.restart(); }
     // Closing only hides: the helper stays up for the next request (and for the voice panel and the toolbar).
     onClosing: function (close) { close.accepted = false; win.hide(); }
@@ -620,207 +670,303 @@ Window {
                         }
                     }
 
-                    // Interactive voice utterance lifecycle rail (only on the lifecycle page when not searching).
-                    Rectangle {
-                        id: lifecycleRail
-                        visible: !win.searching && !!win.lifecycleMeta
+                    // The voice utterance lifecycle as a vertical timeline: stages and the hooks on them, top to bottom in the order one utterance passes them.
+                    // Pick a position and its settings fill the pane beside it (under it on a narrow page); the hook switches are on the timeline itself.
+                    Flow {
+                        id: lifeBody
                         width: col.width
-                        height: railCol.implicitHeight + 28
-                        radius: 12
-                        color: win.card
-                        border.width: 1
-                        border.color: win.line
+                        spacing: 24
 
-                        Column {
-                            id: railCol
-                            x: 16
-                            y: 14
-                            width: lifecycleRail.width - 32
-                            spacing: 12
+                        Rectangle {
+                            id: timeline
+                            visible: win.lifeMode
+                            width: win.splitLife ? win.timelineWidth : Math.min(lifeBody.width, 460)
+                            height: tlCol.implicitHeight + 20
+                            radius: 12
+                            color: win.card
+                            border.width: 1
+                            border.color: win.line
 
-                            // View switch row + process ownership legend
-                            Item {
-                                width: railCol.width
-                                height: 28
-                                Row {
-                                    spacing: 6
-                                    Repeater {
-                                        model: [
-                                            { id: "overview", label: "全部阶段" },
-                                            { id: "appearance", label: "外观与提示音" }
-                                        ]
-                                        delegate: Rectangle {
-                                            id: vChip
-                                            required property var modelData
-                                            readonly property bool chosen: win.lifecycleStage === vChip.modelData.id
-                                            width: vText.implicitWidth + 20
-                                            height: 26
-                                            radius: 13
-                                            color: vChip.chosen ? win.ink : (vArea.containsMouse ? win.hover : win.paper)
-                                            border.width: 1
-                                            border.color: vChip.chosen ? win.ink : win.line
-                                            activeFocusOnTab: true
-                                            Accessible.role: Accessible.PageTab
-                                            Accessible.name: vChip.modelData.label
-                                            Accessible.selected: vChip.chosen
-                                            Text {
-                                                id: vText
-                                                anchors.centerIn: parent
-                                                text: vChip.modelData.label
-                                                color: vChip.chosen ? win.paper : win.ink
-                                                font.pixelSize: 12
-                                                font.weight: vChip.chosen ? Font.DemiBold : Font.Normal
-                                            }
-                                            MouseArea {
-                                                id: vArea
-                                                anchors.fill: parent
-                                                hoverEnabled: true
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: win.lifecycleStage = vChip.modelData.id
-                                            }
-                                            Keys.onReturnPressed: win.lifecycleStage = vChip.modelData.id
-                                            Keys.onSpacePressed: win.lifecycleStage = vChip.modelData.id
-                                            Rectangle {
-                                                anchors.fill: parent
-                                                anchors.margins: -3
-                                                radius: 16
-                                                color: "transparent"
-                                                border.width: 2
-                                                border.color: win.ink
-                                                visible: vChip.activeFocus
-                                            }
-                                        }
+                            Component {
+                                id: viewRow
+                                Rectangle {
+                                    id: vRow
+                                    required property var modelData
+                                    readonly property bool chosen: win.lifecycleStage === vRow.modelData.id
+                                    width: tlCol.width
+                                    height: 36
+                                    radius: 8
+                                    color: vRow.chosen ? win.well : (vArea.containsMouse ? win.hover : "transparent")
+                                    border.width: vRow.chosen ? 1.5 : 0
+                                    border.color: win.ink
+                                    activeFocusOnTab: true
+                                    Accessible.role: Accessible.PageTab
+                                    Accessible.name: vRow.modelData.label
+                                    Accessible.selected: vRow.chosen
+                                    Text {
+                                        x: 14
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: vRow.modelData.label
+                                        color: win.ink
+                                        font.pixelSize: 13
+                                        font.weight: vRow.chosen ? Font.DemiBold : Font.Medium
                                     }
-                                }
-                                Row {
-                                    anchors.right: parent.right
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    spacing: 10
-                                    Row {
-                                        spacing: 4
-                                        Rectangle { width: 8; height: 8; radius: 2; anchors.verticalCenter: parent.verticalCenter; color: win.paper; border.width: 1; border.color: win.mute }
-                                        Text { text: "Gateway（前 5 阶段）"; color: win.mute; font.pixelSize: 11 }
+                                    Text {
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 14
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: vRow.modelData.hint
+                                        color: win.mute
+                                        font.pixelSize: 11
                                     }
-                                    Row {
-                                        spacing: 4
-                                        Rectangle { width: 8; height: 8; radius: 2; anchors.verticalCenter: parent.verticalCenter; color: win.ink }
-                                        Text { text: "Frontend（上屏）"; color: win.mute; font.pixelSize: 11 }
-                                    }
+                                    MouseArea { id: vArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: win.pick(vRow.modelData.id) }
+                                    Keys.onReturnPressed: win.pick(vRow.modelData.id)
+                                    Keys.onSpacePressed: win.pick(vRow.modelData.id)
+                                    Rectangle { anchors.fill: parent; anchors.margins: -3; radius: 11; color: "transparent"; border.width: 2; border.color: win.ink; visible: vRow.activeFocus }
                                 }
                             }
 
-                            // 6-stage horizontal rail with directional connectors
-                            Row {
-                                id: stageRow
-                                width: railCol.width
+                            Column {
+                                id: tlCol
+                                x: 8
+                                y: 10
+                                width: timeline.width - 16
                                 spacing: 0
-                                readonly property var stages: (win.lifecycleMeta && win.lifecycleMeta.stages) || []
-                                // Wider gap between Finalizing (4) and Committed (5) for the Gateway | Frontend boundary line.
-                                readonly property int normalGap: 10
-                                readonly property int boundaryGap: 18
-                                readonly property int nodeWidth: Math.floor((stageRow.width - 4 * stageRow.normalGap - stageRow.boundaryGap) / 6)
+
+                                Repeater { model: [{ id: "overview", label: "全部设置", hint: "一屏看完" }]; delegate: viewRow }
 
                                 Repeater {
-                                    id: stageRepeater
-                                    model: stageRow.stages
+                                    id: nodeRepeater
+                                    model: (win.lifecycleMeta && win.lifecycleMeta.nodes) || []
                                     delegate: Item {
-                                        id: stWrap
+                                        id: nd
                                         required property var modelData
                                         required property int index
-                                        readonly property bool chosen: win.lifecycleStage === stWrap.modelData.id
-                                        readonly property bool isFrontend: stWrap.modelData.side === "frontend"
-                                        readonly property int gap: stWrap.index === 4 ? stageRow.boundaryGap : (stWrap.index < 5 ? stageRow.normalGap : 0)
-                                        width: stageRow.nodeWidth + stWrap.gap
-                                        height: 54
+                                        readonly property bool isStage: nd.modelData.kind === "stage"
+                                        readonly property bool isBoundary: nd.modelData.kind === "boundary"
+                                        readonly property bool isTap: nd.modelData.kind === "tap"
+                                        readonly property var stageMeta: nd.isStage ? win.stageById(nd.modelData.id) : null
+                                        readonly property string label: nd.isStage ? nd.stageMeta.name : nd.modelData.name
+                                        readonly property string sub: nd.isStage ? nd.stageMeta.eng : nd.modelData.sub
+                                        readonly property bool frontend: (nd.isStage ? nd.stageMeta.side : nd.modelData.side) === "frontend"
+                                        readonly property bool chosen: win.lifecycleStage === nd.modelData.id
+                                        readonly property var toggle: nd.modelData.toggle || null
+                                        readonly property bool on: win.toggleOn(nd.toggle)
+                                        readonly property bool resourceMissing: !!nd.modelData.resource && !win.hookConfigured(nd.modelData.resource)
+                                        readonly property real spineX: 22
+                                        readonly property real centerY: nd.isBoundary ? 30 : nd.height / 2
+                                        readonly property real textX: nd.isTap ? 56 : 44
+                                        width: tlCol.width
+                                        height: nd.isBoundary ? 60 : (nd.isStage ? 48 : 42)
+                                        activeFocusOnTab: !nd.isBoundary
+                                        Accessible.role: nd.isBoundary ? Accessible.StaticText : Accessible.PageTab
+                                        Accessible.name: nd.label + "，" + nd.sub
+                                        Accessible.selected: nd.chosen
 
+                                        function step(delta) {
+                                            var i = nd.index + delta;
+                                            while (i >= 0 && i < nodeRepeater.count) {
+                                                var it = nodeRepeater.itemAt(i);
+                                                if (it && !it.isBoundary) { win.pick(it.modelData.id); it.forceActiveFocus(); return; }
+                                                i += delta;
+                                            }
+                                        }
+
+                                        // the line the utterance travels along
                                         Rectangle {
-                                            id: stNode
-                                            width: stageRow.nodeWidth
-                                            height: 54
-                                            radius: 9
-                                            color: stWrap.chosen ? win.ink : (stArea.containsMouse ? win.hover : win.paper)
-                                            border.width: stWrap.chosen ? 1.5 : 1
-                                            border.color: stWrap.chosen ? win.ink : (stWrap.isFrontend ? win.ink : win.line)
+                                            x: nd.spineX - 1
+                                            y: nd.index === 0 ? nd.centerY : 0
+                                            width: 2
+                                            height: (nd.index === nodeRepeater.count - 1 ? nd.centerY : nd.height) - y
+                                            color: win.faint
+                                        }
+
+                                        // a stage or hook row
+                                        Rectangle {
+                                            visible: !nd.isBoundary
+                                            anchors.fill: parent
+                                            anchors.topMargin: 2
+                                            anchors.bottomMargin: 2
+                                            radius: 8
+                                            color: nd.chosen ? win.well : (rowArea.containsMouse ? win.hover : "transparent")
+                                            border.width: nd.chosen ? 1.5 : 0
+                                            border.color: win.ink
+                                        }
+                                        MouseArea {
+                                            id: rowArea
+                                            visible: !nd.isBoundary
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: win.pick(nd.modelData.id)
+                                        }
+                                        // marker: a ring for a Gateway stage, a filled dot for a frontend one; a square for a hook on the line; a branch off the line for a tap
+                                        Rectangle {
+                                            visible: nd.isStage
+                                            x: nd.spineX - 8; y: nd.centerY - 8; width: 16; height: 16; radius: 8
+                                            color: nd.frontend ? win.ink : win.card
+                                            border.width: 2; border.color: win.ink
+                                        }
+                                        Rectangle {
+                                            visible: !nd.isStage && !nd.isBoundary && !nd.isTap
+                                            x: nd.spineX - 6; y: nd.centerY - 6; width: 12; height: 12; radius: 3
+                                            color: (!nd.toggle || nd.on) ? win.ink : win.card
+                                            border.width: 2; border.color: win.ink
+                                        }
+                                        Rectangle {
+                                            visible: nd.isTap
+                                            x: nd.spineX; y: nd.centerY - 0.75; width: 18; height: 1.5; color: win.mute
+                                        }
+                                        Rectangle {
+                                            visible: nd.isTap
+                                            x: nd.spineX + 18; y: nd.centerY - 4.5; width: 9; height: 9; radius: 4.5
+                                            color: nd.on ? win.ink : win.card
+                                            border.width: 1.5; border.color: win.mute
+                                        }
+                                        Column {
+                                            visible: !nd.isBoundary
+                                            x: nd.textX
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: nd.width - nd.textX - (nd.toggle ? 56 : 12)
+                                            spacing: 1
+                                            Text {
+                                                width: parent.width
+                                                text: nd.label
+                                                color: win.ink
+                                                font.pixelSize: nd.isStage ? 14 : 13
+                                                font.weight: (nd.isStage || nd.chosen) ? Font.DemiBold : Font.Medium
+                                                elide: Text.ElideRight
+                                            }
+                                            Text {
+                                                width: parent.width
+                                                text: nd.sub
+                                                color: win.mute
+                                                font.pixelSize: 11
+                                                elide: Text.ElideRight
+                                            }
+                                        }
+                                        // the switch of a hook, where the hook sits on the timeline
+                                        Item {
+                                            id: tTrack
+                                            visible: !!nd.toggle
+                                            x: nd.width - 12 - width
+                                            y: nd.centerY - height / 2
+                                            width: 36
+                                            height: 20
+                                            opacity: nd.resourceMissing && !nd.on ? 0.45 : 1
                                             activeFocusOnTab: true
-                                            Accessible.role: Accessible.PageTab
-                                            Accessible.name: stWrap.modelData.name + " " + stWrap.modelData.eng
-                                            Accessible.selected: stWrap.chosen
-
-                                            function pick() { win.lifecycleStage = stWrap.modelData.id; }
-                                            function move(step) {
-                                                var next = stageRepeater.itemAt(stWrap.index + step);
-                                                if (next) {
-                                                    win.lifecycleStage = stageRow.stages[stWrap.index + step].id;
-                                                    next.children[0].forceActiveFocus();
-                                                }
-                                            }
-
-                                            Column {
-                                                anchors.centerIn: parent
-                                                width: stNode.width - 8
-                                                spacing: 2
-                                                Text {
-                                                    anchors.horizontalCenter: parent.horizontalCenter
-                                                    text: stWrap.modelData.name
-                                                    color: stWrap.chosen ? win.paper : win.ink
-                                                    font.pixelSize: 13
-                                                    font.weight: stWrap.chosen ? Font.DemiBold : Font.Medium
-                                                    elide: Text.ElideRight
-                                                }
-                                                Text {
-                                                    anchors.horizontalCenter: parent.horizontalCenter
-                                                    text: stWrap.modelData.eng
-                                                    color: stWrap.chosen ? win.inkMute : win.mute
-                                                    font.pixelSize: 10
-                                                    elide: Text.ElideRight
-                                                }
-                                            }
-                                            MouseArea {
-                                                id: stArea
-                                                anchors.fill: parent
-                                                hoverEnabled: true
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: stNode.pick()
-                                            }
-                                            Keys.onReturnPressed: stNode.pick()
-                                            Keys.onSpacePressed: stNode.pick()
-                                            Keys.onLeftPressed: stNode.move(-1)
-                                            Keys.onRightPressed: stNode.move(1)
+                                            Accessible.role: Accessible.CheckBox
+                                            Accessible.name: nd.label + "开关" + (nd.resourceMissing ? "（底层未配置）" : "")
+                                            Accessible.checked: nd.on
+                                            Keys.onSpacePressed: win.toggleFlip(nd.toggle)
+                                            Keys.onReturnPressed: win.toggleFlip(nd.toggle)
                                             Rectangle {
                                                 anchors.fill: parent
-                                                anchors.margins: -3
-                                                radius: 12
-                                                color: "transparent"
-                                                border.width: 2
-                                                border.color: win.ink
-                                                visible: stNode.activeFocus
+                                                radius: 10
+                                                color: nd.on ? win.ink : "transparent"
+                                                border.width: 1.5
+                                                border.color: nd.on ? win.ink : win.faint
+                                                Behavior on color { ColorAnimation { duration: 140 } }
                                             }
+                                            Rectangle {
+                                                y: 4
+                                                x: nd.on ? 20 : 4
+                                                width: 12; height: 12; radius: 6
+                                                color: nd.on ? win.card : win.faint
+                                                Behavior on x { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                                            }
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                anchors.margins: -6
+                                                cursorShape: nd.resourceMissing && !nd.on ? Qt.ForbiddenCursor : Qt.PointingHandCursor
+                                                onClicked: win.toggleFlip(nd.toggle)
+                                            }
+                                            Rectangle { anchors.fill: parent; anchors.margins: -3; radius: 13; color: "transparent"; border.width: 2; border.color: win.ink; visible: tTrack.activeFocus }
                                         }
-
-                                        // Clean hairline connector between adjacent stages (wider gap & vertical divider mark Gateway -> Frontend boundary)
-                                        Rectangle {
-                                            visible: stWrap.index < 5 && stWrap.index !== 4
-                                            x: stageRow.nodeWidth + 2
-                                            y: 26
-                                            width: stWrap.gap - 4
-                                            height: 1.5
-                                            color: win.mute
+                                        // where SpeechFinal leaves the Gateway: nothing above it can be undone by a cancel
+                                        Item {
+                                            visible: nd.isBoundary
+                                            anchors.fill: parent
+                                            Text { x: 44; y: 5; text: "Gateway"; color: win.mute; font.pixelSize: 10 }
+                                            Rectangle { x: 4; y: 29; width: parent.width - 8; height: 1.5; color: win.ink }
+                                            Rectangle {
+                                                x: 40
+                                                y: 19
+                                                width: bText.implicitWidth + 16
+                                                height: 22
+                                                radius: 11
+                                                color: win.card
+                                                border.width: 1.5
+                                                border.color: win.ink
+                                                Text { id: bText; anchors.centerIn: parent; text: nd.label + " · " + nd.sub; color: win.ink; font.pixelSize: 11; font.weight: Font.DemiBold }
+                                            }
+                                            Text { x: 44; y: 44; text: "前端"; color: win.mute; font.pixelSize: 10 }
                                         }
+                                        Keys.onReturnPressed: win.pick(nd.modelData.id)
+                                        Keys.onSpacePressed: win.pick(nd.modelData.id)
+                                        Keys.onDownPressed: nd.step(1)
+                                        Keys.onUpPressed: nd.step(-1)
                                         Rectangle {
-                                            visible: stWrap.index === 4
-                                            x: stageRow.nodeWidth + Math.floor(stWrap.gap / 2)
-                                            y: 6
-                                            width: 1
-                                            height: 42
-                                            color: win.ink
+                                            visible: nd.activeFocus && !nd.isBoundary
+                                            anchors.fill: parent
+                                            anchors.margins: -1
+                                            radius: 10
+                                            color: "transparent"
+                                            border.width: 2
+                                            border.color: win.ink
                                         }
                                     }
                                 }
+
+                                Rectangle { width: tlCol.width; height: 1; color: win.line }
+                                Repeater { model: [{ id: "appearance", label: "外观与提示音", hint: "不在生命周期里" }]; delegate: viewRow }
+                            }
+                        }
+
+                        Column {
+                            id: detail
+                            width: (win.lifeMode && win.splitLife) ? lifeBody.width - win.timelineWidth - lifeBody.spacing : lifeBody.width
+                            spacing: 22
+
+                            // what the picked position is, and where it can end
+                            Column {
+                                visible: win.lifeMode && !!win.activeHead
+                                width: detail.width
+                                spacing: 4
+                                Text { width: parent.width; text: win.activeHead ? win.activeHead.title : ""; color: win.ink; font.pixelSize: 18; font.weight: Font.DemiBold; wrapMode: Text.Wrap }
+                                Text { width: parent.width; text: win.activeHead ? win.activeHead.line : ""; color: win.mute; font.pixelSize: 12; wrapMode: Text.Wrap }
+                                Text { width: parent.width; topPadding: 4; text: win.activeHead ? win.activeHead.summary : ""; color: win.ink; font.pixelSize: 13; wrapMode: Text.Wrap }
+                                Text {
+                                    visible: !!win.activeHead && win.activeHead.skipTo.length > 0
+                                    width: parent.width
+                                    text: win.activeHead ? "可以直接跳到：" + win.skipNames(win.activeHead.skipTo) : ""
+                                    color: win.mute
+                                    font.pixelSize: 12
+                                    wrapMode: Text.Wrap
+                                }
+                                Text {
+                                    visible: !!win.activeHead && win.activeHead.outcomes.length > 0
+                                    width: parent.width
+                                    text: {
+                                        if (!win.activeHead) return "";
+                                        var names = [];
+                                        for (var i = 0; i < win.activeHead.outcomes.length; i++) names.push(win.outcomeName(win.activeHead.outcomes[i]));
+                                        return "在这里可能的结局：" + names.join("、");
+                                    }
+                                    color: win.mute
+                                    font.pixelSize: 12
+                                    wrapMode: Text.Wrap
+                                }
                             }
 
+                            // the overview also lists the ways an utterance can end and the shortcuts through the stages
+                            Column {
+                                visible: win.lifeMode && win.lifecycleStage === "overview"
+                                width: detail.width
+                                spacing: 8
                             // Skip paths (real transitions from lifecycle.rs) — clean wrapped flow chips instead of breaking a phrase mid-word
                             Flow {
-                                width: railCol.width
+                                width: detail.width
                                 spacing: 6
                                 Text {
                                     height: 18
@@ -846,61 +992,9 @@ Window {
                                     }
                                 }
                             }
-
-                            // Registered Taps strip (click to jump to its owning stage)
-                            Flow {
-                                width: railCol.width
-                                spacing: 6
-                                Text {
-                                    height: 22
-                                    verticalAlignment: Text.AlignVCenter
-                                    text: "旁路 Tap："
-                                    color: win.mute
-                                    font.pixelSize: 11
-                                    font.weight: Font.DemiBold
-                                }
-                                Repeater {
-                                    model: (win.lifecycleMeta && win.lifecycleMeta.taps) || []
-                                    delegate: Rectangle {
-                                        id: tapChip
-                                        required property var modelData
-                                        readonly property bool on: backend.values[tapChip.modelData.settingKey] === "on"
-                                        readonly property bool isEgress: tapChip.modelData.egress !== "本机"
-                                        height: 22
-                                        width: tapLabel.implicitWidth + 22
-                                        radius: 11
-                                        color: tapArea.containsMouse ? win.hover : win.paper
-                                        border.width: 1
-                                        border.color: tapChip.isEgress && tapChip.on ? win.ink : win.line
-                                        Row {
-                                            anchors.centerIn: parent
-                                            spacing: 5
-                                            Rectangle {
-                                                width: 6; height: 6; radius: 3
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                color: tapChip.on ? (tapChip.isEgress ? win.live : win.good) : win.faint
-                                            }
-                                            Text {
-                                                id: tapLabel
-                                                text: tapChip.modelData.name + (tapChip.isEgress ? " · 可离机" : "")
-                                                color: win.ink
-                                                font.pixelSize: 11
-                                            }
-                                        }
-                                        MouseArea {
-                                            id: tapArea
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: win.lifecycleStage = tapChip.modelData.stage
-                                        }
-                                    }
-                                }
-                            }
-
                             // Terminal outcomes strip (marks any outcome the metadata calls unreached)
                             Flow {
-                                width: railCol.width
+                                width: detail.width
                                 spacing: 6
                                 Text {
                                     height: 20
@@ -930,74 +1024,13 @@ Window {
                                     }
                                 }
                             }
-
-                            // Selected stage detail summary
-                            Rectangle {
-                                visible: !!win.activeStageMeta
-                                width: railCol.width
-                                height: activeCol.implicitHeight + 16
-                                radius: 8
-                                color: win.paper
-                                border.width: 1
-                                border.color: win.line
-                                Column {
-                                    id: activeCol
-                                    x: 12
-                                    y: 8
-                                    width: parent.width - 24
-                                    spacing: 3
-                                    Text {
-                                        width: activeCol.width
-                                        text: win.activeStageMeta ? (win.activeStageMeta.name + " · " + win.activeStageMeta.eng + "（" + (win.activeStageMeta.side === "frontend" ? "Frontend" : "Gateway") + "）") : ""
-                                        color: win.ink
-                                        font.pixelSize: 13
-                                        font.weight: Font.DemiBold
-                                    }
-                                    Text {
-                                        width: activeCol.width
-                                        text: win.activeStageMeta ? win.activeStageMeta.summary : ""
-                                        color: win.mute
-                                        font.pixelSize: 12
-                                        wrapMode: Text.Wrap
-                                    }
-                                    Text {
-                                        width: activeCol.width
-                                        text: {
-                                            if (!win.activeStageMeta) return "";
-                                            var outs = win.activeStageMeta.outcomes || [];
-                                            var names = [];
-                                            for (var i = 0; i < outs.length; i++) names.push(win.outcomeName(outs[i]));
-                                            return "允许终态：" + names.join("、");
-                                        }
-                                        color: win.mute
-                                        font.pixelSize: 11
-                                        wrapMode: Text.Wrap
-                                    }
-                                }
                             }
-                        }
-                    }
-
-                    // nothing matched the search
-                    Column {
-                        visible: win.searching && win.shown.length === 0
-                        width: col.width
-                        spacing: 4
-                        Text { text: "没有找到相关的设置"; color: win.ink; font.pixelSize: 15 }
-                        Text {
-                            width: parent.width
-                            text: "换个词试试，例如 屏幕、大小、工具栏，或 screen、size、toolbar。"
-                            color: win.mute
-                            font.pixelSize: 13
-                            wrapMode: Text.Wrap
-                        }
-                    }
 
                     // one block per group: its title, then a card of rows split by hairlines
                     // (one column on a narrow window, two side by side on a wide one: see win.columns and win.splitGroups)
                     Row {
                       id: groupGrid
-                      width: col.width
+                      width: detail.width
                       spacing: win.columnGap
                       Repeater {
                         model: win.shownColumns
@@ -1015,7 +1048,8 @@ Window {
                             spacing: 8
 
                             Text {
-                                visible: group.modelData.title !== ""
+                                // beside the timeline the pane's head already names the position: a single group needs no second title
+                                visible: group.modelData.title !== "" && !(win.lifeMode && !!win.activeHead && win.shown.length === 1)
                                 text: group.modelData.title
                                 color: win.mute
                                 font.pixelSize: 13
@@ -1079,6 +1113,23 @@ Window {
                         }     // gcol
                       }       // outer Repeater (columns)
                     }         // groupGrid
+                        }
+                    }
+                    // nothing matched the search
+                    Column {
+                        visible: win.searching && win.shown.length === 0
+                        width: col.width
+                        spacing: 4
+                        Text { text: "没有找到相关的设置"; color: win.ink; font.pixelSize: 15 }
+                        Text {
+                            width: parent.width
+                            text: "换个词试试，例如 屏幕、大小、工具栏，或 screen、size、toolbar。"
+                            color: win.mute
+                            font.pixelSize: 13
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
                 }
             }
         }
@@ -2676,14 +2727,19 @@ Window {
                 out.push({ name: i === 0 ? "settings" : "settings-" + pages[i].id, page: pages[i].id, stage: "overview", query: "", scroll: 0 });
             out.push({ name: "settings-lifecycle-captured", page: "lifecycle", stage: "captured", query: "", scroll: 0 });
             out.push({ name: "settings-lifecycle-selecting", page: "lifecycle", stage: "selecting", query: "", scroll: 0 });
-            out.push({ name: "settings-lifecycle-finalizing", page: "lifecycle", stage: "finalizing", query: "", scroll: 0, height: 2800 });
+            out.push({ name: "settings-lifecycle-finalizing", page: "lifecycle", stage: "finalizing", query: "", scroll: 0 });
+            // a hook or tap position on the timeline opens that hook's own settings
+            out.push({ name: "settings-lifecycle-vocab", page: "lifecycle", stage: "vocab", query: "", scroll: 0, height: 2800 });
+            out.push({ name: "settings-lifecycle-postprocess", page: "lifecycle", stage: "postprocess", query: "", scroll: 0, height: 1400 });
+            out.push({ name: "settings-lifecycle-translate", page: "lifecycle", stage: "translate", query: "", scroll: 0, height: 1400 });
+            out.push({ name: "settings-lifecycle-suffix", page: "lifecycle", stage: "suffix", query: "", scroll: 0, height: 1400 });
             out.push({ name: "settings-lifecycle-committed", page: "lifecycle", stage: "committed", query: "", scroll: 0 });
             out.push({ name: "settings-lifecycle-appearance", page: "lifecycle", stage: "appearance", query: "", scroll: 0, height: 1400 });
             out.push({ name: "settings-lifecycle-full", page: "lifecycle", stage: "overview", query: "", scroll: 0, height: 1600 });
             // the lifecycle page at the window size a screen of each kind opens it at (win.fitSize of its usable area, a 48 px panel taken off):
             // nothing may be elided, painted past its box or pushed out of the window, so nobody has to drag the window bigger
             var screens = [[800, 600], [1024, 600], [1280, 720], [1366, 768], [1440, 900], [1920, 1080], [2560, 1440], [3840, 2160]];
-            var stageIds = ["overview", "captured", "recognizing", "merging", "selecting", "finalizing", "committed", "appearance"];
+            var stageIds = ["overview", "captured", "recognizing", "merging", "selecting", "finalizing", "committed", "appearance", "vocab", "postprocess", "translate", "suffix"];
             for (var r = 0; r < screens.length; r++) {
                 var fit = win.fitSize(screens[r][0], screens[r][1] - 48);
                 var every = r === 0 || r === 3 || r === 6;
@@ -2722,18 +2778,18 @@ Window {
                            panel.setValue("suffix_text", "这段信息来自于语音识别"); panel.setValue("suffix_enabled", "on");
                            panel.setValue("postprocess_enabled", "on");
                        } });
-            // the vocabulary section (inside lifecycle -> finalizing) through the real invocables
-            out.push({ name: "settings-vocabulary-edited", page: "lifecycle", stage: "finalizing", query: "", scroll: 0, height: 2800,
+            // the vocabulary section (the vocabulary position on the lifecycle timeline, before Selecting) through the real invocables
+            out.push({ name: "settings-vocabulary-edited", page: "lifecycle", stage: "vocab", query: "", scroll: 0, height: 2800,
                        act: function () {
                            panel.vocabAdd("hotwords", "HagiCode", ""); panel.vocabRemove("hotwords", "万象", "");
                            panel.vocabAdd("terms", "Gateway", "盖特维，盖特威"); panel.vocabRemove("terms", "拼说", "品说");
                        } });
-            out.push({ name: "settings-vocabulary-refused", page: "lifecycle", stage: "finalizing", query: "", scroll: 0, height: 2800,
+            out.push({ name: "settings-vocabulary-refused", page: "lifecycle", stage: "vocab", query: "", scroll: 0, height: 2800,
                        act: function () { panel.vocabImport("terms", "好的 | 蒿的\n这一行不对\n"); } });
-            out.push({ name: "settings-vocabulary-bulk", page: "lifecycle", stage: "finalizing", query: "", scroll: 0, height: 2800,
+            out.push({ name: "settings-vocabulary-bulk", page: "lifecycle", stage: "vocab", query: "", scroll: 0, height: 2800,
                        act: function () { win.snapshotBulk = true; } });
             // long lists: the page stays short (each list scrolls inside its own box), and scrolling a list to its end shows the next batch
-            out.push({ name: "settings-vocabulary-many", page: "lifecycle", stage: "finalizing", query: "", scroll: 0, height: 900,
+            out.push({ name: "settings-vocabulary-many", page: "lifecycle", stage: "vocab", query: "", scroll: 0, height: 900,
                        act: function () {
                            win.snapshotBulk = false;
                            var h = [], t = [];
@@ -2741,11 +2797,11 @@ Window {
                            for (var j = 0; j < 80; j++) t.push("术语" + j + " | 误写" + j + " | 误写二" + j);
                            panel.vocabImport("hotwords", h.join("\n")); panel.vocabImport("terms", t.join("\n"));
                        } });
-            out.push({ name: "settings-vocabulary-many-scrolled", page: "lifecycle", stage: "finalizing", query: "", scroll: 0, height: 900,
+            out.push({ name: "settings-vocabulary-many-scrolled", page: "lifecycle", stage: "vocab", query: "", scroll: 0, height: 900,
                        act: function () { win.vocabLists.hotwords.contentY = win.vocabLists.hotwords.contentHeight; win.vocabLists.terms.contentY = 150; } });
             // responsive layout: a maximised-size window (two columns), a mid-size one (one column, a sidebar) and a narrow one (header strip)
             out.push({ name: "settings-wide", page: "lifecycle", stage: "overview", query: "", scroll: 0, width: 1400, height: 900 });
-            out.push({ name: "settings-wide-finalizing", page: "lifecycle", stage: "finalizing", query: "", scroll: 0, width: 1400, height: 1300 });
+            out.push({ name: "settings-wide-translate", page: "lifecycle", stage: "translate", query: "", scroll: 0, width: 1400, height: 1300 });
             out.push({ name: "settings-wide-pinyin", page: "pinyin", stage: "overview", query: "", scroll: 0, width: 1400, height: 1500 });
             out.push({ name: "settings-mid", page: "lifecycle", stage: "overview", query: "", scroll: 0, width: 960, height: 800 });
             out.push({ name: "settings-compact", page: "lifecycle", stage: "overview", query: "", scroll: 0, width: 560, height: 800 });
@@ -2783,6 +2839,18 @@ Window {
             return out.filter(function (v, i, a) { return a.indexOf(v) === i; });
         }
 
+        // Where each position of the lifecycle timeline is in the window (top to bottom), and its switch: the order has to read as the order of the stages.
+        function timelineReport() {
+            var out = [];
+            for (var i = 0; i < nodeRepeater.count; i++) {
+                var it = nodeRepeater.itemAt(i);
+                if (!it) continue;
+                var at = it.mapToItem(win.contentItem, 0, 0);
+                out.push({ id: it.modelData.id, kind: it.modelData.kind, x: Math.round(at.x), y: Math.round(at.y), width: Math.round(it.width), height: Math.round(it.height), toggle: !!it.toggle, on: it.on, chosen: it.chosen });
+            }
+            return out;
+        }
+
         function begin() { snapshot.steps = snapshot.plan(); snapshot.index = -1; startTimer.start(); }
 
         function next() {
@@ -2805,6 +2873,8 @@ Window {
                 groups: win.shown.map(function (g) { return { title: g.title, stage: g.stage, rows: g.entries.map(function (e) { return e.key; }) }; }),
                 contentHeight: flick.contentHeight, viewHeight: flick.height, contentY: flick.contentY,
                 width: win.width, height: win.height,
+                lifeMode: win.lifeMode, split: win.splitLife, timelineWidth: timeline.width, timelineHeight: timeline.height,
+                timeline: snapshot.timelineReport(),
                 clipped: snapshot.clipReport(), compact: win.compact, columns: win.columns, pageWidth: pageBox.width, sideWidth: sidebar.width, sideHeight: sidebar.height,
                 values: backend.values, overrides: backend.overrides, hooks: backend.hooks, screens: backend.screens, screenOrder: backend.screenOrder,
                 notice: panel.notice, failed: panel.failed, applied: panel.appliedCount,
