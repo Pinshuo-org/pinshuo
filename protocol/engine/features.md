@@ -24,7 +24,7 @@ The declaration stays unchanged for the whole life of a backend process. To chan
 - `protocol.minor`: incremented when adding features or optional fields. It is for recording and troubleshooting only, and **does not take part in compatibility checks**.
 - What a backend can actually do is given by the features in its annotations, not by `minor`. `minor` answers "which version of the document was this backend written against", while features answer "what can it do now".
 
-Current: `major = 1`, `minor = 4` (1: health check reports resource usage, feature `resource-usage`; 2: batch keys, feature `key-batch`; 3: backend learns on its own, feature `self-learning`; 4: Gateway-wide microphone capture, feature `audio-input`, decision 0045).
+Current: `major = 1`, `minor = 5` (1: health check reports resource usage, feature `resource-usage`; 2: batch keys, feature `key-batch`; 3: backend learns on its own, feature `self-learning`; 4: Gateway-wide microphone capture, feature `audio-input`, decision 0045; 5: one id per recognition, feature `utterance-id`, decision 0070).
 
 ## Key format
 
@@ -71,6 +71,7 @@ Every revision is `1`. The full key name is `feature.pinshuo.dev/<name>`.
 | `exclusive` | Pinyin and voice share one engine; only one session occupies it at a time; a conflict returns `ENGINE_HELD_BY_*` | `pinyin` and `speech` | |
 | `speech-level` | Reports the input level while recording | `speech` | `SpeechLevel` |
 | `audio-input` | Receives audio that the Gateway captures centrally and pushes via `SpeechAudio` (16 kHz s16le mono), instead of reading the microphone itself; when the backend's own recognition connection fails and is retried, it can use `replay` on the reverse stream to ask for the audio since the key was pressed (decision 0045). Backends that do not declare it keep reading the microphone themselves | `speech` | `SpeechAudio` |
+| `utterance-id` | Keeps `SpeechPressRequest.utterance_id` (a GUID the Gateway makes for every press) for the whole segment and echoes it in every `SpeechPollResult.utterance_id`. The Gateway drops a result whose echoed id is not empty and differs from the one it sent, and treats that lane as failed (decision 0070) | `speech` | No new rpc; reads `SpeechPressRequest.utterance_id`, writes `SpeechPollResult.utterance_id` |
 | `vocabulary` | Accepts the vocabulary sent down by the Gateway (decision 0008) | `speech` | `SetVocabulary` |
 | `candidate-depth` | Accepts candidate depth (decision 0018) | `pinyin` | `PinyinCandidates` |
 | `key-batch` | Accepts batch keys: `PinyinKeyRequest.more_keys` (decision 0033) | `pinyin` | No new rpc; reads `PinyinKeyRequest.more_keys` |

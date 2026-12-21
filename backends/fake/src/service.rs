@@ -173,7 +173,7 @@ impl EngineService for Service {
         self.gate.enter().await?;
         self.require(Capability::Speech)?;
         let req = request.into_inner();
-        let outcome = match self.engine.speech_press(&req.session_id) {
+        let outcome = match self.engine.speech_press(&req.session_id, &req.utterance_id) {
             Ok(()) => speech_press_response::Outcome::Result(()),
             Err(e) => speech_press_response::Outcome::Error(e.into()),
         };

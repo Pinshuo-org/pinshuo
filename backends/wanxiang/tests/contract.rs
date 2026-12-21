@@ -579,8 +579,7 @@ async fn speech_and_vocabulary_are_unimplemented() {
     let speech = h
         .client
         .speech_press(SpeechPressRequest {
-            session_id: "s1".to_string(),
-        })
+            session_id: "s1".to_string(), ..Default::default() })
         .await
         .unwrap_err();
     assert_eq!(speech.code(), Code::Unimplemented);

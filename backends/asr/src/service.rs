@@ -67,6 +67,8 @@ impl From<Rejection> for EngineError {
 /// An utterance in progress.
 struct Active {
     session_id: String,
+    /// The `utterance_id` of the press (decision 0070), echoed in every poll result; empty when the caller sent none.
+    utterance_id: String,
     /// Session id given by the service.
     remote: u64,
     conn: Conn,
@@ -195,7 +197,7 @@ impl Inner {
         }
     }
 
-    async fn press(&self, session_id: &str) -> Result<(), Rejection> {
+    async fn press(&self, session_id: &str, utterance_id: &str) -> Result<(), Rejection> {
         if session_id.is_empty() {
             return Err(Rejection::new(
                 ErrorCode::InvalidRequest,
@@ -242,6 +244,7 @@ impl Inner {
         };
         *slot = Some(Active {
             session_id: session_id.to_string(),
+            utterance_id: utterance_id.to_string(),
             remote,
             conn,
             released: false,
@@ -288,7 +291,21 @@ impl Inner {
         }
     }
 
+    /// A poll whose result carries the press's `utterance_id` (decision 0070).
     async fn poll(&self, session_id: &str) -> Result<SpeechPollResult, Rejection> {
+        let utterance_id = {
+            let slot = self.active.lock().await;
+            slot.as_ref()
+                .filter(|active| active.session_id == session_id)
+                .map(|active| active.utterance_id.clone())
+                .unwrap_or_default()
+        };
+        let mut result = self.poll_state(session_id).await?;
+        result.utterance_id = utterance_id;
+        Ok(result)
+    }
+
+    async fn poll_state(&self, session_id: &str) -> Result<SpeechPollResult, Rejection> {
         let mut slot = self.active.lock().await;
         let active = Self::require(&mut slot, session_id)?;
         if active.no_speech {
@@ -425,7 +442,7 @@ impl Inner {
 }
 
 fn state(state: PollState) -> SpeechPollResult {
-    SpeechPollResult { state: Some(state) }
+    SpeechPollResult { state: Some(state), utterance_id: String::new() }
 }
 
 fn no_pinyin<T>() -> Result<T, Status> {
@@ -445,6 +462,7 @@ impl EngineService for Service {
             .with_feature_if(self.inner.config.level_command.is_some(), feature::SPEECH_LEVEL)
             .with_feature_if(self.inner.config.audio_input, feature::AUDIO_INPUT)
             .with_feature_if(self.inner.config.vocabulary, feature::VOCABULARY)
+            .with_feature(feature::UTTERANCE_ID)
             .with_feature(feature::RESOURCE_USAGE);
         if let Some(priority) = self.inner.config.speech_priority {
             declaration = declaration.with_priority(Capability::Speech, priority);
@@ -511,9 +529,10 @@ impl EngineService for Service {
         &self,
         request: Request<SpeechPressRequest>,
     ) -> Result<Response<SpeechPressResponse>, Status> {
-        let id = request.into_inner().session_id;
+        let request = request.into_inner();
+        let (id, utterance) = (request.session_id, request.utterance_id);
         let outcome = match self
-            .detached(move |i| async move { i.press(&id).await })
+            .detached(move |i| async move { i.press(&id, &utterance).await })
             .await
         {
             Ok(()) => speech_press_response::Outcome::Result(()),

@@ -192,8 +192,7 @@ async fn press(svc: &Service, id: &str) -> Result<(), ()> {
         svc,
         speech_press,
         SpeechPressRequest {
-            session_id: id.into()
-        },
+            session_id: id.into(), ..Default::default() },
         speech_press_response::Outcome::Result
     )
 }
@@ -256,6 +255,33 @@ async fn declares_speech_only_with_its_engine_id() {
     assert!(errors.is_empty(), "capability declaration is non-compliant:{errors:?}");
 }
 
+/// Decision 0070: the `utterance_id` of the press comes back in every poll result; a press without one gets an empty echo.
+#[tokio::test]
+async fn polls_echo_the_utterance_id_of_the_press() {
+    let dir = tempfile::tempdir().unwrap();
+    let _fake = Fake::start(dir.path(), "ready", &["{\"kind\":\"pending\"}", "{\"kind\":\"pending\"}"]);
+    let svc = service(dir.path());
+    let pressed = svc
+        .speech_press(Request::new(SpeechPressRequest {
+            session_id: "a".into(),
+            utterance_id: "0b9d3c5e-1111-4222-8333-444455556666".into(),
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(matches!(pressed.outcome, Some(speech_press_response::Outcome::Result(()))));
+    let polled = svc
+        .speech_poll(Request::new(SpeechPollRequest { session_id: "a".into() }))
+        .await
+        .unwrap()
+        .into_inner();
+    match polled.outcome.unwrap() {
+        speech_poll_response::Outcome::Result(r) => assert_eq!(r.utterance_id, "0b9d3c5e-1111-4222-8333-444455556666"),
+        other => panic!("expected a result, got {other:?}"),
+    }
+    svc.speech_cancel(Request::new(SpeechCancelRequest { session_id: "a".into() })).await.unwrap();
+}
+
 #[tokio::test]
 async fn a_full_session_goes_pending_draft_final_ack() {
     let dir = tempfile::tempdir().unwrap();
@@ -298,8 +324,7 @@ async fn another_session_is_held_out_until_the_first_ends() {
     let svc = service(dir.path());
     press(&svc, "a").await.unwrap();
     let held = svc.speech_press(Request::new(SpeechPressRequest {
-        session_id: "b".into(),
-    }));
+        session_id: "b".into(), ..Default::default() }));
     assert_eq!(err_code!(held, X), ErrorCode::EngineHeldBySpeech as i32);
     let cancel = svc
         .speech_cancel(Request::new(SpeechCancelRequest {
@@ -466,8 +491,7 @@ async fn press_while_the_service_is_down_is_unavailable() {
     let dir = tempfile::tempdir().unwrap();
     let svc = service(dir.path());
     let resp = svc.speech_press(Request::new(SpeechPressRequest {
-        session_id: "s".into(),
-    }));
+        session_id: "s".into(), ..Default::default() }));
     assert_eq!(err_code!(resp, X), ErrorCode::EngineUnavailable as i32);
 }
 

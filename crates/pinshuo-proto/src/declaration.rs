@@ -19,6 +19,8 @@ pub mod feature {
     pub const SPEECH_LEVEL: &str = "feature.pinshuo.dev/speech-level";
     /// Receives audio that the Gateway captures centrally and pushes via `SpeechAudio`, instead of reading the microphone itself (decision 0045). Requires declaring voice.
     pub const AUDIO_INPUT: &str = "feature.pinshuo.dev/audio-input";
+    /// Keeps the `utterance_id` of `SpeechPressRequest` for the whole segment and echoes it in every `SpeechPollResult.utterance_id`, so a result that belongs to an earlier recognition can be told apart. Requires declaring voice.
+    pub const UTTERANCE_ID: &str = "feature.pinshuo.dev/utterance-id";
     /// Accepts vocabularies (SetVocabulary). Requires declaring voice.
     pub const VOCABULARY: &str = "feature.pinshuo.dev/vocabulary";
     /// Accepts candidate depth (PinyinCandidates, decision 0018). Requires declaring pinyin.
@@ -45,6 +47,7 @@ pub mod feature {
         (KEY_BATCH, 1),
         (SELF_LEARNING, 1),
         (AUDIO_INPUT, 1),
+        (UTTERANCE_ID, 1),
         (TRANSLATION, 1),
     ];
 
@@ -404,6 +407,7 @@ impl GetCapabilitiesResponse {
             (feature::EXCLUSIVE, feature::SPEECH),
             (feature::SPEECH_LEVEL, feature::SPEECH),
             (feature::AUDIO_INPUT, feature::SPEECH),
+            (feature::UTTERANCE_ID, feature::SPEECH),
             (feature::VOCABULARY, feature::SPEECH),
             (feature::CANDIDATE_DEPTH, feature::PINYIN),
             (feature::KEY_BATCH, feature::PINYIN),

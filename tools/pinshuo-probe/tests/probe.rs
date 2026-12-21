@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use pinshuo_backend_fake::{start, FakeConfig, HealthConfig, HealthState, ListenAddr, SpeechConfig};
+use pinshuo_backend_fake::{start, FakeConfig, HealthConfig, HealthState, ListenAddr, SpeechConfig, UtteranceEcho};
 use pinshuo_probe::{connect, run, Expectation, Options, Profile, Report, Status, Target};
 use pinshuo_proto::engine::engine_service_server::{EngineService, EngineServiceServer};
 use pinshuo_proto::engine::*;
@@ -52,7 +52,27 @@ async fn a_conforming_backend_passes_every_check() {
         assert_eq!(status(&report, id), Status::Pass, "{id}\n{text}");
     }
     assert_eq!(report.engine_id, "fake");
-    assert_eq!(report.protocol, "1.4");
+    assert_eq!(report.protocol, "1.5");
+}
+
+#[tokio::test]
+async fn a_backend_that_echoes_the_utterance_id_passes_s15() {
+    let config = FakeConfig {
+        speech: SpeechConfig { utterance_echo: UtteranceEcho::Echo, ..SpeechConfig::default() },
+        ..FakeConfig::default()
+    };
+    let report = probe_fake(config, fast()).await;
+    assert_eq!(status(&report, "S15"), Status::Pass, "{}", report.render_text());
+}
+
+#[tokio::test]
+async fn a_backend_that_declares_utterance_id_but_answers_with_another_fails_s15() {
+    let config = FakeConfig {
+        speech: SpeechConfig { utterance_echo: UtteranceEcho::Wrong, ..SpeechConfig::default() },
+        ..FakeConfig::default()
+    };
+    let report = probe_fake(config, fast()).await;
+    assert_eq!(status(&report, "S15"), Status::Fail, "{}", report.render_text());
 }
 
 #[tokio::test]

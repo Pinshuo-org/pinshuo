@@ -228,6 +228,8 @@ pub(crate) async fn press(
         );
     }
     let session_id = session.id.clone();
+    // One GUID for this recognition, sent to every engine with its press (decision 0070).
+    let engine_utterance = super::speech::new_utterance_guid();
     // Engines that declare audio-input use only the audio the Gateway pushes (decision 0045): if any such engine is present, start one capture first, then press each engine.
     // If capture fails to start, those engines' lanes fail directly (they are not pressed), and the other lanes carry on.
     let audio_lanes: Vec<bool> = ids
@@ -247,7 +249,7 @@ pub(crate) async fn press(
                 failure: None,
             };
         }
-        press_lane(core, id, &session_id).await
+        press_lane(core, id, &session_id, &engine_utterance).await
     }))
     .await;
 
@@ -337,6 +339,7 @@ pub(crate) async fn press(
         emitting: false,
         translate,
         audio,
+        engine_utterance,
     });
     if !emit_phase(st, SpeechPhase::Listening) {
         end_segment(core, session, st, gen, None).await;
@@ -377,7 +380,7 @@ enum LanePress {
     },
 }
 
-async fn press_lane(core: &Core, id: &str, session_id: &str) -> LanePress {
+async fn press_lane(core: &Core, id: &str, session_id: &str, utterance_id: &str) -> LanePress {
     let Ok(handle) = core.gateway.speech_backend(id) else {
         return LanePress::Failed {
             maybe_held: false,
@@ -388,6 +391,7 @@ async fn press_lane(core: &Core, id: &str, session_id: &str) -> LanePress {
     let mut client = handle.client();
     let request = eng::SpeechPressRequest {
         session_id: session_id.to_string(),
+        utterance_id: utterance_id.to_string(),
     };
     match handle.call(client.speech_press(request)).await {
         Ok(reply) => match reply.into_inner().outcome {
@@ -571,7 +575,18 @@ async fn lane_task(
             return;
         }
         let outcome = match reply.map(|reply| reply.into_inner().outcome) {
-            Ok(Some(speech_poll_response::Outcome::Result(result))) => result.state,
+            Ok(Some(speech_poll_response::Outcome::Result(result))) => {
+                // Decision 0070: a result that names another recognition is a late answer of an earlier one. This lane is treated as failed (and cancelled when the segment ends);
+                // the other engines carry on. Nothing of the text is logged.
+                let expected = st.speech.as_ref().map_or("", |seg| seg.engine_utterance.as_str());
+                if super::speech::belongs_to_other_utterance(expected, &result.utterance_id) {
+                    eprintln!("pinshuo-gateway: speech result of another recognition dropped (engine {id})");
+                    drop(st);
+                    fail_lane(&core, &session, gen, index).await;
+                    return;
+                }
+                result.state
+            }
             _ => {
                 drop(st);
                 fail_lane(&core, &session, gen, index).await;

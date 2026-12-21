@@ -179,8 +179,7 @@ async fn reset(client: &mut Client, session: &str) -> Result<(), EngineError> {
 async fn press(client: &mut Client, session: &str) -> Result<(), EngineError> {
     let reply = client
         .speech_press(SpeechPressRequest {
-            session_id: session.to_string(),
-        })
+            session_id: session.to_string(), ..Default::default() })
         .await
         .expect("SpeechPress transport should succeed")
         .into_inner();
@@ -409,8 +408,7 @@ async fn speech_rpc_without_declared_capability_is_a_transport_status() {
     // An undeclared capability is a protocol-level failure: gRPC UNIMPLEMENTED, not a business error code.
     let status = client
         .speech_press(SpeechPressRequest {
-            session_id: "voice-1".to_string(),
-        })
+            session_id: "voice-1".to_string(), ..Default::default() })
         .await
         .expect_err("should return a gRPC status when speech is not declared");
     assert_eq!(status.code(), Code::Unimplemented);

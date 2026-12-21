@@ -516,12 +516,12 @@ impl Probe {
         self.cancel_speech(&a).await;
 
         let mut c = self.client.clone();
-        let r = call(limit, c.speech_press(SpeechPressRequest { session_id: String::new() })).await;
+        let r = call(limit, c.speech_press(SpeechPressRequest { session_id: String::new(), utterance_id: String::new() })).await;
         self.expect("S1", Requirement::Must, "empty session_id returns INVALID_REQUEST", r.is_business(ErrorCode::InvalidRequest), r.describe());
 
         // S2: press.
         let mut c = self.client.clone();
-        let r = call(limit, c.speech_press(SpeechPressRequest { session_id: a.clone() })).await;
+        let r = call(limit, c.speech_press(SpeechPressRequest { session_id: a.clone(), utterance_id: String::new() })).await;
         if !matches!(r, Reply::Ok(())) {
             self.expect("S2", Requirement::Must, "SpeechPress succeeds", false, r.describe());
             return;
@@ -572,7 +572,7 @@ impl Probe {
 
         // S9: session does not exist after cancel.
         let mut c = self.client.clone();
-        let r = call(limit, c.speech_press(SpeechPressRequest { session_id: a.clone() })).await;
+        let r = call(limit, c.speech_press(SpeechPressRequest { session_id: a.clone(), utterance_id: String::new() })).await;
         if matches!(r, Reply::Ok(())) {
             let mut c = self.client.clone();
             let cancel = call(limit, c.speech_cancel(SpeechCancelRequest { session_id: a.clone() })).await;
@@ -602,6 +602,32 @@ impl Probe {
         }
 
         self.audio_input(declaration).await;
+        self.utterance_id(declaration).await;
+    }
+
+    /// S15: utterance id (decision 0070). If `utterance-id` is declared, the id sent with the press must come back in a poll result, both while recording and after release.
+    async fn utterance_id(&mut self, declaration: &GetCapabilitiesResponse) {
+        if !declaration.feature_enabled(feature::UTTERANCE_ID) {
+            return;
+        }
+        let limit = self.limit();
+        let a = self.session("a");
+        self.cancel_speech(&a).await;
+        let id = "00000000-0000-4000-8000-0000000000a1".to_string();
+        let mut c = self.client.clone();
+        let r = call(limit, c.speech_press(SpeechPressRequest { session_id: a.clone(), utterance_id: id.clone() })).await;
+        if !matches!(r, Reply::Ok(())) {
+            self.expect("S15", Requirement::Must, "a poll result carries the utterance_id of the press", false, format!("press failed: {}", r.describe()));
+            return;
+        }
+        let mut c = self.client.clone();
+        let poll = call(limit, c.speech_poll(SpeechPollRequest { session_id: a.clone() })).await;
+        let (ok, detail) = match &poll {
+            Reply::Ok(result) => (result.utterance_id == id, if result.utterance_id.is_empty() { "empty".to_string() } else { "different id".to_string() }),
+            other => (false, other.describe()),
+        };
+        self.expect("S15", Requirement::Must, "a poll result carries the utterance_id of the press", ok, detail);
+        self.cancel_speech(&a).await;
     }
 
     /// Opens the SpeechAudio stream and pushes a short stretch of silence (simulating the Gateway). If it cannot be opened, returns None; the checks after it fail honestly.
@@ -633,7 +659,7 @@ impl Probe {
         let declared = declaration.feature_enabled(feature::AUDIO_INPUT);
         if declared {
             let mut c = self.client.clone();
-            let r = call(limit, c.speech_press(SpeechPressRequest { session_id: a.clone() })).await;
+            let r = call(limit, c.speech_press(SpeechPressRequest { session_id: a.clone(), utterance_id: String::new() })).await;
             if !matches!(r, Reply::Ok(())) {
                 self.expect("S13", Requirement::Must, "SpeechAudio accepts open, chunk and end without stream errors", false, format!("press failed: {}", r.describe()));
                 return;
@@ -761,7 +787,7 @@ impl Probe {
             self.skip("X1", Requirement::Must, "mutual exclusion: another session presses speech while pinyin is held", &format!("pinyin did not enter composition: {why}"));
         } else {
             let mut c = self.client.clone();
-            let r = call(limit, c.speech_press(SpeechPressRequest { session_id: b.clone() })).await;
+            let r = call(limit, c.speech_press(SpeechPressRequest { session_id: b.clone(), utterance_id: String::new() })).await;
             if exclusive {
                 self.expect("X1", Requirement::Must, "mutual exclusion: another session presses speech while pinyin is held returns ENGINE_HELD_BY_PINYIN", r.is_business(ErrorCode::EngineHeldByPinyin), r.describe());
             } else {
@@ -773,7 +799,7 @@ impl Probe {
 
         // Pinyin while speech holds the engine.
         let mut c = self.client.clone();
-        let r = call(limit, c.speech_press(SpeechPressRequest { session_id: a.clone() })).await;
+        let r = call(limit, c.speech_press(SpeechPressRequest { session_id: a.clone(), utterance_id: String::new() })).await;
         if !matches!(r, Reply::Ok(())) {
             self.skip("X2", Requirement::Must, "mutual exclusion: pinyin key while speech is held", &format!("speech was not pressed: {}", r.describe()));
             return;

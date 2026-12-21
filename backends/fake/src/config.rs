@@ -45,6 +45,20 @@ pub struct SpeechConfig {
     pub draft_count: u32,
     /// Declares and provides the input level (SpeechLevel): while recording, returns 0.2, 0.4, 0.6, 0.8 in turn, then restarts from 0.2.
     pub level: bool,
+    /// Whether and how the poll results carry the press's `utterance_id` (decision 0070). Anything but `Off` also declares the feature `utterance-id`.
+    pub utterance_echo: UtteranceEcho,
+}
+
+/// How the fake engine treats the `utterance_id` of the press.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UtteranceEcho {
+    /// Does not carry it and does not declare the feature (an old backend).
+    #[default]
+    Off,
+    /// Echoes the id of the press in every poll result.
+    Echo,
+    /// Answers with an id that is not the press's, as an engine would that returns a late result of an earlier recognition.
+    Wrong,
 }
 
 impl Default for SpeechConfig {
@@ -55,6 +69,7 @@ impl Default for SpeechConfig {
             pending_polls: 1,
             draft_count: 2,
             level: false,
+            utterance_echo: UtteranceEcho::Off,
         }
     }
 }
@@ -68,6 +83,7 @@ impl fmt::Debug for SpeechConfig {
             .field("pending_polls", &self.pending_polls)
             .field("draft_count", &self.draft_count)
             .field("level", &self.level)
+            .field("utterance_echo", &self.utterance_echo)
             .finish()
     }
 }

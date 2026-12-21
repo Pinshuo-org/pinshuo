@@ -103,6 +103,44 @@ pub(crate) struct Segment {
     pub emitting: bool,
     /// The translation direction the person chose for this utterance (`zh-en`, decision 0066), read from the press and checked; empty when none. It stays with the utterance: a reopened choice card uses it.
     pub translate: String,
+    /// The GUID sent to every engine with this press (decision 0070, `SpeechPressRequest.utterance_id`). A poll result that echoes a different id is not this recognition's.
+    pub engine_utterance: String,
+}
+
+/// A new GUID (version 4 layout) for one recognition (decision 0070). It is sent to every engine with the press and checked when they answer.
+/// Random per process (the hasher is seeded by the OS), mixed with a counter and the clock, so two ids never repeat. It is an identity, not a secret.
+pub(crate) fn new_utterance_guid() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let half = |salt: u64| {
+        let mut hasher = RandomState::new().build_hasher();
+        hasher.write_u64(counter);
+        hasher.write_u64(nanos);
+        hasher.write_u64(salt);
+        hasher.finish()
+    };
+    let (high, low) = (half(1), half(2));
+    let high = (high & 0xffff_ffff_ffff_0fff) | 0x4000;
+    let low = (low & 0x3fff_ffff_ffff_ffff) | 0x8000_0000_0000_0000;
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+        high >> 32,
+        (high >> 16) & 0xffff,
+        high & 0xffff,
+        low >> 48,
+        low & 0xffff_ffff_ffff
+    )
+}
+
+/// Whether a poll result belongs to another recognition: the engine echoed an id and it is not the one sent. An empty echo (an engine that does not carry it) never counts as a mismatch.
+pub(crate) fn belongs_to_other_utterance(expected: &str, echoed: &str) -> bool {
+    !echoed.is_empty() && !expected.is_empty() && echoed != expected
 }
 
 impl Segment {
@@ -224,8 +262,10 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[St
     } else {
         None
     };
+    let engine_utterance = new_utterance_guid();
     let request = eng::SpeechPressRequest {
         session_id: session.id.clone(),
+        utterance_id: engine_utterance.clone(),
     };
     let reply = match handle.call(client.speech_press(request)).await {
         Ok(reply) => reply.into_inner(),
@@ -258,6 +298,7 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[St
                 emitting: false,
                 translate: direction_code(translate),
                 audio,
+                engine_utterance,
             });
             if !emit_phase(&st, SpeechPhase::Listening) {
                 end_segment(core, session, &mut st, gen, None).await;
@@ -570,6 +611,15 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
                 return;
             }
         };
+        // Decision 0070: the engine says this result belongs to another recognition (a late answer of an earlier one). Do not use it: end this segment, the cleanup cancels the engine,
+        // and the person presses again. Nothing of the text is logged.
+        let expected = st.speech.as_ref().filter(|seg| seg.gen == gen).map_or("", |seg| seg.engine_utterance.as_str());
+        if belongs_to_other_utterance(expected, &result.utterance_id) {
+            eprintln!("pinshuo-gateway: speech result of another recognition dropped");
+            record_single_miss(&core, &st, SpeechMissKind::AllFailed, EngineMissReason::Failed);
+            end_segment(&core, &session, &mut st, gen, Some(Failure::speech_lost())).await;
+            return;
+        }
         match result.state {
             Some(speech_poll_result::State::Pending(_)) => {}
             Some(speech_poll_result::State::Draft(draft)) => {

@@ -14,7 +14,7 @@ use pinshuo_proto::engine::{
 };
 use pinshuo_proto::{feature, label, Capability};
 
-use crate::config::{FakeConfig, HealthState};
+use crate::config::{FakeConfig, HealthState, UtteranceEcho};
 use crate::lexicon::{candidates_with, syllables, Candidate, Extra};
 
 /// Default candidate page size (protocol: 0 means the default, 5).
@@ -69,6 +69,8 @@ enum Phase {
 #[derive(Debug)]
 struct Speech {
     session_id: String,
+    /// The `utterance_id` of the press (empty when the caller sent none).
+    utterance_id: String,
     phase: Phase,
     /// Number of input-level answers given so far, which determines the next level value.
     level_calls: u32,
@@ -160,6 +162,7 @@ impl Engine {
             .with_feature_if(self.config.resource_usage.is_some(), feature::RESOURCE_USAGE)
             .with_feature_if(self.config.self_learning, feature::SELF_LEARNING)
             .with_feature_if(self.config.key_batch, feature::KEY_BATCH)
+            .with_feature_if(self.config.speech.utterance_echo != UtteranceEcho::Off && self.config.declares(Capability::Speech), feature::UTTERANCE_ID)
     }
 
     /// Declares batch keys and processes `more_keys`.
@@ -486,7 +489,7 @@ impl Engine {
     // Speech
     // -----------------------------------------------------------------------
 
-    pub fn speech_press(&self, session_id: &str) -> Result<(), Rejection> {
+    pub fn speech_press(&self, session_id: &str, utterance_id: &str) -> Result<(), Rejection> {
         self.available()?;
         require_session(session_id)?;
         let mut st = self.lock();
@@ -518,6 +521,7 @@ impl Engine {
         }
         st.speech = Some(Speech {
             session_id: session_id.to_string(),
+            utterance_id: utterance_id.to_string(),
             phase: Phase::Recording,
             level_calls: 0,
         });
@@ -564,6 +568,11 @@ impl Engine {
         let cfg = &self.config.speech;
         let mut st = self.lock();
         let speech = speech_for(&mut st, session_id)?;
+        let echoed = match cfg.utterance_echo {
+            UtteranceEcho::Off => String::new(),
+            UtteranceEcho::Echo => speech.utterance_id.clone(),
+            UtteranceEcho::Wrong => format!("other-{}", speech.utterance_id),
+        };
 
         let step = match &mut speech.phase {
             Phase::Recording => SpeechStep::Pending,
@@ -592,20 +601,23 @@ impl Engine {
         };
 
         match step {
-            SpeechStep::Pending => Ok(speech_result(SpeechState::Pending(SpeechPending {}))),
+            SpeechStep::Pending => Ok(speech_result(SpeechState::Pending(SpeechPending {}), echoed)),
             SpeechStep::Draft(text) => {
-                Ok(speech_result(SpeechState::Draft(SpeechDraft { text })))
+                Ok(speech_result(SpeechState::Draft(SpeechDraft { text }), echoed))
             }
             SpeechStep::Final => {
                 speech.phase = Phase::Final;
-                Ok(speech_result(SpeechState::FinalResult(SpeechFinal {
-                    text: cfg.final_text.clone(),
-                })))
+                Ok(speech_result(
+                    SpeechState::FinalResult(SpeechFinal {
+                        text: cfg.final_text.clone(),
+                    }),
+                    echoed,
+                ))
             }
             SpeechStep::NoSpeech => {
             // No speech: the session ends after this poll.
                 st.speech = None;
-                Ok(speech_result(SpeechState::NoSpeech(SpeechNoSpeech {})))
+                Ok(speech_result(SpeechState::NoSpeech(SpeechNoSpeech {}), echoed))
             }
         }
     }
@@ -666,8 +678,8 @@ fn draft_prefix(final_text: &str, k: u32, total: u32) -> String {
     chars[..len].iter().collect()
 }
 
-fn speech_result(state: SpeechState) -> SpeechPollResult {
-    SpeechPollResult { state: Some(state) }
+fn speech_result(state: SpeechState, utterance_id: String) -> SpeechPollResult {
+    SpeechPollResult { state: Some(state), utterance_id }
 }
 
 /// Regenerates candidates and assigns a new snapshot number. Snapshot numbers increase globally, and older snapshots become invalid.

@@ -112,7 +112,7 @@ async fn backend(dir: &Path, audio: bool) -> (EngineServiceClient<Channel>, Arc<
 
 async fn press(client: &mut EngineServiceClient<Channel>, id: &str) {
     let r = client
-        .speech_press(SpeechPressRequest { session_id: id.into() })
+        .speech_press(SpeechPressRequest { session_id: id.into(), ..Default::default() })
         .await
         .unwrap()
         .into_inner();

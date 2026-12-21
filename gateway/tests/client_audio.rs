@@ -180,6 +180,7 @@ impl EngineService for AudioStub {
         Ok(Response::new(eng::SpeechPollResponse {
             outcome: Some(eng::speech_poll_response::Outcome::Result(eng::SpeechPollResult {
                 state: Some(state),
+                ..Default::default()
             })),
         }))
     }

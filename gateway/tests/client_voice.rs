@@ -827,6 +827,10 @@ struct StubState {
     poll_engine_error: AtomicBool,
     /// When true: SpeechPoll records the call, then the reply's result has no state (state is empty).
     poll_no_state: AtomicBool,
+    /// When true: every poll result echoes an utterance_id that is not the press's (a late answer of an earlier recognition, decision 0070).
+    poll_other_utterance: AtomicBool,
+    /// The `utterance_id` of the last press, and every id seen on presses (for the test that checks a new id per press).
+    utterances: Mutex<Vec<String>>,
     /// When true: GetHealth reports unavailable (backend still reachable).
     health_unavailable: AtomicBool,
     /// Which session currently holds the voice on the engine (the engine allows only one at a time).
@@ -981,7 +985,9 @@ impl EngineService for VoiceStub {
         request: Request<eng::SpeechPressRequest>,
     ) -> Result<Response<eng::SpeechPressResponse>, Status> {
         self.refusing()?;
-        let session_id = request.into_inner().session_id;
+        let request = request.into_inner();
+        let session_id = request.session_id;
+        self.0.utterances.lock().expect("lock").push(request.utterance_id);
         self.0.record("press", &session_id);
         // The engine accepts (or refuses) this press first, then waits press_delay_ms before replying: this simulates "the backend has taken effect, but the reply is slow".
         // A slow reply makes the Gateway time out and disconnect, and the in-flight handler is dropped with it, so the acceptance must happen before the wait.
@@ -1061,26 +1067,35 @@ impl EngineService for VoiceStub {
             return Ok(Response::new(eng::SpeechPollResponse {
                 outcome: Some(eng_poll::Outcome::Result(eng::SpeechPollResult {
                     state: None,
+                    ..Default::default()
                 })),
             }));
         }
+        let echoed = if self.0.poll_other_utterance.load(Ordering::SeqCst) {
+            "another-recognition".to_string()
+        } else {
+            self.0.utterances.lock().expect("lock").last().cloned().unwrap_or_default()
+        };
         let outcome = if self.0.held().as_deref() != Some(session_id.as_str()) {
             eng_poll::Outcome::Error(stub_error(ErrorCode::UnknownSession, "语音会话不存在"))
         } else if self.0.pending_forever.load(Ordering::SeqCst) {
             eng_poll::Outcome::Result(eng::SpeechPollResult {
                 state: Some(eng_poll_result::State::Pending(eng::SpeechPending {})),
+                utterance_id: echoed,
             })
         } else if self.0.no_speech.load(Ordering::SeqCst) {
             // The engine decides there is no speech and ends the session: afterwards the session no longer holds the voice on the engine.
             *self.0.held_by.lock().expect("lock") = None;
             eng_poll::Outcome::Result(eng::SpeechPollResult {
                 state: Some(eng_poll_result::State::NoSpeech(eng::SpeechNoSpeech {})),
+                utterance_id: echoed,
             })
         } else {
             eng_poll::Outcome::Result(eng::SpeechPollResult {
                 state: Some(eng_poll_result::State::FinalResult(eng::SpeechFinal {
                     text: FINAL_TEXT.to_string(),
                 })),
+                utterance_id: echoed,
             })
         };
         Ok(Response::new(eng::SpeechPollResponse {
@@ -2800,6 +2815,47 @@ async fn poll_engine_error_cancels_the_engine_before_ended() {
         UNAVAILABLE_MESSAGE,
     )
     .await;
+}
+
+/// Decision 0070: the engine answers with the id of another recognition (a late result of an earlier one). The Gateway does not use it: the segment ends as lost, the cancel
+/// reaches the engine before ENDED, and the person can press again. No final result is pushed.
+#[tokio::test]
+async fn a_result_of_another_recognition_is_dropped_and_the_engine_cancelled() {
+    recognition_failure_ends_after_cancel(
+        |s| s.poll_other_utterance.store(true, Ordering::SeqCst),
+        ClientErrorCode::CapabilityUnavailable,
+        LOST_MESSAGE,
+    )
+    .await;
+}
+
+/// Decision 0070: every press carries a GUID, a new one each time, and an echo of the right id is used as before.
+#[tokio::test]
+async fn every_press_carries_a_new_utterance_id_and_the_echo_is_accepted() {
+    let state = Arc::new(StubState::default());
+    let mut rig = stub_rig_with(state.clone(), 1_000, 10_000).await;
+    let a = open(&mut rig.client, "test-frontend").await;
+    let mut events = subscribe(&mut rig.client, &a).await;
+    for _ in 0..2 {
+        press(&mut rig.client, &a).await.expect("press should succeed");
+        release(&mut rig.client, &a).await.expect("release should succeed");
+        loop {
+            match next_speech_event(&mut events).await {
+                Ev::Phase(SpeechPhase::Ended) => break,
+                Ev::Final(text) => assert_eq!(text, FINAL_TEXT),
+                _ => {}
+            }
+        }
+    }
+    let ids = state.utterances.lock().expect("lock").clone();
+    assert_eq!(ids.len(), 2, "two presses reached the engine");
+    for id in &ids {
+        assert_eq!(id.len(), 36, "a GUID: {id}");
+        assert_eq!(id.matches('-').count(), 4);
+        assert_eq!(&id[14..15], "4", "version 4");
+    }
+    assert_ne!(ids[0], ids[1], "each press has its own id");
+    rig.finish().await;
 }
 
 /// The poll reply during recognition has no state: the segment ends with "backend returned no result" (后端没有返回结果), and the cancel reaches the engine before ENDED.

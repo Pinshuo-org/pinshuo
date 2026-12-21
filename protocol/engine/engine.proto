@@ -276,6 +276,10 @@ message PinyinCandidatesResponse {
 
 message SpeechPressRequest {
   string session_id = 1; // start holding to record; the pinyin composition of the same session_id is cleared
+  // Unique id of this one recognition (a GUID made by the Gateway for every press), optional. Empty means the caller did not send one.
+  // A backend that declares the feature `utterance-id` keeps it for the whole segment and echoes it in every `SpeechPollResult.utterance_id`.
+  // session_id names the frontend session and is the same for many recognitions; utterance_id names this recognition only, so a result that belongs to an earlier recognition can be told apart.
+  string utterance_id = 2;
 }
 
 message SpeechPressResponse {
@@ -319,6 +323,9 @@ message SpeechPollResult {
     SpeechFinal final_result = 3;
     SpeechNoSpeech no_speech = 4;
   }
+  // The `utterance_id` of the press this result belongs to (feature `utterance-id`). Empty when the backend does not echo it.
+  // The Gateway compares it with the id it sent: if it is not empty and differs, the result belongs to another recognition and is not used (the lane is treated as failed and cancelled).
+  string utterance_id = 5;
 }
 
 message SpeechPollResponse {

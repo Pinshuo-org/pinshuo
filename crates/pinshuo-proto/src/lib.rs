@@ -6,7 +6,7 @@
 pub const ENGINE_PROTOCOL_MAJOR: u32 = 1;
 
 /// Minor version of the engine protocol. Incremented when adding features or optional fields; for recording only, not used in compatibility checks.
-pub const ENGINE_PROTOCOL_MINOR: u32 = 4;
+pub const ENGINE_PROTOCOL_MINOR: u32 = 5;
 
 mod declaration;
 pub use declaration::{

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use pinshuo_backend_fake::{
     start as start_fake_server, FakeConfig, FakeServer, Faults, HealthConfig,
-    HealthState as FakeHealth, ListenAddr as FakeListen, SpeechConfig,
+    HealthState as FakeHealth, ListenAddr as FakeListen, SpeechConfig, UtteranceEcho,
 };
 use pinshuo_gateway::{FrontendListener, FrontendServer, Gateway, GatewayConfig, ListenAddress};
 use pinshuo_proto::client::client_service_client::ClientServiceClient;
@@ -822,6 +822,60 @@ async fn a_lane_with_no_speech_leaves_the_other_result() {
     let mut events = subscribe(&mut rig.client, &session).await;
     speak(&mut rig.client, &session).await;
     assert_eq!(events.final_text().await, "另一路听到了");
+    events.ended().await;
+    rig.finish().await;
+}
+
+/// Decision 0070: one engine answers with the id of another recognition (a late result of an earlier one). That lane is dropped and its text never reaches the person;
+/// the engine that answered for this recognition (and echoes the right id) is used alone.
+#[tokio::test]
+async fn a_lane_that_answers_for_another_recognition_is_dropped() {
+    let mut rig = rig(
+        vec![
+            (
+                "a",
+                SpeechConfig {
+                    utterance_echo: UtteranceEcho::Wrong,
+                    ..speech("上一句的旧文字")
+                },
+                FakeHealth::Ready,
+            ),
+            (
+                "b",
+                SpeechConfig {
+                    utterance_echo: UtteranceEcho::Echo,
+                    ..speech("这一句的新文字")
+                },
+                FakeHealth::Ready,
+            ),
+        ],
+        300,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    assert_eq!(events.final_text().await, "这一句的新文字");
+    events.ended().await;
+    assert!(!events.saw_choice(), "the dropped lane is not offered as a choice");
+    rig.finish().await;
+}
+
+/// Engines that echo the right id, and engines that do not echo at all (old backends), are used as before.
+#[tokio::test]
+async fn lanes_that_echo_the_right_id_or_nothing_still_vote_together() {
+    let mut rig = rig(
+        vec![
+            ("a", SpeechConfig { utterance_echo: UtteranceEcho::Echo, ..speech("北京欢迎你") }, FakeHealth::Ready),
+            ("b", speech("北京欢迎你"), FakeHealth::Ready),
+        ],
+        300,
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    speak(&mut rig.client, &session).await;
+    assert_eq!(events.final_text().await, "北京欢迎你");
     events.ended().await;
     rig.finish().await;
 }

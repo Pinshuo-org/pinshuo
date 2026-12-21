@@ -145,6 +145,7 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("PinyinResetResponse", "result", 1, "Empty"),
     ("PinyinResetResponse", "error", 2, "EngineError"),
     ("SpeechPressRequest", "session_id", 1, "string"),
+    ("SpeechPressRequest", "utterance_id", 2, "string"),
     ("SpeechPressResponse", "result", 1, "Empty"),
     ("SpeechPressResponse", "error", 2, "EngineError"),
     ("SpeechReleaseRequest", "session_id", 1, "string"),
@@ -157,6 +158,7 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("SpeechPollResult", "draft", 2, "SpeechDraft"),
     ("SpeechPollResult", "final_result", 3, "SpeechFinal"),
     ("SpeechPollResult", "no_speech", 4, "SpeechNoSpeech"),
+    ("SpeechPollResult", "utterance_id", 5, "string"),
     ("SpeechPollResponse", "result", 1, "SpeechPollResult"),
     ("SpeechPollResponse", "error", 2, "EngineError"),
     ("SpeechAckRequest", "session_id", 1, "string"),
@@ -455,6 +457,7 @@ fn capabilities_are_features_not_an_enum() {
 struct CallLog {
     pinyin_keys: Mutex<Vec<PinyinKeyRequest>>,
     speech: Mutex<Vec<(&'static str, String)>>,
+    utterance: Mutex<String>,
 }
 
 struct FakeEngine {
@@ -577,6 +580,7 @@ impl EngineService for FakeEngine {
     ) -> Result<Response<SpeechPressResponse>, Status> {
         let req = request.into_inner();
         self.log.speech.lock().unwrap().push(("press", req.session_id));
+        *self.log.utterance.lock().unwrap() = req.utterance_id;
         Ok(Response::new(SpeechPressResponse {
             outcome: Some(speech_press_response::Outcome::Result(Default::default())),
         }))
@@ -606,6 +610,7 @@ impl EngineService for FakeEngine {
                 state: Some(speech_poll_result::State::Draft(SpeechDraft {
                     text: "草稿样例".to_string(),
                 })),
+                utterance_id: self.log.utterance.lock().unwrap().clone(),
             })),
         }))
     }
@@ -746,6 +751,7 @@ async fn loopback_grpc_round_trip_keeps_fields() {
     let press = client
         .speech_press(SpeechPressRequest {
             session_id: "voice-1".to_string(),
+            utterance_id: "0b9d3c5e-1111-4222-8333-444455556666".to_string(),
         })
         .await
         .expect("SpeechPress")
@@ -782,7 +788,11 @@ async fn loopback_grpc_round_trip_keeps_fields() {
     match polled.outcome {
         Some(speech_poll_response::Outcome::Result(SpeechPollResult {
             state: Some(speech_poll_result::State::Draft(draft)),
-        })) => assert_eq!(draft.text, "草稿样例"),
+            utterance_id,
+        })) => {
+            assert_eq!(draft.text, "草稿样例");
+            assert_eq!(utterance_id, "0b9d3c5e-1111-4222-8333-444455556666", "the press id comes back in the poll result");
+        }
         other => panic!("expected draft, actual {other:?}"),
     }
     assert_eq!(
