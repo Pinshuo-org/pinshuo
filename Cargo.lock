@@ -1559,10 +1559,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pinshuo-scheme"
-version = "0.1.0"
-
-[[package]]
 name = "pinshuo-symbols"
 version = "0.1.0"
 
