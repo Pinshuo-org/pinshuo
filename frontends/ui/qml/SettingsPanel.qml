@@ -241,6 +241,14 @@ Window {
     property string pageId: backend.pages.length > 0 ? backend.pages[0].id : ""
     property string lifecycleStage: "overview"
     property string query: ""
+    property real lifecyclePulseStartY: 0
+    property real lifecyclePulseEndY: 0
+    property real lifecyclePulseProgress: 0
+    property real lifecyclePulseOpacity: 0
+    property real lifecyclePulseArrival: 0
+    property int lifecyclePulseDuration: 260
+    property real detailOffsetY: 0
+    property real detailOpacity: 1
     property bool flash: false         // "已保存" (Saved) is showing
     readonly property bool searching: win.query.trim() !== ""
     readonly property var shown: win.computeShown(win.pageId, win.query, win.lifecycleStage)
@@ -296,11 +304,40 @@ Window {
     // A pick on the timeline: the settings pane follows. Stacked under the timeline the pane is scrolled into view; beside it the page only moves up when the pane's head is out of sight.
     function pick(id) {
         win.lifecycleStage = id;
+        if (win.lifecycleMeta && id !== "overview" && id !== "appearance") {
+            Qt.callLater(function () {
+                var first = nodeRepeater.itemAt(0);
+                var target = null;
+                for (var i = 0; i < nodeRepeater.count; i++) {
+                    var candidate = nodeRepeater.itemAt(i);
+                    if (candidate && !candidate.isBoundary && candidate.modelData.id === id) { target = candidate; break; }
+                }
+                if (first && target) {
+                    var startY = first.y + first.centerY;
+                    var endY = target.y + target.centerY;
+                    var span = Math.max(0, endY - startY);
+                    win.lifecyclePulseStartY = startY;
+                    win.lifecyclePulseEndY = endY;
+                    win.lifecyclePulseDuration = span <= 1 ? 40 : Math.max(120, Math.min(320, Math.round(span * 0.55)));
+                    win.lifecyclePulseProgress = 0;
+                    win.lifecyclePulseOpacity = 0.95;
+                    win.lifecyclePulseArrival = 0;
+                    lifecyclePulse.restart();
+                }
+            });
+        } else {
+            lifecyclePulse.stop();
+            win.lifecyclePulseProgress = 0;
+            win.lifecyclePulseOpacity = 0;
+            win.lifecyclePulseArrival = 0;
+        }
         Qt.callLater(function () {
+            win.detailOffsetY = 0;
             var top = Math.max(0, detail.mapToItem(flick.contentItem, 0, 0).y - 12);
             var most = Math.max(0, flick.contentHeight - flick.height);
             if (!win.splitLife) flick.contentY = Math.min(top, most);
             else if (flick.contentY > top) flick.contentY = top;
+            if (win.lifeMode) detailEnter.restart();
         });
     }
 
@@ -454,6 +491,24 @@ Window {
         function onAppliedCountChanged() { win.flash = true; flashTimer.restart(); }
     }
     Timer { id: flashTimer; interval: 1700; onTriggered: win.flash = false }
+    SequentialAnimation {
+        id: lifecyclePulse
+        ScriptAction { script: { win.lifecyclePulseArrival = 0; } }
+        ParallelAnimation {
+            NumberAnimation { target: win; property: "lifecyclePulseProgress"; from: 0; to: 1; duration: win.lifecyclePulseDuration; easing.type: Easing.OutCubic }
+            NumberAnimation { target: win; property: "lifecyclePulseOpacity"; from: 0.95; to: 0.85; duration: win.lifecyclePulseDuration; easing.type: Easing.OutCubic }
+        }
+        ScriptAction { script: { win.lifecyclePulseArrival = 1; } }
+        ParallelAnimation {
+            NumberAnimation { target: win; property: "lifecyclePulseOpacity"; to: 0; duration: 240; easing.type: Easing.InCubic }
+            NumberAnimation { target: win; property: "lifecyclePulseArrival"; to: 0; duration: 260; easing.type: Easing.OutCubic }
+        }
+    }
+    ParallelAnimation {
+        id: detailEnter
+        NumberAnimation { target: win; property: "detailOffsetY"; from: -8; to: 0; duration: 220; easing.type: Easing.OutCubic }
+        NumberAnimation { target: win; property: "detailOpacity"; from: 0.72; to: 1; duration: 190; easing.type: Easing.OutCubic }
+    }
 
     Component.onCompleted: {
         panel.start();
@@ -724,6 +779,7 @@ Window {
                                     color: vRow.chosen ? win.well : (vArea.containsMouse ? win.hover : "transparent")
                                     border.width: vRow.chosen ? 1.5 : 0
                                     border.color: win.ink
+                                    Behavior on color { ColorAnimation { duration: 140; easing.type: Easing.OutCubic } }
                                     activeFocusOnTab: true
                                     Accessible.role: Accessible.PageTab
                                     Accessible.name: vRow.modelData.label
@@ -816,6 +872,7 @@ Window {
                                             color: nd.chosen ? win.well : (rowArea.containsMouse ? win.hover : "transparent")
                                             border.width: nd.chosen ? 1.5 : 0
                                             border.color: win.ink
+                                            Behavior on color { ColorAnimation { duration: 140; easing.type: Easing.OutCubic } }
                                         }
                                         MouseArea {
                                             id: rowArea
@@ -831,22 +888,30 @@ Window {
                                             x: nd.spineX - 8; y: nd.centerY - 8; width: 16; height: 16; radius: 8
                                             color: nd.frontend ? win.ink : win.card
                                             border.width: 2; border.color: win.ink
+                                            scale: nd.chosen ? 1.18 : 1
+                                            Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
                                         }
                                         Rectangle {
                                             visible: !nd.isStage && !nd.isBoundary && !nd.isTap
                                             x: nd.spineX - 6; y: nd.centerY - 6; width: 12; height: 12; radius: 3
                                             color: (!nd.toggle || nd.on) ? win.ink : win.card
                                             border.width: 2; border.color: win.ink
+                                            scale: nd.chosen ? 1.18 : 1
+                                            Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
                                         }
                                         Rectangle {
                                             visible: nd.isTap
-                                            x: nd.spineX; y: nd.centerY - 0.75; width: 18; height: 1.5; color: win.mute
+                                            x: nd.spineX; y: nd.centerY - 0.75; width: 18; height: 1.5
+                                            color: nd.chosen ? win.ink : win.mute
+                                            Behavior on color { ColorAnimation { duration: 140; easing.type: Easing.OutCubic } }
                                         }
                                         Rectangle {
                                             visible: nd.isTap
                                             x: nd.spineX + 18; y: nd.centerY - 4.5; width: 9; height: 9; radius: 4.5
                                             color: nd.on ? win.ink : win.card
-                                            border.width: 1.5; border.color: win.mute
+                                            border.width: 1.5; border.color: nd.chosen ? win.ink : win.mute
+                                            scale: nd.chosen ? 1.18 : 1
+                                            Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
                                         }
                                         Column {
                                             visible: !nd.isBoundary
@@ -946,12 +1011,71 @@ Window {
                                 Rectangle { width: tlCol.width; height: 1; color: win.line }
                                 Repeater { model: [{ id: "appearance", label: "外观与提示音", hint: "不在语音输入里" }]; delegate: viewRow }
                             }
+
+                            // Click feedback overlay: a vertical pulse travels top-to-bottom along the spine (sibling of tlCol so it never shifts layout).
+                            Item {
+                                id: pulseOverlay
+                                visible: win.lifeMode && (win.lifecyclePulseOpacity > 0.01 || win.lifecyclePulseArrival > 0.01)
+                                x: tlCol.x
+                                y: tlCol.y
+                                width: tlCol.width
+                                height: tlCol.height
+                                z: 2
+                                readonly property real spineX: 22
+                                readonly property real span: Math.max(0, win.lifecyclePulseEndY - win.lifecyclePulseStartY)
+                                readonly property real headY: win.lifecyclePulseStartY + span * win.lifecyclePulseProgress
+
+                                Rectangle {
+                                    visible: pulseOverlay.span > 1
+                                    x: pulseOverlay.spineX - 1.5
+                                    y: win.lifecyclePulseStartY
+                                    width: 3
+                                    height: pulseOverlay.span * win.lifecyclePulseProgress
+                                    radius: 1.5
+                                    color: win.ink
+                                    opacity: win.lifecyclePulseOpacity * 0.45
+                                }
+                                Rectangle {
+                                    visible: pulseOverlay.span > 1
+                                    x: pulseOverlay.spineX - 2.5
+                                    y: Math.max(win.lifecyclePulseStartY, pulseOverlay.headY - 26)
+                                    width: 5
+                                    height: Math.min(26, pulseOverlay.headY - win.lifecyclePulseStartY)
+                                    radius: 2.5
+                                    color: win.ink
+                                    opacity: win.lifecyclePulseOpacity * 0.92
+                                }
+                                Rectangle {
+                                    x: pulseOverlay.spineX - 5
+                                    y: pulseOverlay.headY - 5
+                                    width: 10
+                                    height: 10
+                                    radius: 5
+                                    color: win.ink
+                                    opacity: win.lifecyclePulseOpacity
+                                    scale: 0.9 + 0.3 * win.lifecyclePulseProgress
+                                }
+                                Rectangle {
+                                    x: pulseOverlay.spineX - 12
+                                    y: win.lifecyclePulseEndY - 12
+                                    width: 24
+                                    height: 24
+                                    radius: 12
+                                    color: "transparent"
+                                    border.width: 2
+                                    border.color: win.ink
+                                    opacity: win.lifecyclePulseArrival * 0.65
+                                    scale: 0.45 + 0.75 * (1 - win.lifecyclePulseArrival)
+                                }
+                            }
                         }
 
                         Column {
                             id: detail
                             width: (win.lifeMode && win.splitLife) ? lifeBody.width - win.timelineWidth - lifeBody.spacing : lifeBody.width
                             spacing: 22
+                            opacity: win.detailOpacity
+                            transform: Translate { y: win.detailOffsetY }
 
                             // what the picked position is, and where it can end
                             Column {
