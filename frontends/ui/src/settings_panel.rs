@@ -457,12 +457,13 @@ const IMAGES_GROUP_NOTE: &str = "这些设置和下面的图库与命令行 pins
 const SHAPING_GROUP_NOTE: &str = "几路拼音引擎给出候选后，Gateway 按固定的顺序依次整理：融合方式 → 个人词库 → 上下文 → 整句纠正。顺序不能改，每一步只能开或关；第一个候选只有在信号足够强时才会被换掉，这条规则关不掉。只配了一个拼音后端时，这一组的设置不起作用。改了从下一段拼音组合起生效。没写过的项由 Gateway 配置里的同名选项决定。";
 
 /// The panel's rows of the candidate-shaping group and the setting each one is, in the order of the pipeline (decision 0072, `F10`). The file names are those of the shared table.
-const SHAPING_KEYS: [&str; 5] = ["pinyin_fusion", "pinyin_lexicon", "pinyin_lexicon_inject", "pinyin_context_rerank", "pinyin_lexicon_correct"];
+const SHAPING_KEYS: [&str; 6] = ["pinyin_fusion", "pinyin_fusion_weights", "pinyin_lexicon", "pinyin_lexicon_inject", "pinyin_context_rerank", "pinyin_lexicon_correct"];
 
 fn shaping_setting(key: &str) -> Option<pinshuo_config::settings::Setting> {
-    use pinshuo_config::settings::{PINYIN_CONTEXT_RERANK, PINYIN_FUSION, PINYIN_LEXICON, PINYIN_LEXICON_CORRECT, PINYIN_LEXICON_INJECT};
+    use pinshuo_config::settings::{PINYIN_CONTEXT_RERANK, PINYIN_FUSION, PINYIN_FUSION_WEIGHTS, PINYIN_LEXICON, PINYIN_LEXICON_CORRECT, PINYIN_LEXICON_INJECT};
     Some(match key {
         "pinyin_fusion" => PINYIN_FUSION,
+        "pinyin_fusion_weights" => PINYIN_FUSION_WEIGHTS,
         "pinyin_lexicon" => PINYIN_LEXICON,
         "pinyin_lexicon_inject" => PINYIN_LEXICON_INJECT,
         "pinyin_context_rerank" => PINYIN_CONTEXT_RERANK,
@@ -1051,10 +1052,19 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
         "融合方式",
         Control::Choice,
         "",
-        "几路引擎的候选合成一份的办法。覆盖优先（默认）：整句和多路都给出的排前面；名次融合：只按各路名次打分合并；主引擎优先：照主引擎的顺序排，别的引擎只补充；多数优先：给出它的引擎越多越靠前。",
+        "几路引擎的候选合成一份的办法。覆盖优先（默认）：整句和多路都给出的排前面；名次融合：只按各路名次打分合并；主引擎优先：照主引擎的顺序排，别的引擎只补充；多数优先：给出它的引擎越多越靠前；按权重：名次融合，但每个引擎的分量按下面一行的权重算。公开语料上的离线实验（没有上下文，不是线上实测）：名次融合和覆盖优先几乎一样；主引擎优先的首选命中少 1.5 到 4.9 个点；多数优先少 3.1 到 22.7 个点。按权重取决于你填的权重，没有评分。",
         "拼音 融合 合并 策略 方式 多引擎 投票 覆盖 名次 主引擎 多数 候选整理 fusion strategy merge rrf anchor majority coverage",
     );
-    pinyin_fusion.choices = choices(&[("coverage-majority", "覆盖优先"), ("rrf", "名次融合"), ("anchor", "主引擎优先"), ("majority", "多数优先")]);
+    pinyin_fusion.choices = choices(&[("coverage-majority", "覆盖优先"), ("rrf", "名次融合"), ("anchor", "主引擎优先"), ("majority", "多数优先"), ("weighted", "按权重")]);
+    let mut pinyin_fusion_weights = entry(
+        "pinyin_fusion_weights",
+        "引擎权重",
+        Control::Text,
+        "",
+        "只在融合方式选「按权重」时起作用。写成 引擎=数字，多个用英文逗号隔开，例如：wanxiang=2,doubao=1。数字从 0.1 到 10，越大越信这个引擎；没写的引擎算 1；留空表示各引擎一样。按权重时第一个候选就是得分最高的，不再优先主引擎的第一个。",
+        "拼音 融合 权重 引擎 信任 加权 候选整理 weights weighted engine",
+    );
+    pinyin_fusion_weights.extra = json!({ "placeholder": "例如：wanxiang=2,doubao=1", "preview": false });
     let pinyin_lexicon = entry(
         "pinyin_lexicon",
         "个人词库",
@@ -1088,7 +1098,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
         "整句候选里有词库里的写法时，多给出一个改成词库写法的版本。个人词库关着时不起作用。",
         "拼音 整句 纠正 词库 候选整理 correct sentence lexicon",
     );
-    let mut shaping_group = group("候选整理", vec![pinyin_fusion, pinyin_lexicon, pinyin_lexicon_inject, pinyin_context_rerank, pinyin_lexicon_correct]);
+    let mut shaping_group = group("候选整理", vec![pinyin_fusion, pinyin_fusion_weights, pinyin_lexicon, pinyin_lexicon_inject, pinyin_context_rerank, pinyin_lexicon_correct]);
     shaping_group.note = SHAPING_GROUP_NOTE.into();
     shaping_group.stage = "composing";
 
@@ -2219,6 +2229,19 @@ impl Model {
                 let Some(base) = &self.base else { return self.fail(key, "没有配置文件夹") };
                 Store::new(base).set(&Model::images_setting(key), value).map(|_| ()).map_err(|e| e.to_string())
             }
+            "pinyin_fusion_weights" => {
+                let Some(base) = &self.base else { return self.fail(key, "没有配置文件夹") };
+                let store = Store::new(base);
+                let setting = shaping_setting(key).expect("a shaping row");
+                // Empty means no weights: the file goes away and every engine weighs the same.
+                let result = if value.trim().is_empty() { store.unset(&setting).map(|_| ()) } else { store.set(&setting, value).map(|_| ()) };
+                match result {
+                    Err(pinshuo_config::ConfigError::InvalidValue { .. }) => {
+                        return self.refuse("权重要写成 引擎=数字，数字从 0.1 到 10，每个引擎只写一次，多个用英文逗号隔开，例如：wanxiang=2,doubao=1")
+                    }
+                    other => other.map_err(|e| e.to_string()),
+                }
+            }
             key if shaping_setting(key).is_some() => {
                 let Some(base) = &self.base else { return self.fail(key, "没有配置文件夹") };
                 Store::new(base).set(&shaping_setting(key).expect("checked"), value).map(|_| ()).map_err(|e| e.to_string())
@@ -2895,10 +2918,19 @@ mod tests {
         let keys: Vec<&str> = group.entries.iter().map(|e| e.key.as_str()).collect();
         assert_eq!(keys, SHAPING_KEYS);
         let controls: Vec<Control> = group.entries.iter().map(|e| e.control).collect();
-        assert_eq!(controls, [Control::Choice, Control::Switch, Control::Choice, Control::Switch, Control::Switch]);
+        assert_eq!(controls, [Control::Choice, Control::Text, Control::Switch, Control::Choice, Control::Switch, Control::Switch]);
         // The page says the settings have no effect with one backend, that the order is fixed, and that the first place rule cannot be switched off.
         for word in ["只配了一个拼音后端", "顺序不能改", "关不掉", "下一段拼音组合"] {
             assert!(group.note.contains(word), "the group note says {word:?}: {}", group.note);
+        }
+        // The fusion row quotes the offline scores of `docs/research/fusion-strategies.md` and says they are not online data; the weights row says it acts only with the weighted strategy and how the first place is chosen.
+        let fusion = group.entries.iter().find(|e| e.key == "pinyin_fusion").unwrap();
+        for word in ["离线实验", "不是线上实测", "1.5 到 4.9", "3.1 到 22.7", "按权重"] {
+            assert!(fusion.desc.contains(word), "the fusion row says {word:?}: {}", fusion.desc);
+        }
+        let weights = group.entries.iter().find(|e| e.key == "pinyin_fusion_weights").unwrap();
+        for word in ["按权重", "0.1 到 10", "没写的引擎算 1", "得分最高"] {
+            assert!(weights.desc.contains(word), "the weights row says {word:?}: {}", weights.desc);
         }
         // The lexicon row says it cannot open a lexicon the Gateway did not open, and that switching it off stops learning at once.
         let lexicon = group.entries.iter().find(|e| e.key == "pinyin_lexicon").unwrap();
@@ -2913,14 +2945,15 @@ mod tests {
 
     #[test]
     fn the_candidate_shaping_settings_are_written_through_the_shared_store_and_refuse_other_values() {
-        use pinshuo_config::settings::{PINYIN_CONTEXT_RERANK, PINYIN_FUSION, PINYIN_LEXICON, PINYIN_LEXICON_CORRECT, PINYIN_LEXICON_INJECT};
+        use pinshuo_config::settings::{PINYIN_CONTEXT_RERANK, PINYIN_FUSION, PINYIN_FUSION_WEIGHTS, PINYIN_LEXICON, PINYIN_LEXICON_CORRECT, PINYIN_LEXICON_INJECT};
         let dir = tempfile::tempdir().unwrap();
         let mut m = model_in(dir.path(), &[]);
         // No file: the defaults of the shared table, and nothing is written by reading.
-        assert_eq!(SHAPING_KEYS.map(|k| m.value(k).unwrap()), ["coverage-majority", "on", "full", "on", "on"]);
+        assert_eq!(SHAPING_KEYS.map(|k| m.value(k).unwrap()), ["coverage-majority", "", "on", "full", "on", "on"]);
         assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
         for (key, value, name) in [
             ("pinyin_fusion", "majority", "pinyin-fusion"),
+            ("pinyin_fusion_weights", "wanxiang=2,doubao=0.5", "pinyin-fusion-weights"),
             ("pinyin_lexicon", "off", "pinyin-lexicon"),
             ("pinyin_lexicon_inject", "prefix", "pinyin-lexicon-inject"),
             ("pinyin_context_rerank", "off", "pinyin-context-rerank"),
@@ -2933,13 +2966,26 @@ mod tests {
         // What the panel wrote is what the shared reader reads back, and a fresh panel shows it.
         let store = Store::new(dir.path());
         assert_eq!(
-            [&PINYIN_FUSION, &PINYIN_LEXICON, &PINYIN_LEXICON_INJECT, &PINYIN_CONTEXT_RERANK, &PINYIN_LEXICON_CORRECT].map(|s| store.get(s).unwrap().value),
-            ["majority", "off", "prefix", "off", "off"]
+            [&PINYIN_FUSION, &PINYIN_FUSION_WEIGHTS, &PINYIN_LEXICON, &PINYIN_LEXICON_INJECT, &PINYIN_CONTEXT_RERANK, &PINYIN_LEXICON_CORRECT].map(|s| store.get(s).unwrap().value),
+            ["majority", "wanxiang=2,doubao=0.5", "off", "prefix", "off", "off"]
         );
         let again = model_in(dir.path(), &[]);
-        assert_eq!(SHAPING_KEYS.map(|k| again.value(k).unwrap()), ["majority", "off", "prefix", "off", "off"]);
+        assert_eq!(SHAPING_KEYS.map(|k| again.value(k).unwrap()), ["majority", "wanxiang=2,doubao=0.5", "off", "prefix", "off", "off"]);
         // A value that is not one of the options writes nothing, for a choice and for a switch.
-        assert!(m.set_value("pinyin_fusion", "weighted").is_empty(), "weighted is not built in yet");
+        assert!(m.set_value("pinyin_fusion", "no-such-strategy").is_empty());
+        // The weights are canonicalised on write, a bad list is refused with a reason and keeps the file, and an empty one removes it.
+        assert_eq!(m.set_value("pinyin_fusion_weights", " wanxiang=2.0 , doubao=1 "), vec![Effect::Applied]);
+        assert_eq!(file(dir.path(), "pinyin-fusion-weights").as_deref(), Some("wanxiang=2,doubao=1\n"));
+        for bad in ["wanxiang", "wanxiang=0", "wanxiang=11", "wanxiang=1,wanxiang=2", "wanxiang=a"] {
+            assert!(m.set_value("pinyin_fusion_weights", bad).is_empty(), "{bad}");
+            assert!(m.notice().contains("引擎=数字"), "{}", m.notice());
+        }
+        assert_eq!(file(dir.path(), "pinyin-fusion-weights").as_deref(), Some("wanxiang=2,doubao=1\n"));
+        assert_eq!(m.set_value("pinyin_fusion_weights", "  "), vec![Effect::Applied]);
+        assert_eq!(file(dir.path(), "pinyin-fusion-weights"), None);
+        assert_eq!(m.set_value("pinyin_fusion", "weighted"), vec![Effect::Applied]);
+        assert_eq!(file(dir.path(), "pinyin-fusion").as_deref(), Some("weighted\n"));
+        assert_eq!(m.set_value("pinyin_fusion", "majority"), vec![Effect::Applied]);
         assert!(m.set_value("pinyin_lexicon_inject", "all").is_empty());
         assert!(m.set_value("pinyin_lexicon", "maybe").is_empty());
         assert_eq!((file(dir.path(), "pinyin-fusion").as_deref(), file(dir.path(), "pinyin-lexicon").as_deref()), (Some("majority\n"), Some("off\n")));
