@@ -126,6 +126,9 @@ pub(crate) enum FusionStrategy {
     Anchor,
     /// By how many engines gave the candidate, most first; ties go to the higher-priority engine, then to the rank in it. No anchoring: the first item is the most agreed one.
     Majority,
+    /// Weighted reciprocal rank fusion: score = sum of weight / (60 + rank) with the weight of each engine from the `pinyin-fusion-weights` setting (1 for an engine not listed). The first item is the
+    /// best score: no anchoring, since the weights are how the user says which engine to trust. Ties go to the higher-priority engine, then to the rank in it. With equal weights it orders like `Rrf` but may have a different first place.
+    Weighted,
 }
 
 impl FusionStrategy {
@@ -135,6 +138,7 @@ impl FusionStrategy {
         FusionStrategy::Rrf,
         FusionStrategy::Anchor,
         FusionStrategy::Majority,
+        FusionStrategy::Weighted,
     ];
 
     /// The name used in the setting and in logs. Names only, never candidates (decision 0072 item 8).
@@ -144,6 +148,7 @@ impl FusionStrategy {
             FusionStrategy::Rrf => "rrf",
             FusionStrategy::Anchor => "anchor",
             FusionStrategy::Majority => "majority",
+            FusionStrategy::Weighted => "weighted",
         }
     }
 
@@ -159,6 +164,7 @@ impl FusionStrategy {
             FusionStrategy::Rrf => merge_rrf(lists, limit),
             FusionStrategy::Anchor => merge_anchor(lists, limit),
             FusionStrategy::Majority => merge_majority(lists, limit),
+            FusionStrategy::Weighted => merge_weighted(lists, limit),
         }
     }
 }
@@ -175,8 +181,8 @@ struct Entry {
     seen: usize,
 }
 
-/// Collect the distinct candidates of all lists, each with all of its sources and its RRF score (the part every strategy shares). The entries come in order of first appearance.
-fn collect(lists: &[LaneList]) -> Vec<Entry> {
+/// Collect the distinct candidates of all lists, each with all of its sources and its RRF score (the part every strategy shares); the engine weights count only when `use_weights` is set (strategy `weighted`). The entries come in order of first appearance.
+fn collect(lists: &[LaneList], use_weights: bool) -> Vec<Entry> {
     let mut index: HashMap<(&str, u32), usize> = HashMap::new();
     let mut entries: Vec<Entry> = Vec::new();
     for list in lists {
@@ -188,7 +194,8 @@ fn collect(lists: &[LaneList]) -> Vec<Entry> {
             if own.insert(key, ()).is_some() {
                 continue;
             }
-            let contribution = list.weight / (RRF_K + (rank + 1) as f64);
+            let weight = if use_weights { list.weight } else { 1.0 };
+            let contribution = weight / (RRF_K + (rank + 1) as f64);
             let source = Source {
                 lane: list.lane,
                 index: rank,
@@ -238,7 +245,7 @@ fn into_merged(entries: Vec<Entry>) -> Vec<Merged> {
 ///
 /// `total` is the number of pinyin letters in the current pre-edit; a candidate whose `LaneList::consumed` equals it is a whole-pre-edit candidate. `limit` is the maximum number kept (0 means no limit).
 pub(crate) fn merge(lists: &[LaneList], total: u32, limit: usize) -> Vec<Merged> {
-    let mut entries = collect(lists);
+    let mut entries = collect(lists, false);
 
     // Participating engines: those with candidates.
     let participating = lists.iter().filter(|l| !l.texts.is_empty()).count();
@@ -280,7 +287,7 @@ pub(crate) fn merge(lists: &[LaneList], total: u32, limit: usize) -> Vec<Merged>
 
 /// Strategy `rrf`: score order plus first-place anchoring (decision 0009). One engine with candidates keeps its own order, as in every strategy.
 fn merge_rrf(lists: &[LaneList], limit: usize) -> Vec<Merged> {
-    let mut entries = collect(lists);
+    let mut entries = collect(lists, false);
     let participating = lists.iter().filter(|l| !l.texts.is_empty()).count();
     if participating < 2 {
         entries.sort_by_key(|e| e.seen);
@@ -304,16 +311,33 @@ fn merge_rrf(lists: &[LaneList], limit: usize) -> Vec<Merged> {
     finish(merged, limit)
 }
 
+/// Strategy `weighted`: the weighted score decides, nothing else. One engine with candidates keeps its own order, as in every strategy.
+fn merge_weighted(lists: &[LaneList], limit: usize) -> Vec<Merged> {
+    let mut entries = collect(lists, true);
+    let participating = lists.iter().filter(|l| !l.texts.is_empty()).count();
+    if participating < 2 {
+        entries.sort_by_key(|e| e.seen);
+    } else {
+        entries.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then(a.best.cmp(&b.best))
+                .then(a.seen.cmp(&b.seen))
+        });
+    }
+    finish(into_merged(entries), limit)
+}
+
 /// Strategy `anchor`: the order of the highest-priority engine that has candidates, then the rest by engine priority and rank (`best` is the smallest (engine, rank) of the sources).
 fn merge_anchor(lists: &[LaneList], limit: usize) -> Vec<Merged> {
-    let mut entries = collect(lists);
+    let mut entries = collect(lists, false);
     entries.sort_by_key(|e| e.best);
     finish(into_merged(entries), limit)
 }
 
 /// Strategy `majority`: the most agreed first; ties by engine priority and rank.
 fn merge_majority(lists: &[LaneList], limit: usize) -> Vec<Merged> {
-    let mut entries = collect(lists);
+    let mut entries = collect(lists, false);
     entries.sort_by(|a, b| {
         b.sources
             .len()
@@ -648,6 +672,37 @@ mod tests {
         // A strict majority for another first item still replaces the anchor's.
         let lists = vec![covered(0, &[("甲", 5), ("乙", 5)]), covered(1, &[("乙", 5)]), covered(2, &[("乙", 5)])];
         assert_eq!(FusionStrategy::Rrf.merge(&lists, 5, 0)[0].text, "乙");
+    }
+
+    fn weighted(mut lists: Vec<LaneList>, weights: &[f64]) -> Vec<LaneList> {
+        for (list, weight) in lists.iter_mut().zip(weights) {
+            list.weight = *weight;
+        }
+        lists
+    }
+
+    /// F12 `weighted`: the engine weights decide, and only this strategy reads them.
+    #[test]
+    fn weighted_follows_the_engine_weights_and_no_other_strategy_reads_them() {
+        let lists = vec![covered(0, &[("甲", 5), ("乙", 5)]), covered(1, &[("丙", 5), ("甲", 5)]), covered(2, &[("丁", 5), ("丙", 5)])];
+        // Equal weights: 甲 and 丙 are both given twice at ranks 1 and 2, so the scores tie and the higher-priority engine's 甲 wins.
+        let equal = FusionStrategy::Weighted.merge(&lists, 5, 0);
+        assert_eq!(text_of(&equal)[..2], ["甲", "丙"]);
+        // A light main engine: its first item loses to what two others agree on.
+        let light = weighted(lists.clone(), &[0.1, 1.0, 1.0]);
+        assert_eq!(FusionStrategy::Weighted.merge(&light, 5, 0)[0].text, "丙");
+        // A heavy third engine that shares nothing: its first item is first and its second item is second, no anchoring.
+        let lists = vec![covered(0, &[("甲", 5), ("乙", 5)]), covered(1, &[("丙", 5), ("甲", 5)]), covered(2, &[("丁", 5), ("戊", 5)])];
+        let heavy = weighted(lists.clone(), &[1.0, 1.0, 5.0]);
+        let merged = FusionStrategy::Weighted.merge(&heavy, 5, 0);
+        assert_eq!(text_of(&merged)[..2], ["丁", "戊"]);
+        // The weights are ignored by every other strategy.
+        for strategy in FusionStrategy::ALL.iter().filter(|s| **s != FusionStrategy::Weighted) {
+            assert_eq!(strategy.merge(&heavy, 5, 0), strategy.merge(&lists, 5, 0), "{} must not read the weights", strategy.id());
+        }
+        // Scores are the weighted sums.
+        let top = &FusionStrategy::Weighted.merge(&heavy, 5, 0)[0];
+        assert!((top.score - 5.0 / 61.0).abs() < 1e-12, "{}", top.score);
     }
 
     /// F6: the same input gives the same output on every run, for every strategy.

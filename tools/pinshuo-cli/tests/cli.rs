@@ -171,7 +171,8 @@ fn the_pinyin_shaping_settings_are_listed_set_and_refused_by_the_command_line() 
     let row = |key: &str| v.as_array().unwrap().iter().find(|r| r["key"] == key).unwrap_or_else(|| panic!("{key} is not listed")).clone();
     assert_eq!(row("pinyin-fusion")["default"], "coverage-majority");
     assert!(row("pinyin-fusion")["expected"].as_str().unwrap().contains("anchor"));
-    for key in ["pinyin-lexicon", "pinyin-lexicon-inject", "pinyin-lexicon-correct", "pinyin-context-rerank"] {
+    assert!(row("pinyin-fusion")["expected"].as_str().unwrap().contains("weighted"));
+    for key in ["pinyin-fusion-weights", "pinyin-lexicon", "pinyin-lexicon-inject", "pinyin-lexicon-correct", "pinyin-context-rerank"] {
         row(key);
     }
     let o = e.run(&["config", "set", "pinyin-fusion", "Anchor"]);
@@ -187,6 +188,18 @@ fn the_pinyin_shaping_settings_are_listed_set_and_refused_by_the_command_line() 
     assert_eq!(read(&e.config, "pinyin-lexicon-inject"), "prefix\n");
     assert!(e.run(&["config", "unset", "pinyin-fusion"]).status.success());
     assert!(!e.config.join("pinyin-fusion").exists());
+
+    // The weights of the `weighted` strategy: `engine=number`, canonical on write, refused when malformed or out of range.
+    let o = e.run(&["config", "set", "pinyin-fusion-weights", "wanxiang=2.0, doubao=0.5"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(read(&e.config, "pinyin-fusion-weights"), "wanxiang=2,doubao=0.5\n");
+    for bad in ["wanxiang", "wanxiang=0", "wanxiang=11", "wanxiang=1,wanxiang=2"] {
+        let o = e.run(&["config", "set", "pinyin-fusion-weights", bad]);
+        assert_eq!(o.status.code(), Some(1), "{bad}");
+    }
+    assert_eq!(read(&e.config, "pinyin-fusion-weights"), "wanxiang=2,doubao=0.5\n", "a refused value keeps the file");
+    assert!(e.run(&["config", "set", "pinyin-fusion", "weighted"]).status.success());
+    assert_eq!(read(&e.config, "pinyin-fusion"), "weighted\n");
 }
 
 #[test]

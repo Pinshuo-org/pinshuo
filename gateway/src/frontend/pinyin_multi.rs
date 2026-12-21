@@ -1041,7 +1041,7 @@ fn install(
     // (`st.multi` is still there; every way a composition ends clears it) keeps the shaping it started with, and only the first install of a composition reads the settings.
     // The lexicon master switch only decides whether this composition reads and applies the lexicon; it never opens or closes it.
     let shaping = match st.multi.as_ref() {
-        Some(running) => running.shaping,
+        Some(running) => running.shaping.clone(),
         None => core.gateway.config().gateway.pinyin_shaping_now(),
     };
     st.multi = Some(Multi {
@@ -1084,6 +1084,11 @@ fn fuse(multi: &Multi, preedit: &str, context: Option<&Context>) -> Vec<Merged> 
     fuse_with(multi, preedit, context, &mut |_| {})
 }
 
+/// The weight of an engine in the `weighted` strategy: the one listed for its id, else 1. Other strategies do not read it.
+fn lane_weight(weights: &[(String, f64)], id: &str) -> f64 {
+    weights.iter().find(|(engine, _)| engine == id).map_or(1.0, |(_, weight)| *weight)
+}
+
 /// The steps of the candidate pipeline (decision 0072), in the order they run. `fuse_with` reports each step that actually runs, so a test can pin the order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Step {
@@ -1106,7 +1111,7 @@ fn fuse_with(multi: &Multi, preedit: &str, context: Option<&Context>, step: &mut
         .iter()
         .map(|lane| LaneList {
             lane: lane.index,
-            weight: 1.0,
+            weight: lane_weight(&multi.shaping.weights, &lane.id),
             texts: lane.texts.clone(),
             consumed: lane.consumed.clone(),
         })
@@ -1963,6 +1968,7 @@ mod personal_tests {
             merged: Vec::new(),
             shaping: PinyinShaping {
                 strategy: FusionStrategy::default(),
+                weights: Vec::new(),
                 lexicon: true,
                 inject: lexicon.as_ref().map(|l| l.settings().inject).unwrap_or_default(),
                 correct: lexicon.as_ref().map(|l| l.settings().correct).unwrap_or(true),
@@ -2342,6 +2348,23 @@ mod personal_tests {
 
     fn context_of(s: &Scenario) -> Context {
         Context { before: s.before.chars().collect(), ..Context::default() }
+    }
+
+    /// F12: the weights of the setting reach the fusion by engine id, and only the `weighted` strategy uses them.
+    #[test]
+    fn engine_weights_are_looked_up_by_id_and_used_only_by_the_weighted_strategy() {
+        assert_eq!(lane_weight(&[("lane1".to_string(), 3.0)], "lane1"), 3.0);
+        assert_eq!(lane_weight(&[("lane1".to_string(), 3.0)], "lane0"), 1.0, "an engine not listed weighs 1");
+        assert_eq!(lane_weight(&[], "lane0"), 1.0);
+        let lanes: [(&[&str], &[u32]); 3] = [(&["甲", "乙"], &[5, 5]), (&["丙", "甲"], &[5, 5]), (&["丁", "戊"], &[5, 5])];
+        let mut m = multi(&lanes, None, vec![false; 3]);
+        m.shaping.strategy = FusionStrategy::Weighted;
+        assert_eq!(fuse(&m, "abcde", None)[0].text, "甲", "no weights: a tie on score goes to the higher-priority engine");
+        m.shaping.weights = vec![("lane2".to_string(), 5.0)];
+        let merged = fuse(&m, "abcde", None);
+        assert_eq!((merged[0].text.as_str(), merged[1].text.as_str()), ("丁", "戊"), "the heavy engine leads");
+        m.shaping.strategy = FusionStrategy::Rrf;
+        assert_eq!(fuse(&m, "abcde", None)[0].text, "甲", "rrf ignores the weights");
     }
 
     /// F1: for every strategy and every combination of the switches, the candidate S1 puts first is replaced at the first place only by a candidate that has a context bonus of

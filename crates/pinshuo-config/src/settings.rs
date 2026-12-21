@@ -37,9 +37,16 @@ pub enum Kind {
     /// A list of translation directions: comma-separated `<source>-<target>` (separators when reading also plus signs and whitespace). The default is [`crate::translate::DEFAULT_DIRECTIONS`].
     /// Reading keeps the valid entries and drops the rest; writing rejects anything that is not a direction, a repeated entry is merged, and the list cannot be empty.
     Directions,
+    /// A list of per-engine weights: `<engine>=<number>` separated by commas, plus signs or whitespace, e.g. `wanxiang=2,doubao=1` (decision 0072). The number is in `MIN_WEIGHT..=MAX_WEIGHT`;
+    /// an engine not listed weighs 1. Empty means all engines weigh the same. Writing rejects anything else and a repeated engine; reading keeps the valid entries (the first of a repeated engine).
+    Weights,
     /// A list of fixed times in the day: comma-separated `HH:MM` (local time), up to [`MAX_TIMES`]; the canonical form is ascending, de-duplicated and zero-padded. Empty means off.
     Times,
 }
+
+/// The range of one engine weight in `Kind::Weights`.
+pub const MIN_WEIGHT: f64 = 0.1;
+pub const MAX_WEIGHT: f64 = 10.0;
 
 /// Maximum number of times for `Kind::Times`. The Gateway also truncates to this number when reading (`gateway/src/restart.rs`).
 pub const MAX_TIMES: usize = 4;
@@ -209,7 +216,7 @@ pub const VOICE_TRANSLATE_AZURE_KEY: Setting = Setting {
 
 /// The built-in pinyin fusion strategies (decision 0072), in the order they are listed to the user; the first is the default. `gateway/src/frontend/pinyin_merge.rs`
 /// (`FusionStrategy::ALL`) must have the same names in the same order: a Gateway test checks it.
-pub const PINYIN_FUSION_STRATEGIES: &[&str] = &["coverage-majority", "rrf", "anchor", "majority"];
+pub const PINYIN_FUSION_STRATEGIES: &[&str] = &["coverage-majority", "rrf", "anchor", "majority", "weighted"];
 /// How the personal lexicon adds words the engines did not give (decision 0037): none, only whole-pre-edit words, or also prefix words.
 const LEXICON_INJECT_MODES: &[&str] = &["off", "full", "prefix"];
 
@@ -221,7 +228,14 @@ pub const PINYIN_FUSION: Setting = Setting {
         default: "coverage-majority",
         ignore_case: true,
     },
-    summary: "How the candidates of several pinyin engines are fused: coverage-majority (whole sentences and engine agreement first), rrf (rank fusion only), anchor (the main engine's order, others fill in), majority (most engines agreeing first); read when a composition starts, acts only with two or more pinyin backends (decision 0072)",
+    summary: "How the candidates of several pinyin engines are fused: coverage-majority (whole sentences and engine agreement first), rrf (rank fusion only), anchor (the main engine's order, others fill in), majority (most engines agreeing first), weighted (rank fusion with the weights of pinyin-fusion-weights); read when a composition starts, acts only with two or more pinyin backends (decision 0072)",
+};
+
+pub const PINYIN_FUSION_WEIGHTS: Setting = Setting {
+    key: "pinyin-fusion-weights",
+    env: None,
+    kind: Kind::Weights,
+    summary: "Engine weights for the weighted strategy, e.g. wanxiang=2,doubao=1 (0.1 to 10; an engine not listed weighs 1; empty means all equal); read when a composition starts and used only by pinyin-fusion = weighted (decision 0072)",
 };
 
 pub const PINYIN_LEXICON: Setting = Setting {
@@ -531,6 +545,7 @@ pub const SETTINGS: &[Setting] = &[
         summary: "Preference for pinyin backends, e.g. doubao,wanxiang; empty means all pinyin backends configured in the Gateway",
     },
     PINYIN_FUSION,
+    PINYIN_FUSION_WEIGHTS,
     PINYIN_LEXICON,
     PINYIN_LEXICON_INJECT,
     PINYIN_LEXICON_CORRECT,
@@ -631,7 +646,7 @@ impl Setting {
     pub fn default_value(&self) -> &'static str {
         match self.kind {
             Kind::Choice { default, .. } | Kind::Word { default } => default,
-            Kind::Text | Kind::Apps | Kind::Line | Kind::Engines { .. } | Kind::Times => "",
+            Kind::Text | Kind::Apps | Kind::Line | Kind::Engines { .. } | Kind::Times | Kind::Weights => "",
             Kind::Direction => translate::OFF,
             Kind::Directions => translate::DEFAULT_DIRECTIONS,
         }
@@ -656,6 +671,7 @@ impl Setting {
                 "comma-separated directions <source>-<target> such as zh-en,en-zh (languages: {}); at least one",
                 translate::LANGUAGES.iter().map(|l| l.code).collect::<Vec<_>>().join(", ")
             ),
+            Kind::Weights => format!("engine=number pairs such as wanxiang=2,doubao=1 (number from {MIN_WEIGHT} to {MAX_WEIGHT}; each engine once)"),
             Kind::Times => format!("local time HH:MM, comma-separated, up to {MAX_TIMES} (e.g. 04:00,16:30)"),
         }
     }
@@ -751,6 +767,14 @@ impl Setting {
                     }
                 }
             }
+            Kind::Weights => {
+                let (weights, bad) = parse_weights(text);
+                if weights.is_empty() {
+                    default(if bad.is_empty() { Source::Default } else { Source::InvalidFile })
+                } else {
+                    Effective { value: join_weights(&weights), source: Source::File }
+                }
+            }
             Kind::Engines { speech } => {
                 let (ids, bad) = split_engines(text, speech);
                 if ids.is_empty() {
@@ -844,6 +868,14 @@ impl Setting {
                     Ok(times.join(","))
                 }
             }
+            Kind::Weights => {
+                let (weights, invalid) = parse_weights(input);
+                if weights.is_empty() || !invalid.is_empty() {
+                    Err(bad(self))
+                } else {
+                    Ok(join_weights(&weights))
+                }
+            }
             Kind::Engines { speech } => {
                 let (ids, invalid) = split_engines(input, speech);
                 if ids.is_empty() || !invalid.is_empty() {
@@ -854,6 +886,30 @@ impl Setting {
             }
         }
     }
+}
+
+/// Splits a weights list: returns the valid `(engine, weight)` pairs (the first of a repeated engine, order kept) and the invalid items (a repeat counts as invalid).
+/// An item is `<engine>=<number>`; the engine is an ID, the number is finite and in `MIN_WEIGHT..=MAX_WEIGHT`.
+pub fn parse_weights(text: &str) -> (Vec<(String, f64)>, Vec<String>) {
+    let mut pairs: Vec<(String, f64)> = Vec::new();
+    let mut invalid = Vec::new();
+    for item in text.split(is_engine_separator).filter(|t| !t.is_empty()) {
+        let parsed = item.split_once('=').and_then(|(id, number)| {
+            let weight: f64 = number.parse().ok()?;
+            (valid_engine_id(id) && weight.is_finite() && (MIN_WEIGHT..=MAX_WEIGHT).contains(&weight)).then(|| (id.to_string(), weight))
+        });
+        match parsed {
+            Some((id, _)) if pairs.iter().any(|(seen, _)| *seen == id) => invalid.push(item.to_string()),
+            Some(pair) => pairs.push(pair),
+            None => invalid.push(item.to_string()),
+        }
+    }
+    (pairs, invalid)
+}
+
+/// The canonical text of a weights list: `engine=number` joined by commas, the number in its shortest form (`2`, `0.5`).
+pub fn join_weights(weights: &[(String, f64)]) -> String {
+    weights.iter().map(|(id, weight)| format!("{id}={weight}")).collect::<Vec<_>>().join(",")
 }
 
 /// Time list: comma- or whitespace-separated `H:MM` / `HH:MM`. Returns (the ascending, de-duplicated list in canonical `HH:MM` form, and the invalid items).
@@ -1054,6 +1110,29 @@ mod tests {
         for name in PINYIN_FUSION_STRATEGIES {
             assert_eq!(store.set(&PINYIN_FUSION, name).unwrap(), *name);
         }
+    }
+
+    #[test]
+    fn the_fusion_weights_are_engine_number_pairs_in_a_range() {
+        // Decision 0072: `engine=number`, the number in 0.1..=10, each engine once; reading is lenient, writing strict.
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        assert!(find("pinyin-fusion-weights").is_some());
+        let first = store.get(&PINYIN_FUSION_WEIGHTS).unwrap();
+        assert_eq!((first.value.as_str(), first.source), ("", Source::Default));
+        for bad in ["", "wanxiang", "wanxiang=", "wanxiang=x", "wanxiang=0", "wanxiang=0.05", "wanxiang=11", "wanxiang=NaN", "wanxiang=inf", "=2", "wan xiang=2", "wanxiang=1,wanxiang=2", "wanxiang=2,doubao"] {
+            assert!(store.set(&PINYIN_FUSION_WEIGHTS, bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(store.get(&PINYIN_FUSION_WEIGHTS).unwrap().source, Source::Default, "a refused value writes nothing");
+        assert_eq!(store.set(&PINYIN_FUSION_WEIGHTS, " wanxiang=2.0 + doubao=0.50  rime-frost=10 ").unwrap(), "wanxiang=2,doubao=0.5,rime-frost=10");
+        let now = store.get(&PINYIN_FUSION_WEIGHTS).unwrap();
+        assert_eq!((now.value.as_str(), now.source), ("wanxiang=2,doubao=0.5,rime-frost=10", Source::File));
+        // Lenient on read: the valid entries stay, the first of a repeated engine wins, and a file with nothing valid is the default.
+        let (pairs, bad) = parse_weights("a=2,b=zz,a=3,c=0.5");
+        assert_eq!(pairs, vec![("a".to_string(), 2.0), ("c".to_string(), 0.5)]);
+        assert_eq!(bad, vec!["b=zz".to_string(), "a=3".to_string()]);
+        assert_eq!(PINYIN_FUSION_WEIGHTS.effective(Some("zz")).source, Source::InvalidFile);
+        assert!(store.unset(&PINYIN_FUSION_WEIGHTS).unwrap());
     }
 
     #[test]

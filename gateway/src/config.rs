@@ -311,10 +311,12 @@ impl InjectMode {
 }
 
 /// The pinyin candidate pipeline settings in force when a composition starts (decision 0072): the fusion strategy and the switches of the shaping steps after it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PinyinShaping {
     /// S1: how the engines' lists are fused.
     pub strategy: crate::frontend::FusionStrategy,
+    /// S1: the engine weights of the `weighted` strategy, `(engine id, weight)`; an engine not listed weighs 1. Read (and kept) only with that strategy.
+    pub weights: Vec<(String, f64)>,
     /// S2 to S4, personal lexicon master: off means it is not read, written to or applied.
     pub lexicon: bool,
     /// S2: which lexicon words are added that the engines did not give.
@@ -336,6 +338,7 @@ pub(crate) const VOICE_TRANSLATE_GOOGLE_ENDPOINT_FILE: &str = "voice-translate-g
 pub(crate) const VOICE_TRANSLATE_AZURE_REGION_FILE: &str = "voice-translate-azure-region";
 pub(crate) const VOICE_TRANSLATE_AZURE_KEY_FILE: &str = "voice-translate-azure-key";
 pub(crate) const PINYIN_FUSION_FILE: &str = "pinyin-fusion";
+pub(crate) const PINYIN_FUSION_WEIGHTS_FILE: &str = "pinyin-fusion-weights";
 pub(crate) const PINYIN_LEXICON_FILE: &str = "pinyin-lexicon";
 pub(crate) const PINYIN_LEXICON_INJECT_FILE: &str = "pinyin-lexicon-inject";
 pub(crate) const PINYIN_LEXICON_CORRECT_FILE: &str = "pinyin-lexicon-correct";
@@ -402,11 +405,18 @@ impl GatewaySection {
     /// invalid file defers to it (for the fusion strategy, to the built-in default). Read when a composition starts and kept for its whole lifecycle, so one composition never mixes two rules.
     /// A file never opens or closes the lexicon: with `lexicon = false` in `gateway.toml` the lexicon is not open and `on` here changes nothing.
     pub(crate) fn pinyin_shaping_now(&self) -> PinyinShaping {
+        let strategy = self
+            .read_line(PINYIN_FUSION_FILE)
+            .and_then(|word| crate::frontend::FusionStrategy::from_id(&word.to_ascii_lowercase()))
+            .unwrap_or_default();
         PinyinShaping {
-            strategy: self
-                .read_line(PINYIN_FUSION_FILE)
-                .and_then(|word| crate::frontend::FusionStrategy::from_id(&word.to_ascii_lowercase()))
-                .unwrap_or_default(),
+            strategy,
+            // Only the weighted strategy reads the weights file. Lenient: the valid pairs are kept, the rest dropped (a file with none is the same as no file).
+            weights: if strategy == crate::frontend::FusionStrategy::Weighted {
+                self.read_line(PINYIN_FUSION_WEIGHTS_FILE).map(|line| pinshuo_config::settings::parse_weights(&line).0).unwrap_or_default()
+            } else {
+                Vec::new()
+            },
             lexicon: self.pinyin_lexicon_now(),
             inject: self
                 .read_line(PINYIN_LEXICON_INJECT_FILE)
@@ -1484,6 +1494,7 @@ address = "unix:/tmp/a.sock"
     fn the_pinyin_shaping_file_names_and_strategies_are_those_of_the_shared_settings_table() {
         use pinshuo_config::settings as table;
         assert_eq!(PINYIN_FUSION_FILE, table::PINYIN_FUSION.key);
+        assert_eq!(PINYIN_FUSION_WEIGHTS_FILE, table::PINYIN_FUSION_WEIGHTS.key);
         assert_eq!(PINYIN_LEXICON_FILE, table::PINYIN_LEXICON.key);
         assert_eq!(PINYIN_LEXICON_INJECT_FILE, table::PINYIN_LEXICON_INJECT.key);
         assert_eq!(PINYIN_LEXICON_CORRECT_FILE, table::PINYIN_LEXICON_CORRECT.key);
@@ -1517,7 +1528,7 @@ address = "unix:/tmp/a.sock"
         assert!(base.lexicon && base.correct, "the lexicon and its correction default to on");
         assert_eq!(base.inject, InjectMode::Prefix, "from gateway.toml");
         assert!(!base.context, "from gateway.toml");
-        assert_eq!(no_dir.pinyin_shaping_now(), PinyinShaping { strategy: Default::default(), lexicon: true, inject: InjectMode::Full, correct: true, context: true });
+        assert_eq!(no_dir.pinyin_shaping_now(), PinyinShaping { strategy: Default::default(), weights: Vec::new(), lexicon: true, inject: InjectMode::Full, correct: true, context: true });
 
         // Valid files win, whatever the case, and each one only moves its own field.
         write(PINYIN_FUSION_FILE, "Anchor\n");
@@ -1526,7 +1537,7 @@ address = "unix:/tmp/a.sock"
         write(PINYIN_LEXICON_CORRECT_FILE, "off\n");
         write(PINYIN_CONTEXT_RERANK_FILE, "on\n");
         let shaped = g.pinyin_shaping_now();
-        assert_eq!(shaped, PinyinShaping { strategy: crate::frontend::FusionStrategy::Anchor, lexicon: false, inject: InjectMode::Off, correct: false, context: true });
+        assert_eq!(shaped, PinyinShaping { strategy: crate::frontend::FusionStrategy::Anchor, weights: Vec::new(), lexicon: false, inject: InjectMode::Off, correct: false, context: true });
         assert!(!g.pinyin_lexicon_now() && g.pinyin_context_rerank_now());
 
         // An empty, unknown or garbled file defers (the strategy to the default), and does not change the other fields.
@@ -1538,6 +1549,19 @@ address = "unix:/tmp/a.sock"
         assert_eq!(g.pinyin_shaping_now(), base);
         std::fs::remove_file(dir.path().join(PINYIN_FUSION_FILE)).unwrap();
         assert_eq!(g.pinyin_shaping_now(), base);
+
+        // The weights file is read only with the weighted strategy; the valid pairs are kept, and a file with none valid is no weights.
+        write(PINYIN_FUSION_WEIGHTS_FILE, "wanxiang=2, doubao=zz, rime-frost=0.5\n");
+        assert_eq!(g.pinyin_shaping_now().weights, Vec::<(String, f64)>::new(), "not read while the strategy is not weighted");
+        write(PINYIN_FUSION_FILE, "weighted\n");
+        let weighted = g.pinyin_shaping_now();
+        assert_eq!(weighted.strategy, crate::frontend::FusionStrategy::Weighted);
+        assert_eq!(weighted.weights, vec![("wanxiang".to_string(), 2.0), ("rime-frost".to_string(), 0.5)]);
+        write(PINYIN_FUSION_WEIGHTS_FILE, "nonsense\n");
+        assert!(g.pinyin_shaping_now().weights.is_empty());
+        std::fs::remove_file(dir.path().join(PINYIN_FUSION_WEIGHTS_FILE)).unwrap();
+        assert!(g.pinyin_shaping_now().weights.is_empty());
+        std::fs::remove_file(dir.path().join(PINYIN_FUSION_FILE)).unwrap();
 
         // gateway.toml can be the one that turns things off, and a file turns them back on.
         let off = parse(&format!("settings_dir = \"{}\"\nlexicon = false\nlexicon_correct = false", dir.path().display())).unwrap().gateway;

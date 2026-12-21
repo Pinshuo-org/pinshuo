@@ -10,7 +10,7 @@ Date: 2026-12-21. Status: measurement note, not a decision. It is step 4 of ADR 
 | Answers | The raw answers of eleven backends collected on 2026-12-13 (`data/raw_20261213.jsonl.xz`), the same file for every strategy, so the comparison is paired (same input, same answers) |
 | Code | The production source `pinyin_merge.rs`, pulled into `gateway/examples/pinyin_eval.rs` by `#[path]`; `fuse --strategy <id>` picks the strategy |
 | Score | Rank of the whole-sentence reference answer in the fused list: top 1 is rank 1, top 5 the first page, top 15 three pages. Differences are paired, normal-approximation 95% interval |
-| Engine sets | The four engine profiles of ADR 0039 (`balanced`, `quality`, `page`, `fast`) in the order the profile lists them, and the ten engines of the fusion-eval README. `single` is left out: with one lane every strategy gives that engine's own order (`F6`) |
+| Engine sets | The four engine profiles of ADR 0039 (`balanced`, `quality`, `page`, `fast`) in the order the profile lists them, and the ten engines of the fusion-eval README. `single` is left out: with one lane every strategy gives that engine's own order (`F6`). `weighted` (step 5 of ADR 0072) is left out too: its result is whatever weights the user writes, and with the offline tool's weights all 1 it is rank fusion with the best score first |
 
 Reproduce (in `repos/pinshuo`):
 
