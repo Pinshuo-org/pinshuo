@@ -87,6 +87,15 @@ python3 -I tools/pinyin-eval/strategy_scores.py coverage-majority=fused-coverage
 - The ten-engine and four-engine sets include engines that are not reachable in the same way online (the commercial ones through bridges, ADR 0039 item 4), and the latency of a profile is not part of this score. Poetry is near zero for every strategy (0.9% top 1): the corpus is outside what pinyin engines are built for.
 - `strategy_scores.py` prints counts and rates only, never corpus text.
 
+## What a coverage-first evaluation needs
+
+The question this note cannot answer is whether the coverage tiers of `coverage-majority` (ADR 0018) beat plain rank fusion. It needs candidates that say how many letters they consumed, so that "this candidate covers the whole input" is something the data knows. Today that is missing at the source: the `wanxiang` backend sends an empty `consumed_lens` (`backends/wanxiang/src/engine.rs`, two places), as do the other engines but `doubao`; the contract allows it (`protocol/engine`, "either the same length as `texts` or empty"). Two ways to get it, in the order of cost:
+
+1. **Collect again with engines that report it.** An engine that can report consumption (for librime, probably from the segment end of the composition; not checked; the `D3` requirement) is changed first, the 35000 inputs are collected again for it, and the four strategies are scored on sets that include it. The raw file of 2026-12-13 stays as the baseline. Needs the owner's engines running and nobody typing (`pinyin_eval collect` holds the single-instance backends).
+2. **Online data.** The decision log (ADR 0049) records which candidate was chosen and from which lane; a strategy cannot be replayed on it without the candidate lists of every lane, which are not recorded. A recording mode would be a separate decision about privacy (ADR 0049 item on text).
+
+Until one of these exists, `coverage-majority` stays the default because it is the unchanged rule, not because this note shows it wins over `rrf`. Tracked as `F11` in `docs/testing/pinyin-input-requirements.md`.
+
 ## Reading for the settings page
 
 - `coverage-majority` (default) is the best or tied for best top 1 and top 5 on all five sets, except top 5 of the ten-engine set, where `anchor` is 0.5 points higher (+0.48 ± 0.25) and loses 4.7 points at top 1.
