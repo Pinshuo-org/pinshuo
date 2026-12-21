@@ -550,7 +550,7 @@ fn consumed_lens(preedit: &str, candidates: &[String]) -> Vec<u32> {
         .iter()
         .map(|text| {
             let chars = text.chars().count();
-            let all_chinese = chars > 0 && text.chars().all(|c| ('\u{3400}'..='\u{9fff}').contains(&c));
+            let all_chinese = chars > 0 && text.chars().all(is_han);
             if all_chinese && chars < syllables {
                 ends[chars - 1]
             } else {
@@ -563,6 +563,12 @@ fn consumed_lens(preedit: &str, candidates: &[String]) -> Vec<u32> {
     } else {
         lens
     }
+}
+
+/// Whether a character is a Han character: the main blocks, the compatibility block, the rare extensions (U+20000 on) and the ideographic zero 〇. The rare ones are real candidates:
+/// librime lists them for the syllables they read as, and one of them consumes one syllable like any other.
+fn is_han(c: char) -> bool {
+    matches!(c, '\u{3007}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{323af}')
 }
 
 /// Splits the preedit after a partial selection into "chosen text" and "remaining pinyin" (keeps only letters and apostrophes; spaces added by librime are dropped).
@@ -770,6 +776,12 @@ mod tests {
     fn consumed_lens_gives_zero_when_not_sure() {
         // English, symbols, mixed text, as many characters as syllables or more, and the empty text are 0; the sure ones in the same list are still given.
         assert_eq!(consumed_lens("ni'hao", &texts(&["你", "hello", "你好", "你好吗", "你a", ""])), vec![3, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn consumed_lens_counts_the_rare_han_characters_and_the_ideographic_zero() {
+        // Measured on the real scheme: these are listed for one syllable and consume one syllable (they were taken for mixed text and read as the whole preedit).
+        assert_eq!(consumed_lens("ling'wai'yi", &texts(&["\u{3007}", "\u{26c21}", "\u{2b27c}", "\u{4e00}\u{3007}", "a"])), vec![5, 5, 5, 9, 0]);
     }
 
     #[test]
