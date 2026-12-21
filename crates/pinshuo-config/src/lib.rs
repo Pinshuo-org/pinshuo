@@ -47,6 +47,15 @@ use std::path::Path;
 /// Writes a text file: first writes a temporary file in the same directory and then renames it, so the reading side (frontend, Gateway) never reads a half-written file.
 /// Creates the directory if it does not exist (on Unix-like systems, permissions 0700 apply only to the newly created level). The temporary file does not end in `.txt`, so the vocabulary will not read it by mistake.
 pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<(), ConfigError> {
+    write_atomic_with(path, text, false)
+}
+
+/// Like [`write_atomic`], for a secret: on Unix-like systems the file is created readable by its owner only (0600) before anything is written to it.
+pub(crate) fn write_atomic_private(path: &Path, text: &str) -> Result<(), ConfigError> {
+    write_atomic_with(path, text, true)
+}
+
+fn write_atomic_with(path: &Path, text: &str, private: bool) -> Result<(), ConfigError> {
     let io = |source| ConfigError::Io {
         path: path.to_path_buf(),
         source,
@@ -62,7 +71,7 @@ pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<(), ConfigError> {
         .unwrap_or_default();
     let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
     let written = (|| {
-        let mut file = std::fs::File::create(&tmp)?;
+        let mut file = create_file(&tmp, private)?;
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
         std::fs::rename(&tmp, path)
@@ -72,6 +81,22 @@ pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<(), ConfigError> {
         return Err(io(source));
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn create_file(path: &Path, private: bool) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    if private {
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+#[cfg(not(unix))]
+fn create_file(path: &Path, _private: bool) -> std::io::Result<std::fs::File> {
+    std::fs::File::create(path)
 }
 
 #[cfg(unix)]

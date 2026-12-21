@@ -57,6 +57,8 @@ pub struct Setting {
 }
 
 const ON_OFF: &[&str] = &["on", "off"];
+/// The online translation services (decision 0068); a choice has to name one, there is no default.
+const TRANSLATE_PROVIDERS: &[&str] = &["azure", "google"];
 
 pub const VOICE_SUFFIX_ENABLED: Setting = Setting {
     key: "voice-suffix-enabled",
@@ -153,6 +155,56 @@ pub const VOICE_TRANSLATE_DIRECTIONS: Setting = Setting {
     env: None,
     kind: Kind::Directions,
     summary: "The directions the toolbar button cycles through, comma-separated <source>-<target> (languages: zh, en); the order is the cycling order (decision 0066)",
+};
+
+pub const VOICE_TRANSLATE_ENABLED: Setting = Setting {
+    key: "voice-translate-enabled",
+    env: None,
+    kind: Kind::Choice {
+        choices: ON_OFF,
+        default: "off",
+        ignore_case: true,
+    },
+    summary: "Override the voice translation switch (on, off); absent defers to gateway.toml. On sends the text of every translated utterance to the online service named in voice-translate-provider (decisions 0066, 0068, 0069)",
+};
+
+pub const VOICE_TRANSLATE_PROVIDER: Setting = Setting {
+    key: "voice-translate-provider",
+    env: None,
+    kind: Kind::Choice {
+        choices: TRANSLATE_PROVIDERS,
+        default: "",
+        ignore_case: true,
+    },
+    summary: "Online service that translates voice text (azure, google); absent defers to gateway.toml, and there is no default: naming the service is the consent that the text goes there (decisions 0068, 0069)",
+};
+
+pub const VOICE_TRANSLATE_AZURE_ENDPOINT: Setting = Setting {
+    key: "voice-translate-azure-endpoint",
+    env: None,
+    kind: Kind::Line,
+    summary: "Azure Translator only: the base address of the resource instead of the built-in one, e.g. https://api.translator.azure.cn (http:// or https://); absent defers to gateway.toml (decision 0069)",
+};
+
+pub const VOICE_TRANSLATE_GOOGLE_ENDPOINT: Setting = Setting {
+    key: "voice-translate-google-endpoint",
+    env: None,
+    kind: Kind::Line,
+    summary: "Google endpoint only: the URL of the translate_a/single endpoint instead of the built-in one (http:// or https://); absent defers to gateway.toml. Each service has its own address (decision 0069)",
+};
+
+pub const VOICE_TRANSLATE_AZURE_REGION: Setting = Setting {
+    key: "voice-translate-azure-region",
+    env: None,
+    kind: Kind::Word { default: "" },
+    summary: "Azure Translator only: the region of the resource, e.g. westus2; absent defers to gateway.toml or PINSHUO_TRANSLATE_AZURE_REGION (decision 0069)",
+};
+
+pub const VOICE_TRANSLATE_AZURE_KEY: Setting = Setting {
+    key: "voice-translate-azure-key",
+    env: None,
+    kind: Kind::Line,
+    summary: "Azure Translator only: the subscription key. A secret: the file is written readable by its owner only, the settings page shows it as a password field, the Gateway reads it on every call and never logs it; absent defers to the key file of gateway.toml or PINSHUO_TRANSLATE_AZURE_KEY (decision 0069)",
 };
 
 pub const TAP_DECISION_LOG: Setting = Setting {
@@ -425,6 +477,12 @@ pub const SETTINGS: &[Setting] = &[
     VOICE_POSTPROCESS_FILLERS,
     VOICE_TRANSLATE,
     VOICE_TRANSLATE_DIRECTIONS,
+    VOICE_TRANSLATE_ENABLED,
+    VOICE_TRANSLATE_PROVIDER,
+    VOICE_TRANSLATE_AZURE_ENDPOINT,
+    VOICE_TRANSLATE_GOOGLE_ENDPOINT,
+    VOICE_TRANSLATE_AZURE_REGION,
+    VOICE_TRANSLATE_AZURE_KEY,
     TAP_DECISION_LOG,
     TAP_AUDIO_RETENTION,
     TAP_EVAL_CORPUS,
@@ -498,6 +556,11 @@ fn first_word(text: &str) -> Option<&str> {
 }
 
 impl Setting {
+    /// Whether the value is a secret (an API key): the command line does not echo it back after `set`, and takes it from standard input when asked (decision 0069).
+    pub fn is_secret(&self) -> bool {
+        self.key == VOICE_TRANSLATE_AZURE_KEY.key
+    }
+
     /// Text of the default value (for lists and free text the default is an empty string).
     pub fn default_value(&self) -> &'static str {
         match self.kind {
@@ -823,6 +886,10 @@ impl Store {
     /// Validates, writes, and returns the canonical form written.
     pub fn set(&self, setting: &Setting, input: &str) -> Result<String, ConfigError> {
         let value = setting.normalize(input)?;
+        // The address of a translation service is a URL the Gateway will call: the page and the command line refuse anything else (decision 0069).
+        if (setting.key == VOICE_TRANSLATE_AZURE_ENDPOINT.key || setting.key == VOICE_TRANSLATE_GOOGLE_ENDPOINT.key) && !(value.starts_with("https://") || value.starts_with("http://")) {
+            return Err(ConfigError::InvalidValue { key: setting.key, value: input.to_string(), expected: "an address starting with http:// or https://".to_string() });
+        }
         // The current direction is `off` or one entry of the list (decision 0066 item 2).
         if setting.key == VOICE_TRANSLATE.key && value != translate::OFF {
             let list = self.get(&VOICE_TRANSLATE_DIRECTIONS)?.value;
@@ -834,7 +901,11 @@ impl Store {
                 });
             }
         }
-        crate::write_atomic(&self.path(setting), &format!("{value}\n"))?;
+        if setting.key == VOICE_TRANSLATE_AZURE_KEY.key {
+            crate::write_atomic_private(&self.path(setting), &format!("{value}\n"))?;
+        } else {
+            crate::write_atomic(&self.path(setting), &format!("{value}\n"))?;
+        }
         Ok(value)
     }
 
@@ -880,9 +951,47 @@ mod tests {
                 choices, default, ..
             } = a.kind
             {
-                assert!(choices.contains(&default), "the default of {} is not one of the choices", a.key);
+                // An empty default is "not chosen": it is never written and the reader falls back to gateway.toml.
+                assert!(default.is_empty() || choices.contains(&default), "the default of {} is not one of the choices", a.key);
             }
         }
+    }
+
+    #[test]
+    fn the_translation_service_settings_defer_when_absent_and_the_key_file_is_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        // Absent: every one of them is the default and says so, which is how the Gateway knows to defer to gateway.toml.
+        for setting in [&VOICE_TRANSLATE_ENABLED, &VOICE_TRANSLATE_PROVIDER, &VOICE_TRANSLATE_AZURE_ENDPOINT, &VOICE_TRANSLATE_GOOGLE_ENDPOINT, &VOICE_TRANSLATE_AZURE_REGION, &VOICE_TRANSLATE_AZURE_KEY] {
+            assert_eq!(store.get(setting).unwrap().source, Source::Default, "{}", setting.key);
+        }
+        assert_eq!(store.get(&VOICE_TRANSLATE_PROVIDER).unwrap().value, "", "there is no default service");
+        assert!(store.set(&VOICE_TRANSLATE_PROVIDER, "deepl").is_err(), "only the named services exist");
+        assert!(store.set(&VOICE_TRANSLATE_PROVIDER, "").is_err(), "not choosing is deleting the file, not writing an empty one");
+        assert_eq!(store.set(&VOICE_TRANSLATE_PROVIDER, " Azure ").unwrap(), "azure");
+        assert_eq!(store.set(&VOICE_TRANSLATE_ENABLED, "ON").unwrap(), "on");
+        assert!(store.set(&VOICE_TRANSLATE_AZURE_ENDPOINT, "ftp://example.com").is_err(), "the page and the command line refuse the same addresses");
+        assert!(store.set(&VOICE_TRANSLATE_GOOGLE_ENDPOINT, "example.com/translate").is_err());
+        assert_eq!(store.set(&VOICE_TRANSLATE_AZURE_ENDPOINT, " https://api.translator.azure.cn ").unwrap(), "https://api.translator.azure.cn");
+        assert_eq!(store.set(&VOICE_TRANSLATE_GOOGLE_ENDPOINT, "http://127.0.0.1:8080/translate_a/single").unwrap(), "http://127.0.0.1:8080/translate_a/single");
+        assert_eq!(store.get(&VOICE_TRANSLATE_AZURE_ENDPOINT).unwrap().value, "https://api.translator.azure.cn", "each service keeps its own address");
+        assert_eq!(store.set(&VOICE_TRANSLATE_AZURE_REGION, "westus2").unwrap(), "westus2");
+        assert!(store.set(&VOICE_TRANSLATE_AZURE_REGION, "west us").is_err());
+        // The key is one line, kept as typed (inside), and the page can read it back.
+        assert_eq!(store.set(&VOICE_TRANSLATE_AZURE_KEY, "  k3y 123  ").unwrap(), "k3y 123");
+        assert!(store.set(&VOICE_TRANSLATE_AZURE_KEY, "a\nb").is_err());
+        assert_eq!(store.get(&VOICE_TRANSLATE_AZURE_KEY).unwrap().value, "k3y 123");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |name: &str| std::fs::metadata(dir.path().join(name)).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode("voice-translate-azure-key"), 0o600, "a secret is readable by its owner only");
+            store.set(&VOICE_TRANSLATE_AZURE_KEY, "second").unwrap();
+            assert_eq!(mode("voice-translate-azure-key"), 0o600, "also when it is replaced");
+            assert_ne!(mode("voice-translate-provider"), 0o600, "the other files are as before");
+        }
+        assert!(store.unset(&VOICE_TRANSLATE_AZURE_KEY).unwrap());
+        assert_eq!(store.get(&VOICE_TRANSLATE_AZURE_KEY).unwrap().source, Source::Default);
     }
 
     #[test]
