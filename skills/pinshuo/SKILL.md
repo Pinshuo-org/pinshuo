@@ -65,6 +65,7 @@ pinshuo config get symbol-width
 pinshuo config set symbol-width full          # full width
 pinshuo config set punctuation chinese        # Chinese punctuation
 pinshuo config set candidate-ui system        # use only the input method framework's own candidate window
+echo "$KEY" | pinshuo config set voice-translate-azure-key -   # a secret: `-` reads it from standard input, and `set` does not echo it. Never put a key on the command line or print it back (`config get` and `config list` show it)
 pinshuo config set voice-suffix-text "这段信息来自于语音识别"  # appended in Chinese brackets when the voice text is committed
 pinshuo config set voice-suffix-enabled on    # set to off to disable it and keep the text
 pinshuo config set voice-suffix-blacklist qq,telegram   # no suffix in these programs (only fcitx5 can get the program identifier)
