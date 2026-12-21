@@ -236,8 +236,9 @@ Window {
     property real peakW: 0
     property bool layStrip: false               // layStrip becomes true only after strip has lasted long enough: it governs geometry only; the content still hides immediately per strip
     readonly property real footRaw: (pageTotal > 1 || multiPinyin) && !strip ? footH + footGap : 0
+    // holdRows feeds layRows, so it is only raised from applyCard(), never from the change handlers below: a handler of rowsHNow (which depends on layRows) writing it would loop.
+    function noteRows() { holdRows = Math.max(holdRows, cands.length); peakRows = Math.max(peakRows, cands.length) }
     function noteLayout() {
-        holdRows = Math.max(holdRows, cands.length); peakRows = Math.max(peakRows, cands.length)
         holdRowsH = Math.max(holdRowsH, rowsHNow); peakRowsH = Math.max(peakRowsH, rowsHNow)
         holdExtra = Math.max(holdExtra, extraNow); peakExtra = Math.max(peakExtra, extraNow)
         holdFoot = Math.max(holdFoot, footRaw); peakFoot = Math.max(peakFoot, footRaw)
@@ -350,7 +351,7 @@ Window {
             lastCommit = ""; freshAnim.stop(); fresh = 0
         }
         acc = next
-        noteLayout()
+        noteRows(); noteLayout()
         if (calm) { enterAnim.stop(); appear = 1 }
         else if (opening) enterDelay.restart()          // First key: pause a beat before entering, so a run of quick keys appears only once
         else if (appear < 0.999 && !enterDelay.running) enterAnim.restart()   // Already settled: typing does not replay the entry; if an exit was interrupted halfway, come back at once
