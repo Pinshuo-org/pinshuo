@@ -265,11 +265,13 @@ pub fn panel_palette(t: &Theme) -> serde_json::Value {
     let ink_mute = ensure(mix(surface, ink, 0.2), ink, 4.6);
     let faint = ensure(mix(surface, ink, 0.55), card, 3.1);
     let good = ensure((110.0, 224.0, 160.0), card, 3.1);
-    let bad = ensure((179.0, 56.0, 44.0), well, 4.6);
+    let hover = mix(surface, ink, 0.11);
+    // The error color has to read on the hover layer too, which sits further from the surface than the well does.
+    let bad = ensure(ensure((179.0, 56.0, 44.0), well, 4.6), hover, 4.6);
     json!({
         "dark": dark,
         "paper": hex(surface), "side": hex(side), "well": hex(well), "card": hex(card),
-        "line": hex(mix(surface, ink, 0.16)), "hover": hex(mix(surface, ink, 0.11)),
+        "line": hex(mix(surface, ink, 0.16)), "hover": hex(hover),
         "ink": hex(ink), "mute": hex(mute), "onInk": hex(on_ink), "inkMute": hex(ink_mute), "faint": hex(faint),
         "good": hex(good), "bad": hex(bad), "live": "#ff6a55",
         "accent": t.accent, "onAccent": t.on_accent,
