@@ -12,6 +12,7 @@
 //! | `voice` Voice input | Panel size; speech engines (one switch per backend with speech capability in the Gateway; when the Gateway is unreachable, the six common ones are shown first, see below); position; which screen (click the screen map to set the priority order); commit-suffix switch and content; start/done sound switches; sound timbre (nine kinds); volume (three levels); changing timbre or volume plays a preview | Settings files in `~/.config/pinshuo/`, see the table in `settings.rs`; environment variables take precedence |
 //! | `pinyin` Pinyin input | Engine profiles (five built-in profiles; one click swaps in a whole set of pinyin engines; cards show the hit rate and latency from experiments, which engines are missing, and a link to the docs; decision 0039) | Writes the `pinyin-engines` file (same as the per-engine switches below); `profiles.rs` is the profile table |
 //! | | Pinyin engines (one switch per backend with pinyin capability in the Gateway; at least one must stay on; changes take effect at the next composition, decision 0025) | `pinyin-engines` file or `PINSHUO_PINYIN_ENGINES`, same format as `speech-engines` |
+//! | | Candidate shaping (decision 0072, `composing` stage, after the engine switches): fusion strategy (`coverage-majority` default, `rrf`, `anchor`, `majority`), personal lexicon on/off, lexicon injection (`off`/`full`/`prefix`), context rerank on/off, sentence correction on/off, in the order the Gateway runs them; the steps cannot be reordered; nothing acts with a single pinyin backend; a change applies from the next composition | `pinyin-fusion`, `pinyin-lexicon`, `pinyin-lexicon-inject`, `pinyin-context-rerank`, `pinyin-lexicon-correct` files through the shared store (no environment variables); an unwritten row shows the table default, the Gateway then follows `gateway.toml` |
 //! | | Candidate window style: Pinshuo's own candidate card (default) or the system's candidate window | `candidate-ui` file (`custom`/`system`); the frontend rereads it before each card is sent, taking effect at the next keypress |
 //! | | Pinyin lifecycle (decision 0071): the page is a timeline like the voice one. `composing` holds the profile, the engine switches and the candidate window; `committed` holds a note on the undo window and the two taps (decision export, outcome statistics), which are the voice settings under the row keys `pinyin_tap_*` | `tap-decision-log`, `tap-outcome-stats` (same files as the voice taps; either row changes both); the ending chips show the pinyin totals |
 //! | `images` Images (gallery) | Offer pictures while typing pinyin (switch, default off); the key that starts the number list (`#` by default); keyword matching on or off; how many pictures a keyword adds (1 to 5). Then the gallery itself: thumbnail grid, filter, sort, add (drop files, paste paths, paste the clipboard picture), and an editor for the selected picture (title, fixed number, keywords with their pinyin, delete) | `images`, `images-prefix`, `images-keywords`, `images-max` files (`pinshuo-config` `Store`); the pictures live in the gallery directory (`PINSHUO_IMAGES_DIR` or `$XDG_DATA_HOME/pinshuo/images`, same as the command line `pinshuo image`), and the read/write rules are in `pinshuo-config` (`gallery`), the panel's own tidying in `gallery_panel.rs`, the editor in `qml/GalleryEditor.qml`; the Gateway side (matching while typing) is decision 0067 step 3 |
@@ -451,6 +452,24 @@ const PINYIN_GROUP_NOTE: &str = "只用打开的后端出候选，至少留一�
 
 /// Note under the first group of the gallery page.
 const IMAGES_GROUP_NOTE: &str = "这些设置和下面的图库与命令行 pinshuo image 共用同一份；打开后，输入前缀加号码或命中关键词（文字或拼音）时会把图片作为候选，选中后复制到剪贴板并尝试粘贴。";
+
+/// The note of the candidate-shaping group (decision 0072): the order of the steps is fixed, the switches only skip one; with a single pinyin backend nothing here acts.
+const SHAPING_GROUP_NOTE: &str = "几路拼音引擎给出候选后，Gateway 按固定的顺序依次整理：融合方式 → 个人词库 → 上下文 → 整句纠正。顺序不能改，每一步只能开或关；第一个候选只有在信号足够强时才会被换掉，这条规则关不掉。只配了一个拼音后端时，这一组的设置不起作用。改了从下一段拼音组合起生效。没写过的项由 Gateway 配置里的同名选项决定。";
+
+/// The panel's rows of the candidate-shaping group and the setting each one is, in the order of the pipeline (decision 0072, `F10`). The file names are those of the shared table.
+const SHAPING_KEYS: [&str; 5] = ["pinyin_fusion", "pinyin_lexicon", "pinyin_lexicon_inject", "pinyin_context_rerank", "pinyin_lexicon_correct"];
+
+fn shaping_setting(key: &str) -> Option<pinshuo_config::settings::Setting> {
+    use pinshuo_config::settings::{PINYIN_CONTEXT_RERANK, PINYIN_FUSION, PINYIN_LEXICON, PINYIN_LEXICON_CORRECT, PINYIN_LEXICON_INJECT};
+    Some(match key {
+        "pinyin_fusion" => PINYIN_FUSION,
+        "pinyin_lexicon" => PINYIN_LEXICON,
+        "pinyin_lexicon_inject" => PINYIN_LEXICON_INJECT,
+        "pinyin_context_rerank" => PINYIN_CONTEXT_RERANK,
+        "pinyin_lexicon_correct" => PINYIN_LEXICON_CORRECT,
+        _ => return None,
+    })
+}
 const HOTWORDS_GROUP_NOTE: &str = "命令行 pinshuo voice-hotword 改的是同一份。拼音写在行尾也认得,但识别时只用词本身。";
 /// Text the vocabulary folder row shows when the vocabulary directory cannot be found, and the reasons adds and deletes are refused.
 const VOCAB_DIR_MISSING: &str = "（没有词表文件夹：设置环境变量 PINSHUO_VOCABULARY_DIR 指到一个文件夹）";
@@ -1026,6 +1045,53 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
     pinyin_group.note = PINYIN_GROUP_NOTE.into();
     pinyin_group.stage = "composing";
 
+    // Candidate shaping (decision 0072): the fusion strategy, then the switches in the order the Gateway runs them.
+    let mut pinyin_fusion = entry(
+        "pinyin_fusion",
+        "融合方式",
+        Control::Choice,
+        "",
+        "几路引擎的候选合成一份的办法。覆盖优先（默认）：整句和多路都给出的排前面；名次融合：只按各路名次打分合并；主引擎优先：照主引擎的顺序排，别的引擎只补充；多数优先：给出它的引擎越多越靠前。",
+        "拼音 融合 合并 策略 方式 多引擎 投票 覆盖 名次 主引擎 多数 候选整理 fusion strategy merge rrf anchor majority coverage",
+    );
+    pinyin_fusion.choices = choices(&[("coverage-majority", "覆盖优先"), ("rrf", "名次融合"), ("anchor", "主引擎优先"), ("majority", "多数优先")]);
+    let pinyin_lexicon = entry(
+        "pinyin_lexicon",
+        "个人词库",
+        Control::Switch,
+        "",
+        "用你选过的词给候选重排、补词、纠正整句。关掉后不再读、不再用，也不再学新词（立刻停学，已学的词留着）。Gateway 启动时没打开词库（gateway.toml 里 lexicon = false）的话，这里打开也没用。",
+        "拼音 个人词库 词库 学习 选过的词 开关 候选整理 lexicon personal learn switch",
+    );
+    let mut pinyin_lexicon_inject = entry(
+        "pinyin_lexicon_inject",
+        "补入词库里的词",
+        Control::Choice,
+        "",
+        "引擎没给出、但词库里有的词：不补，只补正好用完整段字母的词，或连只用了前面几个字母的词也补。个人词库关着时不起作用。",
+        "拼音 词库 补词 注入 整段 前缀 候选整理 inject lexicon full prefix",
+    );
+    pinyin_lexicon_inject.choices = choices(&[("off", "不补"), ("full", "整段"), ("prefix", "含前缀")]);
+    let pinyin_context_rerank = entry(
+        "pinyin_context_rerank",
+        "上下文重排",
+        Control::Switch,
+        "",
+        "光标前刚出现过的词，在候选里往前挪一点。和个人词库互不影响。",
+        "拼音 上下文 重排 光标前 前文 候选整理 context rerank",
+    );
+    let pinyin_lexicon_correct = entry(
+        "pinyin_lexicon_correct",
+        "整句纠正",
+        Control::Switch,
+        "",
+        "整句候选里有词库里的写法时，多给出一个改成词库写法的版本。个人词库关着时不起作用。",
+        "拼音 整句 纠正 词库 候选整理 correct sentence lexicon",
+    );
+    let mut shaping_group = group("候选整理", vec![pinyin_fusion, pinyin_lexicon, pinyin_lexicon_inject, pinyin_context_rerank, pinyin_lexicon_correct]);
+    shaping_group.note = SHAPING_GROUP_NOTE.into();
+    shaping_group.stage = "composing";
+
     let (docs_zh, docs_en) = profiles::docs_urls();
     let mut profile_entry = entry(
         "pinyin_profile",
@@ -1133,6 +1199,7 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
             groups: vec![
                 profile_group,
                 pinyin_group,
+                shaping_group,
                 stage_group("composing", "候选窗", vec![candidate_ui]),
                 stage_group("committed", "上屏 · Committed", vec![pinyin_commit_info]),
                 node_group("committed", "decision-log", "决策导出", vec![pinyin_tap_decision_log]),
@@ -1628,6 +1695,11 @@ impl Model {
                 ((if key == vocabulary_panel::HOTWORDS { hotwords } else { terms }).to_string(), false)
             }
             "gallery" => (self.gallery_value().to_string(), false),
+            key if shaping_setting(key).is_some() => {
+                let setting = shaping_setting(key).expect("checked");
+                let value = base.and_then(|dir| Store::new(dir).get(&setting).ok()).map(|v| v.value);
+                (value.unwrap_or_else(|| setting.default_value().to_owned()), false)
+            }
             "images" | "images_prefix" | "images_keywords" | "images_max" => {
                 let setting = Model::images_setting(&entry.key);
                 let value = base.and_then(|dir| Store::new(dir).get(&setting).ok()).map(|v| v.value);
@@ -2146,6 +2218,10 @@ impl Model {
             "images" | "images_prefix" | "images_keywords" | "images_max" => {
                 let Some(base) = &self.base else { return self.fail(key, "没有配置文件夹") };
                 Store::new(base).set(&Model::images_setting(key), value).map(|_| ()).map_err(|e| e.to_string())
+            }
+            key if shaping_setting(key).is_some() => {
+                let Some(base) = &self.base else { return self.fail(key, "没有配置文件夹") };
+                Store::new(base).set(&shaping_setting(key).expect("checked"), value).map(|_| ()).map_err(|e| e.to_string())
             }
             "sound_start" => self.write_file("voice-sound-start", &format!("{value}\n")),
             "sound_done" => self.write_file("voice-sound-done", &format!("{value}\n")),
@@ -2808,6 +2884,83 @@ mod tests {
     }
 
     #[test]
+    fn the_candidate_shaping_group_follows_the_engines_in_the_order_the_gateway_runs_the_steps() {
+        // F10, decision 0072: the strategy first, then the switches in the order of the pipeline (S1 fusion, S2 lexicon and its injection, S3 context, S4 correction).
+        let pages = pages();
+        let page = pages.iter().find(|p| p.id == "pinyin").unwrap();
+        let titles: Vec<&str> = page.groups.iter().map(|g| g.title.as_str()).collect();
+        assert_eq!(titles, ["方案", "拼音引擎", "候选整理", "候选窗", "上屏 · Committed", "决策导出", "结局统计"], "after the engine profile and switches, before the candidate window");
+        let group = page.groups.iter().find(|g| g.title == "候选整理").unwrap();
+        assert_eq!((group.stage, group.node), ("composing", ""), "it is a setting of the editing stage");
+        let keys: Vec<&str> = group.entries.iter().map(|e| e.key.as_str()).collect();
+        assert_eq!(keys, SHAPING_KEYS);
+        let controls: Vec<Control> = group.entries.iter().map(|e| e.control).collect();
+        assert_eq!(controls, [Control::Choice, Control::Switch, Control::Choice, Control::Switch, Control::Switch]);
+        // The page says the settings have no effect with one backend, that the order is fixed, and that the first place rule cannot be switched off.
+        for word in ["只配了一个拼音后端", "顺序不能改", "关不掉", "下一段拼音组合"] {
+            assert!(group.note.contains(word), "the group note says {word:?}: {}", group.note);
+        }
+        // The lexicon row says it cannot open a lexicon the Gateway did not open, and that switching it off stops learning at once.
+        let lexicon = group.entries.iter().find(|e| e.key == "pinyin_lexicon").unwrap();
+        assert!(lexicon.desc.contains("lexicon = false") && lexicon.desc.contains("立刻停学"), "{}", lexicon.desc);
+        // Every row names no environment variable (the Gateway reads files and gateway.toml only), and is found by what a person would type.
+        assert!(group.entries.iter().all(|e| e.env.is_empty()));
+        let all = all_entries(&fallback_engines());
+        for (word, key) in [("融合", "pinyin_fusion"), ("词库", "pinyin_lexicon"), ("补词", "pinyin_lexicon_inject"), ("上下文", "pinyin_context_rerank"), ("纠正", "pinyin_lexicon_correct"), ("候选整理", "pinyin_fusion")] {
+            assert!(all.iter().any(|e| e.key == key && format!("{} {} {}", e.label, e.desc, e.keywords).contains(word)), "{word} finds {key}");
+        }
+    }
+
+    #[test]
+    fn the_candidate_shaping_settings_are_written_through_the_shared_store_and_refuse_other_values() {
+        use pinshuo_config::settings::{PINYIN_CONTEXT_RERANK, PINYIN_FUSION, PINYIN_LEXICON, PINYIN_LEXICON_CORRECT, PINYIN_LEXICON_INJECT};
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        // No file: the defaults of the shared table, and nothing is written by reading.
+        assert_eq!(SHAPING_KEYS.map(|k| m.value(k).unwrap()), ["coverage-majority", "on", "full", "on", "on"]);
+        assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+        for (key, value, name) in [
+            ("pinyin_fusion", "majority", "pinyin-fusion"),
+            ("pinyin_lexicon", "off", "pinyin-lexicon"),
+            ("pinyin_lexicon_inject", "prefix", "pinyin-lexicon-inject"),
+            ("pinyin_context_rerank", "off", "pinyin-context-rerank"),
+            ("pinyin_lexicon_correct", "off", "pinyin-lexicon-correct"),
+        ] {
+            assert_eq!(m.set_value(key, value), vec![Effect::Applied], "{key}");
+            assert_eq!(file(dir.path(), name), Some(format!("{value}\n")), "the file the command line and the Gateway read: {name}");
+            assert_eq!(m.value(key), Some(value));
+        }
+        // What the panel wrote is what the shared reader reads back, and a fresh panel shows it.
+        let store = Store::new(dir.path());
+        assert_eq!(
+            [&PINYIN_FUSION, &PINYIN_LEXICON, &PINYIN_LEXICON_INJECT, &PINYIN_CONTEXT_RERANK, &PINYIN_LEXICON_CORRECT].map(|s| store.get(s).unwrap().value),
+            ["majority", "off", "prefix", "off", "off"]
+        );
+        let again = model_in(dir.path(), &[]);
+        assert_eq!(SHAPING_KEYS.map(|k| again.value(k).unwrap()), ["majority", "off", "prefix", "off", "off"]);
+        // A value that is not one of the options writes nothing, for a choice and for a switch.
+        assert!(m.set_value("pinyin_fusion", "weighted").is_empty(), "weighted is not built in yet");
+        assert!(m.set_value("pinyin_lexicon_inject", "all").is_empty());
+        assert!(m.set_value("pinyin_lexicon", "maybe").is_empty());
+        assert_eq!((file(dir.path(), "pinyin-fusion").as_deref(), file(dir.path(), "pinyin-lexicon").as_deref()), (Some("majority\n"), Some("off\n")));
+        // Without a config directory the change is refused with a reason, not lost silently.
+        let mut none = Model::new(None, env(&[]), true);
+        assert!(none.set_value("pinyin_fusion", "rrf").is_empty());
+        assert!(none.failed() && none.notice().contains("没有配置文件夹"), "{}", none.notice());
+    }
+
+    #[test]
+    fn the_candidate_shaping_rows_do_not_touch_the_engine_preference() {
+        // The engine profile and the engine switches write `pinyin-engines`; the shaping rows write their own files and never that one (and an engine switch never writes theirs).
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        m.set_value("pinyin_fusion", "anchor");
+        assert_eq!(file(dir.path(), "pinyin-engines"), None);
+        m.set_pinyin_engine("wanxiang", false);
+        assert_eq!(file(dir.path(), "pinyin-fusion").as_deref(), Some("anchor\n"));
+    }
+
+    #[test]
     fn adding_editing_and_removing_pictures_goes_through_the_gallery_files() {
         let dir = tempfile::tempdir().unwrap();
         let mut m = gallery_model(dir.path());
@@ -3043,6 +3196,8 @@ mod tests {
             ("candidate_scheme", "candidate-scheme"),
             ("images_prefix", "images-prefix"),
             ("images_max", "images-max"),
+            ("pinyin_fusion", "pinyin-fusion"),
+            ("pinyin_lexicon_inject", "pinyin-lexicon-inject"),
         ] {
             let Kind::Choice { choices, .. } = find(setting_key).unwrap().kind else { panic!("{setting_key} is not a choice item") };
             let mut shared: Vec<String> = choices.iter().map(|c| c.to_string()).collect();
@@ -3072,12 +3227,17 @@ mod tests {
             ("images_prefix", "images-prefix"),
             ("images_keywords", "images-keywords"),
             ("images_max", "images-max"),
+            ("pinyin_fusion", "pinyin-fusion"),
+            ("pinyin_lexicon", "pinyin-lexicon"),
+            ("pinyin_lexicon_inject", "pinyin-lexicon-inject"),
+            ("pinyin_context_rerank", "pinyin-context-rerank"),
+            ("pinyin_lexicon_correct", "pinyin-lexicon-correct"),
         ] {
             assert_eq!(m.value(panel_key), Some(find(setting_key).unwrap().default_value()), "default value of {panel_key}");
         }
         assert_eq!(m.value("sc_voice_key"), Some(find("voice-key").unwrap().default_value()));
         // The switch file names and values are also in the shared table: the panel writes on/off to voice-sound-start, which the command line accepts.
-        for setting_key in ["voice-sound-start", "voice-sound-done", "voice-suffix-enabled", "toolbar"] {
+        for setting_key in ["voice-sound-start", "voice-sound-done", "voice-suffix-enabled", "toolbar", "pinyin-lexicon", "pinyin-context-rerank", "pinyin-lexicon-correct"] {
             let Kind::Choice { choices, .. } = find(setting_key).unwrap().kind else { panic!() };
             assert_eq!(choices, ["on", "off"], "{setting_key}");
         }
@@ -3453,7 +3613,7 @@ mod tests {
     /// Decision 0071: the pinyin page describes the pinyin lifecycle: two stages, the five endings, and the same two totals as the voice ones, counted apart.
     #[test]
     fn the_pinyin_lifecycle_is_described_beside_the_voice_one_and_its_totals_reach_qml() {
-        let lifecycle = pages_json_with(&[], &[], false);
+        let lifecycle = pages_json_with(&[], &fallback_pinyin_engines(), false);
         let pages = lifecycle.as_array().unwrap();
         let pinyin_page = pages.iter().find(|p| p["id"] == "pinyin").expect("the pinyin page");
         let pinyin = &pinyin_page["lifecycle"];
@@ -4742,7 +4902,7 @@ mod snapshot_tests {
 
         // Pinyin page: profiles are at the top; with no preference it is "custom"; the balanced profile missing QQ拼音 can still be chosen, and the file holds the profile's whole list.
         let pinyin = state(&out, "settings-pinyin-full");
-        assert_eq!(group_titles(&pinyin), ["方案", "拼音引擎", "候选窗", "上屏 · Committed", "决策导出", "结局统计"], "the colors moved to the general page; the overview lists every position of the timeline");
+        assert_eq!(group_titles(&pinyin), ["方案", "拼音引擎", "候选整理", "候选窗", "上屏 · Committed", "决策导出", "结局统计"], "the colors moved to the general page; the overview lists every position of the timeline");
         assert_eq!(pinyin["lifeMode"], true, "the pinyin page is a timeline like the voice one");
         let pinyin_order: Vec<&str> = pinyin["timeline"].as_array().unwrap().iter().map(|n| n["id"].as_str().unwrap()).collect();
         assert_eq!(pinyin_order, ["composing", "committed", "decision-log", "outcome-stats"]);
@@ -4753,7 +4913,7 @@ mod snapshot_tests {
             let want: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
             assert_eq!(&rows(&st)[rows(&st).len() - want.len()..], &want[..], "{name}");
         };
-        own_pinyin("settings-pinyin-composing", "composing", &["方案", "拼音引擎", "候选窗"], &["candidate_ui"]);
+        own_pinyin("settings-pinyin-composing", "composing", &["方案", "拼音引擎", "候选整理", "候选窗"], &["candidate_ui"]);
         own_pinyin("settings-pinyin-committed", "committed", &["上屏 · Committed"], &["pinyin_commit_info"]);
         own_pinyin("settings-pinyin-decision-log", "decision-log", &["决策导出"], &["pinyin_tap_decision_log"]);
         own_pinyin("settings-pinyin-outcome-stats", "outcome-stats", &["结局统计"], &["pinyin_tap_outcome_stats"]);
@@ -4767,6 +4927,12 @@ mod snapshot_tests {
         assert_eq!((general["values"]["candidate_theme"].as_str(), general["values"]["candidate_scheme"].as_str()), (Some(TEST_THEME.0), Some(TEST_THEME.1)), "the panel shows what the files say");
         assert_eq!(rows(&pinyin)[0], "pinyin_profile");
         assert_eq!(pinyin["values"]["pinyin_profile"], "custom");
+        // Candidate shaping (decision 0072): the five rows come after the engine switches, in the order the Gateway runs the steps, and show the defaults when no file exists.
+        let shaping: Vec<String> = rows(&pinyin).into_iter().filter(|k| SHAPING_KEYS.contains(&k.as_str())).collect();
+        assert_eq!(shaping, SHAPING_KEYS, "{pinyin}");
+        for (key, want) in [("pinyin_fusion", "coverage-majority"), ("pinyin_lexicon", "on"), ("pinyin_lexicon_inject", "full"), ("pinyin_context_rerank", "on"), ("pinyin_lexicon_correct", "on")] {
+            assert_eq!(pinyin["values"][key], want, "{key}");
+        }
         assert!(pinyin["contentHeight"].as_f64().unwrap() <= pinyin["viewHeight"].as_f64().unwrap() + 1.0, "the whole pinyin page fits: {pinyin}");
         let chosen = state(&out, "settings-pinyin-profile");
         assert_eq!(chosen["values"]["pinyin_profile"], "balanced");

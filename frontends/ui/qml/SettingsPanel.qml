@@ -2898,7 +2898,7 @@ Window {
                                width: fit.w, height: fit.h, screen: screens[r] });
             }
             out.push({ name: "settings-shortcuts-full", page: "shortcuts", stage: "overview", query: "", scroll: 0, height: 2000 });
-            out.push({ name: "settings-pinyin-full", page: "pinyin", stage: "overview", query: "", scroll: 0, height: 3400 });
+            out.push({ name: "settings-pinyin-full", page: "pinyin", stage: "overview", query: "", scroll: 0, height: 4000 });
             // a profile whose engine the (sample) gateway lacks can still be chosen: the file gets the whole list, the card says what is missing
             out.push({ name: "settings-pinyin-profile", page: "pinyin", stage: "overview", query: "", scroll: 0, height: 3400,
                        act: function () { panel.setValue("pinyin_profile", "balanced"); } });
