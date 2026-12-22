@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::ConfigError;
 use crate::paths;
+use crate::themes;
 use crate::translate;
 
 /// Kind of values a setting takes.
@@ -42,6 +43,9 @@ pub enum Kind {
     Weights,
     /// A list of fixed times in the day: comma-separated `HH:MM` (local time), up to [`MAX_TIMES`]; the canonical form is ascending, de-duplicated and zero-padded. Empty means off.
     Times,
+    /// A colour theme (decision 0073): `system`, or the id of a built-in theme or of a file `<id>.json` in the theme folder of the config directory ([`crate::themes`]). Default `system`.
+    /// [`Setting::normalize`] checks only the form of the id; [`Store::set`] also checks that the theme exists, and [`Store::get`] reads a theme that no longer exists as the default.
+    Theme,
 }
 
 /// The range of one engine weight in `Kind::Weights`.
@@ -515,12 +519,8 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "candidate-theme",
         env: None,
-        kind: Kind::Choice {
-            choices: &["system", "dai", "indigo", "amber", "rouge", "moss"],
-            default: "system",
-            ignore_case: false,
-        },
-        summary: "Colour theme of the candidate card: system follows the OS, or one of five themes",
+        kind: Kind::Theme,
+        summary: "Colour theme of the candidate card, the toolbar and the settings panel: system follows the OS, or a built-in or custom theme id (custom themes are <id>.json files in the themes folder of the config directory, picked up without a restart; decision 0073)",
     },
     Setting {
         key: "candidate-scheme",
@@ -649,6 +649,7 @@ impl Setting {
             Kind::Text | Kind::Apps | Kind::Line | Kind::Engines { .. } | Kind::Times | Kind::Weights => "",
             Kind::Direction => translate::OFF,
             Kind::Directions => translate::DEFAULT_DIRECTIONS,
+            Kind::Theme => themes::SYSTEM,
         }
     }
 
@@ -673,6 +674,12 @@ impl Setting {
             ),
             Kind::Weights => format!("engine=number pairs such as wanxiang=2,doubao=1 (number from {MIN_WEIGHT} to {MAX_WEIGHT}; each engine once)"),
             Kind::Times => format!("local time HH:MM, comma-separated, up to {MAX_TIMES} (e.g. 04:00,16:30)"),
+            Kind::Theme => format!(
+                "{}, a built-in theme ({}), or the id of a custom theme file <id>.json in the {} folder of the config directory",
+                themes::SYSTEM,
+                themes::BUILTIN_IDS.join(", "),
+                themes::DIR_NAME
+            ),
         }
     }
 
@@ -715,6 +722,14 @@ impl Setting {
                     value: word.to_string(),
                     source: Source::File,
                 },
+            },
+            Kind::Theme => match first_word(text) {
+                None => default(Source::Default),
+                Some(word) if word == themes::SYSTEM || themes::valid_id(word) => Effective {
+                    value: word.to_string(),
+                    source: Source::File,
+                },
+                Some(_) => default(Source::InvalidFile),
             },
             Kind::Line => match text.trim() {
                 "" => default(Source::Default),
@@ -818,6 +833,14 @@ impl Setting {
                     })
                     .map(|c| (*c).to_string())
                     .ok_or_else(|| bad(self))
+            }
+            Kind::Theme => {
+                let word = input.trim();
+                if word == themes::SYSTEM || themes::valid_id(word) {
+                    Ok(word.to_string())
+                } else {
+                    Err(bad(self))
+                }
             }
             Kind::Word { .. } => {
                 let word = input.trim();
@@ -1002,7 +1025,17 @@ impl Store {
 
     /// Current value.
     pub fn get(&self, setting: &Setting) -> Result<Effective, ConfigError> {
-        Ok(setting.effective(self.read_raw(setting)?.as_deref()))
+        let found = setting.effective(self.read_raw(setting)?.as_deref());
+        // A theme whose file was removed (or no longer parses) reads as the default, as the UI helper treats it (decision 0073).
+        if matches!(setting.kind, Kind::Theme) && found.source == Source::File && !themes::Catalog::new(Some(&self.dir)).accepts(&found.value) {
+            return Ok(Effective { value: setting.default_value().to_string(), source: Source::InvalidFile });
+        }
+        Ok(found)
+    }
+
+    /// The theme catalog of this config directory: built-in themes plus the files in its theme folder (decision 0073).
+    pub fn themes(&self) -> themes::Catalog {
+        themes::Catalog::new(Some(&self.dir))
     }
 
     /// Validates, writes, and returns the canonical form written.
@@ -1021,6 +1054,14 @@ impl Store {
                     value: input.to_string(),
                     expected: format!("off, or one of the directions in voice-translate-directions ({list})"),
                 });
+            }
+        }
+        // A theme must exist when it is chosen (decision 0073); it may disappear later, and then reads as the default.
+        if matches!(setting.kind, Kind::Theme) {
+            let catalog = self.themes();
+            if !catalog.accepts(&value) {
+                let ids: Vec<&str> = std::iter::once(themes::SYSTEM).chain(catalog.themes().iter().map(|t| t.id.as_str())).collect();
+                return Err(ConfigError::InvalidValue { key: setting.key, value: input.to_string(), expected: format!("one of {}", ids.join(", ")) });
             }
         }
         if setting.key == VOICE_TRANSLATE_AZURE_KEY.key {
@@ -1077,6 +1118,29 @@ mod tests {
                 assert!(default.is_empty() || choices.contains(&default), "the default of {} is not one of the choices", a.key);
             }
         }
+    }
+
+    #[test]
+    fn the_theme_setting_takes_builtin_and_custom_ids_that_exist() {
+        // Decision 0073: built-in ids always, a custom id only while its file is in the theme folder.
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let theme = s("candidate-theme");
+        assert_eq!(store.get(theme).unwrap().value, "system");
+        assert_eq!(store.set(theme, " amber ").unwrap(), "amber");
+        assert!(store.set(theme, "nord").is_err(), "no such file yet");
+        assert!(store.set(theme, "Nord").is_err() && store.set(theme, "").is_err() && store.set(theme, "a b").is_err());
+        let folder = crate::themes::themes_dir(dir.path());
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("nord.json"), r##"{"name": "北极", "dark": {"surface": "#2e3440", "text": "#eceff4", "accent": "#88c0d0"}, "light": {"surface": "#eceff4", "text": "#2e3440", "accent": "#5e81ac"}}"##).unwrap();
+        assert_eq!(store.set(theme, "nord").unwrap(), "nord");
+        assert_eq!((store.get(theme).unwrap().value.as_str(), store.get(theme).unwrap().source), ("nord", Source::File));
+        std::fs::remove_file(folder.join("nord.json")).unwrap();
+        let gone = store.get(theme).unwrap();
+        assert_eq!((gone.value.as_str(), gone.source), ("system", Source::InvalidFile), "a removed theme reads as the default");
+        let err = store.set(theme, "nord").unwrap_err().to_string();
+        assert!(err.contains("dai") && err.contains("system"), "{err}");
+        assert!(theme.expected().contains("themes folder"));
     }
 
     #[test]

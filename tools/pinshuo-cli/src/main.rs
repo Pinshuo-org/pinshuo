@@ -89,8 +89,17 @@ enum Command {
     /// Engines: list them, or restart one engine's process immediately (needs the running Gateway; decision 0051)
     #[command(subcommand)]
     Engine(EngineCommand),
+    /// Colour themes (decision 0073): the five built-in ones plus the custom `<id>.json` files in the `themes` folder of the config directory
+    #[command(subcommand)]
+    Theme(ThemeCommand),
     /// Show the config directory, vocabulary directory and personal pinyin lexicon file
     Paths,
+}
+
+#[derive(Subcommand)]
+enum ThemeCommand {
+    /// List the themes `candidate-theme` accepts (built-in first, then custom ones by file name) and the theme files that were skipped, with the reason
+    List,
 }
 
 #[derive(Subcommand)]
@@ -750,6 +759,11 @@ fn show_paths(ctx: &Ctx) -> Output {
         .or_else(pinshuo_config::audio_store::default_dir)
         .map(|p| p.display().to_string());
     let images = ctx.images_dir.clone().or_else(pinshuo_config::gallery::images_dir).map(|p| p.display().to_string());
+    let themes = ctx
+        .config_dir
+        .clone()
+        .or_else(paths::config_dir)
+        .map(|p| pinshuo_config::themes::themes_dir(&p).display().to_string());
     let line = |name: &str, p: &Option<String>| {
         format!(
             "{name}\t{}",
@@ -758,17 +772,47 @@ fn show_paths(ctx: &Ctx) -> Output {
         )
     };
     let text = format!(
-        "{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}\n{}",
         line("config", &config),
+        line("themes", &themes),
         line("vocabulary", &vocabulary),
         line("lexicon", &lexicon_file),
         line("audio", &audio),
         line("images", &images)
     );
     Ok((
-        json!({"config": config, "vocabulary": vocabulary, "lexicon": lexicon_file, "audio": audio, "images": images}),
+        json!({"config": config, "themes": themes, "vocabulary": vocabulary, "lexicon": lexicon_file, "audio": audio, "images": images}),
         text,
     ))
+}
+
+/// `pinshuo theme list`: the same catalog the settings table checks `candidate-theme` against and the UI draws from (`pinshuo_config::themes::Catalog`).
+fn theme_list(ctx: &Ctx) -> Output {
+    use pinshuo_config::themes::{Origin, Variant};
+    let catalog = ctx.store()?.themes();
+    let hex = |c: u32| format!("#{c:06x}");
+    let variant = |v: &Variant| json!({"surface": hex(v.surface), "text": hex(v.text), "accent": hex(v.accent)});
+    let dir = catalog.dir().map(|d| d.display().to_string());
+    let themes: Vec<Value> = catalog
+        .themes()
+        .iter()
+        .map(|t| {
+            let file = match &t.origin {
+                Origin::Builtin => None,
+                Origin::Custom(path) => Some(path.display().to_string()),
+            };
+            json!({"id": t.id, "name": t.name, "builtin": t.is_builtin(), "file": file, "dark": variant(&t.dark), "light": variant(&t.light)})
+        })
+        .collect();
+    let problems: Vec<Value> = catalog.problems().iter().map(|p| json!({"file": p.file.display().to_string(), "reason": p.reason})).collect();
+    let mut lines: Vec<String> = catalog
+        .themes()
+        .iter()
+        .map(|t| format!("{}\t{}\t{}", t.id, t.name, if t.is_builtin() { "built-in" } else { "custom" }))
+        .collect();
+    lines.push(format!("custom themes folder\t{}", dir.as_deref().unwrap_or("(none)")));
+    lines.extend(catalog.problems().iter().map(|p| format!("skipped\t{}\t{}", p.file.display(), p.reason)));
+    Ok((json!({"dir": dir, "themes": themes, "problems": problems}), lines.join("\n")))
 }
 
 fn run(cli: Cli) -> Output {
@@ -790,6 +834,7 @@ fn run(cli: Cli) -> Output {
         Command::Image(c) => image_cmd::run(&ctx, c),
         Command::Engine(EngineCommand::List) => engine::list(&ctx),
         Command::Engine(EngineCommand::Restart { id }) => engine::restart(&ctx, &id),
+        Command::Theme(ThemeCommand::List) => theme_list(&ctx),
         Command::Paths => show_paths(&ctx),
     }
 }

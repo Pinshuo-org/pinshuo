@@ -146,7 +146,7 @@ fn parse_hex(hex: &str) -> [u8; 3] {
 
 /// The card's surface color under this setting: the toolbar uses the same calculation (`theme::compute`); with no system color file, the system colors are Breeze dark.
 fn card_surface(theme: Option<&str>, scheme: i32) -> [u8; 3] {
-    let overrides = theme::Overrides { card_theme: theme.and_then(theme::card_theme), card_scheme: scheme, ..theme::Overrides::default() };
+    let overrides = theme::Overrides { card_theme: theme.and_then(theme::builtin_theme), card_scheme: scheme, ..theme::Overrides::default() };
     parse_hex(&theme::compute(&theme::System::default(), &overrides).surface)
 }
 

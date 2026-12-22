@@ -7,15 +7,22 @@
 //! - Animation speed follows KDE's `AnimationDurationFactor` (the animation speed in System Settings); 0 means reduced motion.
 //! Items the user explicitly set in `Appearance` (interface protocol) override the system values: color scheme, font, size, reduced motion, accent color.
 //!
-//! Candidate card theme: `candidate-theme` (`system` or one of the five themes) and `candidate-scheme` (`auto`, `light`, `dark`), chosen in the settings panel.
-//! The five themes come in pairs: each has a dark and a light version, so changing light/dark does not change the theme, and changing the theme does not change light/dark. When a specific theme is chosen, its colors (including the accent) are set by the theme,
+//! Candidate card theme: `candidate-theme` (`system`, a built-in theme or a custom one) and `candidate-scheme` (`auto`, `light`, `dark`), chosen in the settings panel.
+//! Themes are data, not code (decision 0073): the five built-in ones and the custom `<id>.json` files of `<config dir>/themes/` come from `pinshuo_config::themes`;
+//! the loader rescans that folder each time a card appears (one directory listing when nothing changed), so a new or edited theme file is used at the next keypress without a restart.
+//! Themes come in pairs: each has a dark and a light version, so changing light/dark does not change the theme, and changing the theme does not change light/dark. When a specific theme is chosen, its colors (including the accent) are set by the theme,
 //! and the system colors and `Appearance`'s accent are no longer read. `system` (default) keeps the old behavior: colors follow the system. Priority for light/dark: setting > `Appearance` > system.
+//! A theme file gives only surface, text and accent per variant; every other role is derived here with the same contrast rules, so a custom theme keeps text readable too.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::SystemTime;
 
+use pinshuo_config::themes::{self, Catalog};
 use serde_json::json;
+
+/// One theme (a dark and a light variant), as `pinshuo_config::themes` reads it from a built-in or custom file.
+pub use pinshuo_config::themes::Theme as CardTheme;
 
 type Rgb = (f64, f64, f64);
 
@@ -29,43 +36,19 @@ const fn rgb(v: u32) -> Rgb {
     (((v >> 16) & 0xff) as f64, ((v >> 8) & 0xff) as f64, (v & 0xff) as f64)
 }
 
-/// One light or dark variant of a theme: surface, text and accent. The other roles (secondary text, highlighted rows, badges, ...) are derived by `build` from contrast rules.
-#[derive(Debug, PartialEq)]
-pub struct Variant {
-    pub surface: Rgb,
-    pub text: Rgb,
-    pub accent: Rgb,
-}
-
-/// One candidate card theme: a dark and a light version.
-#[derive(Debug, PartialEq)]
-pub struct CardTheme {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub dark: Variant,
-    pub light: Variant,
-}
-
-const fn variant(surface: u32, text: u32, accent: u32) -> Variant {
-    Variant { surface: rgb(surface), text: rgb(text), accent: rgb(accent) }
-}
-
 /// The setting value "follow system colors": no theme; colors are read from the system.
-pub const THEME_SYSTEM: &str = "system";
+pub const THEME_SYSTEM: &str = themes::SYSTEM;
 
-/// The five themes. Hues are spread apart (teal, indigo, amber, rouge, moss); the dark version is a deep background of its own hue, and the light version a light background of the same hue, not inverses of each other;
+/// The built-in themes (`crates/pinshuo-config/themes/`). Hues are spread apart (teal, indigo, amber, rouge, moss); the dark version is a deep background of its own hue, and the light version a light background of the same hue, not inverses of each other;
 /// accents are brightened in dark and deepened in light, so text on the accent, and the accent against the surface, both have enough contrast (checked per theme in the tests).
-pub const CARD_THEMES: [CardTheme; 5] = [
-    CardTheme { id: "dai", name: "黛青", dark: variant(0x1b2628, 0xe4efee, 0x43bfb0), light: variant(0xf0f6f5, 0x1a2b2d, 0x0e7d73) },
-    CardTheme { id: "indigo", name: "靛蓝", dark: variant(0x202336, 0xe7e9f7, 0x8794ff), light: variant(0xf1f2fb, 0x1e2243, 0x4150d6) },
-    CardTheme { id: "amber", name: "琥珀", dark: variant(0x2a2319, 0xf4ead9, 0xeeaa45), light: variant(0xfaf3e6, 0x3b2c12, 0xa35c00) },
-    CardTheme { id: "rouge", name: "胭脂", dark: variant(0x2c1f25, 0xf6e7ec, 0xf27a9a), light: variant(0xfbeff2, 0x3d1c27, 0xc22d5a) },
-    CardTheme { id: "moss", name: "苔绿", dark: variant(0x212819, 0xe9f1e2, 0x98d36e), light: variant(0xf2f6ea, 0x232d1c, 0x4b7a1c) },
-];
+pub fn builtin_themes() -> Vec<CardTheme> {
+    themes::builtin()
+}
 
-/// Finds a theme by id; `system` and unrecognized ids give None (system colors are used).
-pub fn card_theme(id: &str) -> Option<&'static CardTheme> {
-    CARD_THEMES.iter().find(|t| t.id == id)
+/// Finds a built-in theme by id; `system` and unrecognized ids give None. Custom themes are looked up in a `Catalog`.
+#[cfg(test)]
+pub fn builtin_theme(id: &str) -> Option<CardTheme> {
+    themes::builtin().into_iter().find(|t| t.id == id)
 }
 
 /// The light/dark setting values: `auto` is 0, `light` is 1, `dark` is 2 (same numbering as `Appearance.color_scheme`); unrecognized gives None.
@@ -156,7 +139,7 @@ pub struct Overrides {
     pub reduce_motion: Option<bool>,
     pub accent_rgb: Option<u32>,
     /// The candidate card theme chosen in settings; None means follow the system colors.
-    pub card_theme: Option<&'static CardTheme>,
+    pub card_theme: Option<CardTheme>,
     /// The light/dark chosen in settings: 1 light, 2 dark, 0 unspecified (use `scheme`, then the system).
     pub card_scheme: i32,
 }
@@ -164,7 +147,7 @@ pub struct Overrides {
 pub fn compute(system: &System, o: &Overrides) -> Theme {
     // Light/dark: setting > Appearance > system.
     let scheme = if o.card_scheme != 0 { o.card_scheme } else { o.scheme };
-    let (surface, fg, accent) = match o.card_theme {
+    let (surface, fg, accent) = match &o.card_theme {
         Some(t) => {
             let dark = match scheme {
                 1 => false,
@@ -172,7 +155,7 @@ pub fn compute(system: &System, o: &Overrides) -> Theme {
                 _ => lum(system.colors.map_or(BREEZE_DARK.0, |c| c.0)) < 0.4,
             };
             let v = if dark { &t.dark } else { &t.light };
-            (v.surface, v.text, v.accent)
+            (rgb(v.surface), rgb(v.text), rgb(v.accent))
         }
         None => {
             let (bg, fg, mut accent) = match scheme {
@@ -226,17 +209,17 @@ fn build(system: &System, o: &Overrides, surface: Rgb, fg: Rgb, accent: Rgb) -> 
 }
 
 /// Swatches the settings panel's theme picker draws: both dark and light versions of each theme. The colors are the ones used at runtime (same `compute`), so what you see is what you get.
-/// The first item is "follow system colors" (`system`), with one version only; its colors are the system's current ones.
-pub fn card_theme_swatches(system: &System) -> serde_json::Value {
+/// The first item is "follow system colors" (`system`), with one version only; its colors are the system's current ones. Then the given themes in order; custom ones carry `"custom": true`.
+pub fn card_theme_swatches(system: &System, list: &[CardTheme]) -> serde_json::Value {
     let swatch = |t: &Theme| json!({"surface": t.surface, "text": t.text, "mute": t.mute, "accent": t.accent, "onAccent": t.on_accent, "hl": t.hl, "hlText": t.hl_text});
-    let pair = |theme: Option<&'static CardTheme>| {
-        let at = |scheme| swatch(&compute(system, &Overrides { card_theme: theme, card_scheme: scheme, ..Overrides::default() }));
+    let pair = |theme: &CardTheme| {
+        let at = |scheme| swatch(&compute(system, &Overrides { card_theme: Some(theme.clone()), card_scheme: scheme, ..Overrides::default() }));
         (at(2), at(1))
     };
     let mut out = Vec::new();
-    for t in &CARD_THEMES {
-        let (dark, light) = pair(Some(t));
-        out.push(json!({"value": t.id, "label": t.name, "dark": dark, "light": light}));
+    for t in list {
+        let (dark, light) = pair(t);
+        out.push(json!({"value": t.id, "label": t.name, "dark": dark, "light": light, "custom": !t.is_builtin()}));
     }
     let system_now = swatch(&compute(system, &Overrides::default()));
     out.insert(0, json!({"value": THEME_SYSTEM, "label": "跟随系统", "dark": system_now, "light": system_now, "single": true}));
@@ -382,6 +365,8 @@ pub struct Loader {
     last: Option<String>,
     /// Pinshuo's config dir (`candidate-theme` and `candidate-scheme` are here); if absent, nothing is read and system colors are used.
     config: Option<PathBuf>,
+    /// Built-in themes plus the files in `<config>/themes/`, rescanned in `current`.
+    themes: Catalog,
 }
 
 impl Loader {
@@ -393,6 +378,7 @@ impl Loader {
             system: System::default(),
             overrides: Overrides::default(),
             last: None,
+            themes: Catalog::new(crate::settings::config_dir().as_deref()),
             config: crate::settings::config_dir(),
         }
     }
@@ -412,8 +398,9 @@ impl Loader {
         if let Some(text) = self.classicui.changed() {
             self.system.font = text.as_deref().and_then(parse_classicui_font);
         }
+        self.themes.refresh();
         let mut o = self.overrides.clone();
-        o.card_theme = crate::settings::read_word(self.config.as_deref(), crate::settings::CARD_THEME_FILE).and_then(|w| card_theme(&w));
+        o.card_theme = crate::settings::read_word(self.config.as_deref(), crate::settings::CARD_THEME_FILE).and_then(|w| self.themes.get(&w).cloned());
         o.card_scheme = crate::settings::read_word(self.config.as_deref(), crate::settings::CARD_SCHEME_FILE).and_then(|w| scheme_index(&w)).unwrap_or(0);
         compute(&self.system, &o).to_json()
     }
@@ -428,18 +415,18 @@ impl Loader {
         Some(json)
     }
 
-    /// The settings panel's own colors (JSON, see `panel_palette`) for the given theme id and light/dark word (`auto`, `light`, `dark`).
-    /// The panel passes what its own settings say instead of the loader reading the files, because snapshot mode keeps its settings in a different folder than the process's; the system colors and Appearance are the loader's.
-    pub fn panel_palette(&mut self, theme_id: &str, scheme_word: &str) -> String {
+    /// The settings panel's own colors (JSON, see `panel_palette`) for the given theme (None: follow the system) and light/dark word (`auto`, `light`, `dark`).
+    /// The panel passes what its own settings and its own theme catalog say instead of the loader reading the files, because snapshot mode keeps its settings in a different folder than the process's; the system colors and Appearance are the loader's.
+    pub fn panel_palette(&mut self, theme: Option<&CardTheme>, scheme_word: &str) -> String {
         self.current(); // read the system colors in first
-        let o = Overrides { card_theme: card_theme(theme_id), card_scheme: scheme_index(scheme_word).unwrap_or(0), ..self.overrides.clone() };
+        let o = Overrides { card_theme: theme.cloned(), card_scheme: scheme_index(scheme_word).unwrap_or(0), ..self.overrides.clone() };
         panel_palette(&compute(&self.system, &o)).to_string()
     }
 
-    /// Theme swatches for the settings panel (see `card_theme_swatches`); colors are computed from the current system colors.
-    pub fn swatches(&mut self) -> serde_json::Value {
+    /// Theme swatches for the settings panel (see `card_theme_swatches`) for the given themes; colors are computed from the current system colors.
+    pub fn swatches(&mut self, list: &[CardTheme]) -> serde_json::Value {
         self.current(); // read the system colors in first
-        card_theme_swatches(&self.system)
+        card_theme_swatches(&self.system, list)
     }
 }
 
@@ -521,7 +508,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("kdeglobals");
         std::fs::write(&path, KDEGLOBALS).unwrap();
-        let mut loader = Loader { kde: Source::new(path.clone()), classicui: Source::new(dir.path().join("none")), system: System::default(), overrides: Overrides::default(), last: None, config: None };
+        let mut loader = Loader { kde: Source::new(path.clone()), classicui: Source::new(dir.path().join("none")), system: System::default(), overrides: Overrides::default(), last: None, config: None, themes: Catalog::new(None) };
         let first = loader.refresh().expect("the first read always has a result");
         assert!(loader.refresh().is_none(), "an unchanged file is not resent");
         std::fs::write(&path, KDEGLOBALS.replace("146,110,214", "10,200,30")).unwrap();
@@ -531,14 +518,19 @@ mod tests {
         assert!(loader.refresh().is_some(), "override changed");
     }
 
+    fn hexv(v: u32) -> String {
+        hex(rgb(v))
+    }
+
     #[test]
     fn five_paired_themes_keep_every_role_readable_in_both_variants() {
-        assert_eq!(CARD_THEMES.len(), 5);
-        let ids: Vec<&str> = CARD_THEMES.iter().map(|t| t.id).collect();
+        let list = builtin_themes();
+        assert_eq!(list.len(), 5);
+        let ids: Vec<&str> = list.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), 5, "ids are not duplicated");
-        for t in &CARD_THEMES {
+        for t in &list {
             for (scheme, dark) in [(2, true), (1, false)] {
-                let c = compute(&System::default(), &Overrides { card_theme: Some(t), card_scheme: scheme, ..Overrides::default() });
+                let c = compute(&System::default(), &Overrides { card_theme: Some(t.clone()), card_scheme: scheme, ..Overrides::default() });
                 assert_eq!(c.dark, dark, "{}'s light and dark versions match", t.id);
                 let (surface, accent, hl) = (parse_hex(&c.surface), parse_hex(&c.accent), parse_hex(&c.hl));
                 let what = format!("{} {}", t.id, if dark { "dark" } else { "light" });
@@ -556,22 +548,23 @@ mod tests {
 
     #[test]
     fn a_theme_pair_differs_only_by_variant_and_themes_differ_from_each_other() {
-        let at = |t, scheme| compute(&System::default(), &Overrides { card_theme: Some(t), card_scheme: scheme, ..Overrides::default() });
-        for t in &CARD_THEMES {
+        let list = builtin_themes();
+        let at = |t: &CardTheme, scheme| compute(&System::default(), &Overrides { card_theme: Some(t.clone()), card_scheme: scheme, ..Overrides::default() });
+        for t in &list {
             assert_ne!(at(t, 2).surface, at(t, 1).surface, "{}'s dark and light versions differ", t.id);
         }
         for scheme in [1, 2] {
-            let accents: std::collections::HashSet<String> = CARD_THEMES.iter().map(|t| at(t, scheme).accent).collect();
-            let surfaces: std::collections::HashSet<String> = CARD_THEMES.iter().map(|t| at(t, scheme).surface).collect();
+            let accents: std::collections::HashSet<String> = list.iter().map(|t| at(t, scheme).accent).collect();
+            let surfaces: std::collections::HashSet<String> = list.iter().map(|t| at(t, scheme).surface).collect();
             assert_eq!((accents.len(), surfaces.len()), (5, 5), "the five themes have distinct accent and surface colors");
         }
     }
 
     #[test]
     fn theme_scheme_precedence_is_settings_then_appearance_then_system() {
-        let t = card_theme("indigo");
+        let t = builtin_theme("indigo");
         let light_system = System { colors: parse_kdeglobals(KDEGLOBALS).0, ..System::default() };
-        let run = |system: &System, scheme, card_scheme| compute(system, &Overrides { scheme, card_scheme, card_theme: t, ..Overrides::default() }).dark;
+        let run = |system: &System, scheme, card_scheme| compute(system, &Overrides { scheme, card_scheme, card_theme: t.clone(), ..Overrides::default() }).dark;
         assert!(!run(&light_system, 0, 0), "nothing selected: follow the system (light)");
         assert!(run(&System::default(), 0, 0), "system colors unreadable: dark");
         assert!(run(&light_system, 2, 0), "Appearance sets dark");
@@ -581,8 +574,8 @@ mod tests {
 
     #[test]
     fn a_chosen_theme_owns_the_accent_but_system_theme_still_follows_appearance() {
-        let o = Overrides { accent_rgb: Some(0xff8800), card_theme: card_theme("moss"), card_scheme: 2, ..Overrides::default() };
-        assert_eq!(compute(&System::default(), &o).accent, hex(CARD_THEMES[4].dark.accent), "a theme is chosen; Appearance's accent no longer overrides");
+        let o = Overrides { accent_rgb: Some(0xff8800), card_theme: builtin_theme("moss"), card_scheme: 2, ..Overrides::default() };
+        assert_eq!(compute(&System::default(), &o).accent, hexv(builtin_themes()[4].dark.accent), "a theme is chosen; Appearance's accent no longer overrides");
         let o = Overrides { accent_rgb: Some(0xff8800), ..Overrides::default() };
         assert_eq!(compute(&System::default(), &o).accent, "#ff8800", "when following the system, Appearance's accent still applies");
         let forced = Overrides { card_scheme: 1, ..Overrides::default() };
@@ -591,37 +584,63 @@ mod tests {
 
     #[test]
     fn theme_and_scheme_names_are_parsed_strictly() {
-        assert!(card_theme("system").is_none() && card_theme("nope").is_none() && card_theme("").is_none());
-        assert_eq!(card_theme("rouge").map(|t| t.name), Some("胭脂"));
+        assert!(builtin_theme("system").is_none() && builtin_theme("nope").is_none() && builtin_theme("").is_none());
+        assert_eq!(builtin_theme("rouge").map(|t| t.name), Some("胭脂".to_string()));
         assert_eq!((scheme_index("auto"), scheme_index("light"), scheme_index("dark"), scheme_index("Dark")), (Some(0), Some(1), Some(2), None));
     }
 
     #[test]
     fn loader_reads_theme_and_scheme_from_the_settings_folder_and_both_consumers_see_a_change() {
         let dir = tempfile::tempdir().unwrap();
-        let mut loader = Loader { kde: Source::new(dir.path().join("none")), classicui: Source::new(dir.path().join("none")), system: System::default(), overrides: Overrides::default(), last: None, config: Some(dir.path().to_path_buf()) };
+        let mut loader = Loader { kde: Source::new(dir.path().join("none")), classicui: Source::new(dir.path().join("none")), system: System::default(), overrides: Overrides::default(), last: None, config: Some(dir.path().to_path_buf()), themes: Catalog::new(Some(dir.path())) };
         let base = loader.current();
         std::fs::write(dir.path().join("candidate-theme"), "amber\n").unwrap();
         std::fs::write(dir.path().join("candidate-scheme"), "light\n").unwrap();
         let after = loader.current();
         assert_ne!(base, after);
         let v: serde_json::Value = serde_json::from_str(&after).unwrap();
-        assert_eq!((v["dark"].as_bool(), v["accent"].as_str()), (Some(false), Some(hex(CARD_THEMES[2].light.accent).as_str())));
+        assert_eq!((v["dark"].as_bool(), v["accent"].as_str()), (Some(false), Some(hexv(builtin_themes()[2].light.accent).as_str())));
         assert_eq!(loader.current(), after, "current does not swallow a change: the card and the toolbar each compare their own previous result");
         std::fs::write(dir.path().join("candidate-theme"), "garbage\n").unwrap();
         assert_eq!(serde_json::from_str::<serde_json::Value>(&loader.current()).unwrap()["dark"], false, "an unrecognized theme follows the system; light/dark still follows the setting");
     }
 
+    const NORD: &str = r##"{"name": "北极", "dark": {"surface": "#2e3440", "text": "#eceff4", "accent": "#88c0d0"}, "light": {"surface": "#eceff4", "text": "#2e3440", "accent": "#5e81ac"}}"##;
+
+    #[test]
+    fn a_custom_theme_file_is_picked_up_without_a_restart_and_falls_back_to_the_system_when_removed() {
+        // Decision 0073: the card's loader rescans <config>/themes/ each time; no restart, no settings panel needed.
+        let dir = tempfile::tempdir().unwrap();
+        let mut loader = Loader { kde: Source::new(dir.path().join("none")), classicui: Source::new(dir.path().join("none")), system: System::default(), overrides: Overrides::default(), last: None, config: Some(dir.path().to_path_buf()), themes: Catalog::new(Some(dir.path())) };
+        std::fs::write(dir.path().join("candidate-theme"), "nord\n").unwrap();
+        std::fs::write(dir.path().join("candidate-scheme"), "dark\n").unwrap();
+        let system = loader.current();
+        let folder = themes::themes_dir(dir.path());
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("nord.json"), NORD).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&loader.current()).unwrap();
+        assert_eq!((v["surface"].as_str(), v["accent"].as_str()), (Some("#2e3440"), Some("#88c0d0")), "the new file is used at once");
+        let surface = parse_hex(v["surface"].as_str().unwrap());
+        assert!(contrast(parse_hex(v["text"].as_str().unwrap()), surface) >= 7.0, "derived roles keep the contrast rules");
+        std::fs::write(folder.join("nord.json"), NORD.replace("#88c0d0", "#a3be8c")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&loader.current()).unwrap();
+        assert_eq!(v["accent"], "#a3be8c", "an edit is used at once");
+        std::fs::remove_file(folder.join("nord.json")).unwrap();
+        assert_eq!(loader.current(), system, "a removed theme follows the system again");
+    }
+
     #[test]
     fn swatches_cover_system_plus_five_pairs_with_the_runtime_colors() {
-        let v = card_theme_swatches(&System::default());
+        let themes = builtin_themes();
+        let v = card_theme_swatches(&System::default(), &themes);
         let list = v.as_array().unwrap();
         assert_eq!(list.len(), 6);
         assert_eq!((list[0]["value"].as_str(), list[0]["single"].as_bool()), (Some("system"), Some(true)));
-        for (item, t) in list[1..].iter().zip(&CARD_THEMES) {
-            assert_eq!(item["value"], t.id);
-            assert_eq!(item["dark"]["accent"], hex(t.dark.accent));
-            assert_eq!(item["light"]["accent"], hex(t.light.accent));
+        for (item, t) in list[1..].iter().zip(&themes) {
+            assert_eq!(item["value"], t.id.as_str());
+            assert_eq!(item["custom"], false);
+            assert_eq!(item["dark"]["accent"], hexv(t.dark.accent));
+            assert_eq!(item["light"]["accent"], hexv(t.light.accent));
             for key in ["surface", "text", "mute", "accent", "onAccent", "hl", "hlText"] {
                 assert!(item["dark"].get(key).is_some() && item["light"].get(key).is_some(), "missing {key}");
             }
@@ -630,15 +649,15 @@ mod tests {
 
     #[test]
     fn panel_palette_keeps_every_text_role_readable_on_its_layers_in_all_themes_and_both_variants() {
-        let mut combos: Vec<(Option<&'static CardTheme>, i32)> = Vec::new();
+        let mut combos: Vec<(Option<CardTheme>, i32)> = Vec::new();
         for scheme in [1, 2] {
             combos.push((None, scheme));
-            for t in &CARD_THEMES {
+            for t in builtin_themes() {
                 combos.push((Some(t), scheme));
             }
         }
         for (theme, scheme) in combos {
-            let name = theme.map_or("system", |t| t.id);
+            let name = theme.as_ref().map_or("system".to_string(), |t| t.id.clone());
             let t = compute(&System::default(), &Overrides { card_theme: theme, card_scheme: scheme, ..Overrides::default() });
             let p = panel_palette(&t);
             let c = |k: &str| parse_hex(p[k].as_str().unwrap());
@@ -660,10 +679,10 @@ mod tests {
     #[test]
     fn loader_panel_palette_follows_the_ids_it_is_given_and_garbage_follows_the_system() {
         let dir = tempfile::tempdir().unwrap();
-        let mut loader = Loader { kde: Source::new(dir.path().join("none")), classicui: Source::new(dir.path().join("none")), system: System::default(), overrides: Overrides::default(), last: None, config: None };
-        let at = |l: &mut Loader, theme: &str, scheme: &str| serde_json::from_str::<serde_json::Value>(&l.panel_palette(theme, scheme)).unwrap();
+        let mut loader = Loader { kde: Source::new(dir.path().join("none")), classicui: Source::new(dir.path().join("none")), system: System::default(), overrides: Overrides::default(), last: None, config: None, themes: Catalog::new(None) };
+        let at = |l: &mut Loader, theme: &str, scheme: &str| serde_json::from_str::<serde_json::Value>(&l.panel_palette(builtin_theme(theme).as_ref(), scheme)).unwrap();
         let amber = at(&mut loader, "amber", "light");
-        assert_eq!((amber["dark"].as_bool(), amber["accent"].as_str()), (Some(false), Some(hex(CARD_THEMES[2].light.accent).as_str())));
+        assert_eq!((amber["dark"].as_bool(), amber["accent"].as_str()), (Some(false), Some(hexv(builtin_themes()[2].light.accent).as_str())));
         assert_eq!(at(&mut loader, "amber", "dark")["dark"], true);
         assert_ne!(at(&mut loader, "moss", "dark")["paper"], at(&mut loader, "rouge", "dark")["paper"]);
         let system = at(&mut loader, "system", "auto");

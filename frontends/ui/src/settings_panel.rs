@@ -20,7 +20,7 @@
 //! | `maintenance` Engine maintenance | Scheduled restarts: restart times (local time `HH:MM`, comma-separated, at most four; empty = no scheduled restart), participating engines (empty = all engines wired to the supervisor). Decision 0051 | `engine-restart-times` and `engine-restart-engines` files; the Gateway mounts the config directory read-only and rereads it within about ten seconds, restarting engines one by one at the scheduled time |
 //! | `toolbar` Floating toolbar | Show the floating toolbar | `toolbar` file; the toolbar is notified at once on change (`toolbar::set_enabled`) |
 //! | `shortcuts` Shortcuts | The "hold to talk" key can be chosen from a set of keys (`VOICE_KEY_CHOICES`) here (`sc_voice_key_ref`) and on the lifecycle page, stage Captured (`sc_voice_key`): the same editable row over the same file, so a change on either page shows on both; Esc, the multi-engine choice card's keys, the pinyin keys, the toolbar and the settings window's own keys are read-only | The hold-to-talk key is written to the `voice-key` file (the frontend rereads it at most one second after each keypress, so no restart is needed); environment variables take precedence; the rest are not stored |
-//! | `general` General | Colors: theme (follow system, or one of the five themes 黛青, 靛蓝, 琥珀, 胭脂, 苔绿, each with a light and dark pair, picked from swatches) and light/dark mode (follow system, light, dark); used by the candidate card, the floating toolbar and this panel. Read-only: config folder, environment variable overrides currently in effect | `candidate-theme` and `candidate-scheme` files; the helper process reads them itself (`theme.rs`), rereading each time a card appears, taking effect at the next keypress; this panel recolors at once (`SettingsBridge.panelTheme`, `theme::panel_palette`) |
+//! | `general` General | Colors: theme (follow system, one of the five built-in themes 黛青, 靛蓝, 琥珀, 胭脂, 苔绿, or a custom theme file from the `themes` folder of the config directory; each with a light and dark pair, picked from swatches; decision 0073) and light/dark mode (follow system, light, dark); used by the candidate card, the floating toolbar and this panel. Read-only: config folder, environment variable overrides currently in effect | `candidate-theme` and `candidate-scheme` files, theme files `<config>/themes/<id>.json` (`pinshuo_config::themes`); the helper process reads them itself (`theme.rs`), rereading and rescanning each time a card appears, taking effect at the next keypress; this panel rescans the folder each time it opens and recolors at once (`SettingsBridge.panelTheme`, `theme::panel_palette`) |
 //!
 //! Speech engine switches (the `speech-engines` file or `PINSHUO_SPEECH_ENGINES`) follow Pinshuo's convention: with no preference, the Gateway uses all the engines it is configured with,
 //! turning some off leaves only the rest, and at least one must stay on; an engine not listed in the Gateway's `speech_engines` will not appear even if turned on.
@@ -183,7 +183,7 @@ pub enum Control {
     Screens,
     Info,
     Shortcut,
-    /// Candidate card theme: a row of swatches (one light and one dark per theme); click one to pick it. The value is an id from `theme::CARD_THEMES` or `system`.
+    /// Candidate card theme: a row of swatches (one light and one dark per theme); click one to pick it. The value is `system` or the id of a built-in or custom theme (`pinshuo_config::themes::Catalog`).
     Themes,
     /// Pinyin engine profile: a row of cards (name, engines, metrics measured in experiments, which are missing); click one to switch to that set of engines (`profiles.rs`).
     /// The value is the profile's id; when the current list matches no profile it is `custom`; card data is in `Entry::extra`.
@@ -548,9 +548,9 @@ const SHORTCUTS: &[(&str, &[ShortcutRow])] = &[
     ),
 ];
 
-/// Values the theme choice can take: `system` first, followed by the ids of the five themes.
-fn theme_ids() -> Vec<&'static str> {
-    std::iter::once(theme::THEME_SYSTEM).chain(theme::CARD_THEMES.iter().map(|t| t.id)).collect()
+/// Values the theme choice can take: `system` first, followed by the ids of the themes in the catalog (built-in first, then custom).
+fn theme_ids(list: &[theme::CardTheme]) -> Vec<&str> {
+    std::iter::once(theme::THEME_SYSTEM).chain(list.iter().map(|t| t.id.as_str())).collect()
 }
 
 /// All pages. The order is the order of the page list on the left.
@@ -566,6 +566,11 @@ pub fn pages_for(engines: &[String]) -> Vec<Page> {
 /// Likewise, pinyin backend switches are generated from `pinyin_engines` (backends with pinyin capability in the Gateway, or the fixed list).
 /// `gateway_known` says whether this list comes from the Gateway; if not, profile cards do not say "which are missing" (the fixed list is only common backends).
 pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: bool) -> Vec<Page> {
+    pages_with_themes(engines, pinyin_engines, gateway_known, &theme::builtin_themes())
+}
+
+/// Likewise, the theme row offers `themes` (the panel passes its own catalog: built-in themes plus the custom files in its config directory, decision 0073).
+fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_known: bool, themes: &[theme::CardTheme]) -> Vec<Page> {
     let mut voice_size = entry(
         "size",
         "面板大小",
@@ -693,10 +698,10 @@ pub fn pages_with(engines: &[String], pinyin_engines: &[String], gateway_known: 
         "配色主题",
         Control::Themes,
         "",
-        "五套主题，每套都有深色和浅色两个版本，成对出现：换明暗不换主题。默认跟随系统配色。拼说自己的候选卡片、悬浮工具栏和这个设置面板都用它：设置面板马上换，候选卡片和工具栏下一次按键生效。",
-        "通用 外观 配色 主题 颜色 皮肤 黛青 靛蓝 琥珀 胭脂 苔绿 深色 浅色 设置面板 候选 候选窗 候选卡片 工具栏 拼音 theme color palette skin dark light settings panel toolbar candidate card",
+        "五套内置主题，另外可以把自定义主题文件放进配置目录的 themes 文件夹（每个主题一个 <id>.json），下次打开设置面板就会出现。每套都有深色和浅色两个版本，成对出现：换明暗不换主题。默认跟随系统配色。拼说自己的候选卡片、悬浮工具栏和这个设置面板都用它：设置面板马上换，候选卡片和工具栏下一次按键生效。",
+        "通用 外观 配色 主题 颜色 皮肤 黛青 靛蓝 琥珀 胭脂 苔绿 内置 自定义 主题文件 深色 浅色 设置面板 候选 候选窗 候选卡片 工具栏 拼音 theme color palette skin dark light settings panel toolbar candidate card",
     );
-    card_theme.choices = std::iter::once((theme::THEME_SYSTEM.to_owned(), "跟随系统".to_owned())).chain(theme::CARD_THEMES.iter().map(|t| (t.id.to_owned(), t.name.to_owned()))).collect();
+    card_theme.choices = std::iter::once((theme::THEME_SYSTEM.to_owned(), "跟随系统".to_owned())).chain(themes.iter().map(|t| (t.id.clone(), t.name.clone()))).collect();
     let mut card_scheme = entry(
         "candidate_scheme",
         "明暗",
@@ -1255,8 +1260,12 @@ pub fn pages_json_for(engines: &[String]) -> Value {
 }
 
 pub fn pages_json_with(engines: &[String], pinyin_engines: &[String], gateway_known: bool) -> Value {
+    pages_json_with_themes(engines, pinyin_engines, gateway_known, &theme::builtin_themes())
+}
+
+fn pages_json_with_themes(engines: &[String], pinyin_engines: &[String], gateway_known: bool, themes: &[theme::CardTheme]) -> Value {
     Value::Array(
-        pages_with(engines, pinyin_engines, gateway_known)
+        pages_with_themes(engines, pinyin_engines, gateway_known, themes)
             .iter()
             .map(|p| {
                 json!({
@@ -1267,7 +1276,7 @@ pub fn pages_json_with(engines: &[String], pinyin_engines: &[String], gateway_kn
                         "entries": g.entries.iter().map(|e| json!({
                             "key": e.key, "label": e.label, "control": e.control.name(), "env": e.env, "desc": e.desc,
                             "keywords": e.keywords, "preview": e.preview, "color": e.color,
-                            "swatches": if e.control == Control::Themes { crate::theme::with_loader(|l| l.swatches()) } else { Value::Null },
+                            "swatches": if e.control == Control::Themes { crate::theme::with_loader(|l| l.swatches(themes)) } else { Value::Null },
                             "extra": e.extra,
                             "choices": e.choices.iter().map(|(v, l)| json!({"value": v, "label": l})).collect::<Vec<_>>(),
                         })).collect::<Vec<_>>(),
@@ -1279,11 +1288,11 @@ pub fn pages_json_with(engines: &[String], pinyin_engines: &[String], gateway_kn
 }
 
 fn all_entries(engines: &[String]) -> Vec<Entry> {
-    all_entries_with(engines, &fallback_pinyin_engines(), false)
+    all_entries_with(engines, &fallback_pinyin_engines(), false, &theme::builtin_themes())
 }
 
-fn all_entries_with(engines: &[String], pinyin_engines: &[String], gateway_known: bool) -> Vec<Entry> {
-    pages_with(engines, pinyin_engines, gateway_known).into_iter().flat_map(|p| p.groups).flat_map(|g| g.entries).collect()
+fn all_entries_with(engines: &[String], pinyin_engines: &[String], gateway_known: bool, themes: &[theme::CardTheme]) -> Vec<Entry> {
+    pages_with_themes(engines, pinyin_engines, gateway_known, themes).into_iter().flat_map(|p| p.groups).flat_map(|g| g.entries).collect()
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1428,6 +1437,8 @@ pub struct Model {
     pinyin_engines: Vec<String>,
     /// Whether `pinyin_engines` comes from the Gateway (false means the fixed list; profile cards then do not say which are missing).
     pinyin_known: bool,
+    /// Built-in themes plus the custom theme files in `base`'s `themes` folder (decision 0073); rescanned by `refresh_themes` each time the panel opens.
+    themes: pinshuo_config::themes::Catalog,
     /// Latest Gateway-side lifecycle hook configuration/active state (`None` when Gateway is offline or older).
     hooks_status: Option<pinshuo_proto::client::LifecycleHooksStatus>,
     values: BTreeMap<String, String>,
@@ -1446,6 +1457,7 @@ impl Model {
     }
 
     pub fn with_vocabulary(base: Option<PathBuf>, vocabulary: Option<PathBuf>, env: Env, sample: bool) -> Model {
+        let themes = pinshuo_config::themes::Catalog::new(base.as_deref());
         let mut model = Model {
             base,
             vocabulary,
@@ -1454,10 +1466,11 @@ impl Model {
             gallery_seq: 0,
             env,
             sample,
-            entries: all_entries(&fallback_engines()),
+            entries: Vec::new(),
             engines: fallback_engines(),
             pinyin_engines: fallback_pinyin_engines(),
             pinyin_known: false,
+            themes,
             hooks_status: None,
             values: BTreeMap::new(),
             overrides: BTreeMap::new(),
@@ -1465,8 +1478,24 @@ impl Model {
             notice: String::new(),
             failed: false,
         };
+        model.rebuild_entries();
         model.reload();
         model
+    }
+
+    /// Rebuilds the settings items from the current speech engines, pinyin backends and themes.
+    fn rebuild_entries(&mut self) {
+        self.entries = all_entries_with(&self.engines, &self.pinyin_engines, self.pinyin_known, self.themes.themes());
+    }
+
+    /// Rescans the theme folder (decision 0073). Returns false when no theme file was added, changed or removed; otherwise rebuilds the settings items, rereads the values, and returns true (the caller then republishes the pages).
+    pub fn refresh_themes(&mut self) -> bool {
+        if !self.themes.refresh() {
+            return false;
+        }
+        self.rebuild_entries();
+        self.reload();
+        true
     }
 
     /// Replace the speech engine list (the Gateway's backends changed). Returns false if the list is unchanged; if it changed, rebuilds the settings items, rereads the values, and returns true.
@@ -1474,8 +1503,8 @@ impl Model {
         if engines.is_empty() || engines == self.engines {
             return false;
         }
-        self.entries = all_entries_with(&engines, &self.pinyin_engines, self.pinyin_known);
         self.engines = engines;
+        self.rebuild_entries();
         self.reload();
         true
     }
@@ -1485,9 +1514,9 @@ impl Model {
         if pinyin_engines.is_empty() || (self.pinyin_known && pinyin_engines == self.pinyin_engines) {
             return false;
         }
-        self.entries = all_entries_with(&self.engines, &pinyin_engines, true);
         self.pinyin_engines = pinyin_engines;
         self.pinyin_known = true;
+        self.rebuild_entries();
         self.reload();
         true
     }
@@ -1584,7 +1613,7 @@ impl Model {
 
     /// The panel's page registry (the speech engine and pinyin backend switches both follow the current lists).
     pub fn pages_json(&self) -> Value {
-        pages_json_with(&self.engines, &self.pinyin_engines, self.pinyin_known)
+        pages_json_with_themes(&self.engines, &self.pinyin_engines, self.pinyin_known, self.themes.themes())
     }
 
     /// Pinyin backend preference; same rules as `engine_preference` (the environment variable `PINSHUO_PINYIN_ENGINES` takes precedence, otherwise the `pinyin-engines` file).
@@ -1678,7 +1707,7 @@ impl Model {
             "sound_style" => (settings::choice_word(base, "voice-sound-style", &sound::styles().map(|(n, _)| n).collect::<Vec<_>>(), sound::DEFAULT_STYLE), false),
             "sound_volume" => (settings::choice_word(base, "voice-sound-volume", &sound::VOLUMES.map(|(n, _)| n), sound::DEFAULT_VOLUME), false),
             "candidate_ui" => (settings::choice_word(base, settings::CANDIDATE_UI_FILE, &CANDIDATE_UI_CHOICES.map(|(n, _)| n), CANDIDATE_UI_CHOICES[0].0), false),
-            "candidate_theme" => (settings::choice_word(base, settings::CARD_THEME_FILE, &theme_ids(), theme::THEME_SYSTEM), false),
+            "candidate_theme" => (settings::choice_word(base, settings::CARD_THEME_FILE, &theme_ids(self.themes.themes()), theme::THEME_SYSTEM), false),
             "candidate_scheme" => (settings::choice_word(base, settings::CARD_SCHEME_FILE, &CARD_SCHEME_CHOICES.map(|(n, _)| n), CARD_SCHEME_CHOICES[0].0), false),
             "toolbar" => ((if toolbar::load_enabled(base) { "on" } else { "off" }).to_owned(), false),
             "pinyin_profile" => {
@@ -1824,7 +1853,7 @@ impl Model {
     pub fn panel_theme_json(&self) -> String {
         let word = |key: &str, default: &'static str| self.value(key).unwrap_or(default).to_owned();
         let (id, scheme) = (word("candidate_theme", theme::THEME_SYSTEM), word("candidate_scheme", "auto"));
-        theme::with_loader(|l| l.panel_palette(&id, &scheme))
+        theme::with_loader(|l| l.panel_palette(self.themes.get(&id), &scheme))
     }
 
     pub fn overrides_json(&self) -> Value {
@@ -2543,10 +2572,19 @@ impl qobject::SettingsBridge {
 
     pub fn reload(mut self: Pin<&mut Self>, screens: &QString) {
         let rows = screens_from_json(&screens.to_string());
-        {
+        let themes_changed = {
             let mut rust = self.as_mut().rust_mut();
             rust.model.set_connected_screens(rows);
-            rust.model.reload();
+            // A theme file added, changed or removed since the last opening changes the theme row, so the pages go out again (decision 0073).
+            let changed = rust.model.refresh_themes();
+            if !changed {
+                rust.model.reload();
+            }
+            changed
+        };
+        if themes_changed {
+            let pages = QString::from(self.rust().model.pages_json().to_string().as_str());
+            self.as_mut().set_pages_json(pages);
         }
         self.publish();
     }
@@ -2811,7 +2849,7 @@ mod tests {
             assert!(!e.label.is_empty() && !e.desc.is_empty() && !e.keywords.is_empty(), "{}", e.key);
             match e.control {
                 Control::Choice => assert!(e.choices.len() >= 2, "{}: a segmented choice needs at least two items", e.key),
-                Control::Themes => assert_eq!(e.choices.len(), 6, "{}: follow-system plus five themes", e.key),
+                Control::Themes => assert_eq!(e.choices.len(), 6, "{}: follow-system plus the five built-in themes", e.key),
                 Control::Profiles => assert_eq!(e.choices.len(), profiles::PROFILES.len(), "{}: one item per built-in profile", e.key),
                 // Only the "hold to talk" shortcut row has options (for changing the key); it is listed on two pages under two keys.
                 Control::Shortcut if e.key == "sc_voice_key" || e.key == "sc_voice_key_ref" => assert_eq!(e.choices.len(), VOICE_KEY_CHOICES.len(), "{}", e.key),
@@ -3238,7 +3276,6 @@ mod tests {
             ("sound_style", "voice-sound-style"),
             ("sound_volume", "voice-sound-volume"),
             ("candidate_ui", "candidate-ui"),
-            ("candidate_theme", "candidate-theme"),
             ("candidate_scheme", "candidate-scheme"),
             ("images_prefix", "images-prefix"),
             ("images_max", "images-max"),
@@ -3252,6 +3289,11 @@ mod tests {
             shown.sort();
             assert_eq!(shown, shared, "{panel_key} ↔ {setting_key}");
         }
+        // The theme is not a fixed list (decision 0073): the shared table checks it against the same catalog the panel shows, so without custom files both offer system plus the built-in ids.
+        assert!(matches!(find("candidate-theme").unwrap().kind, Kind::Theme), "candidate-theme is a theme item");
+        let catalog = pinshuo_config::themes::Catalog::new(None);
+        let shared: Vec<String> = std::iter::once(pinshuo_config::themes::SYSTEM.to_owned()).chain(catalog.themes().iter().map(|t| t.id.clone())).collect();
+        assert_eq!(panel_values("candidate_theme"), shared);
         // Defaults: what the panel reads when no file exists is the default in the shared table.
         let dir = tempfile::tempdir().unwrap();
         let m = model_in(dir.path(), &[]);
@@ -3905,7 +3947,7 @@ mod tests {
         assert_eq!(m.value("candidate_theme"), Some("rouge"));
         assert_eq!(m.set_value("candidate_scheme", "dark"), vec![Effect::Applied]);
         assert_eq!(file(dir.path(), "candidate-scheme").as_deref(), Some("dark\n"));
-        for id in theme::CARD_THEMES.iter().map(|t| t.id).chain([theme::THEME_SYSTEM]) {
+        for id in pinshuo_config::themes::BUILTIN_IDS.into_iter().chain([theme::THEME_SYSTEM]) {
             assert_eq!(m.set_value("candidate_theme", id), vec![Effect::Applied], "{id}");
         }
         assert!(m.set_value("candidate_theme", "neon").is_empty(), "an unknown theme writes nothing");
@@ -3949,6 +3991,50 @@ mod tests {
         let other = page("pinyin")["groups"].as_array().unwrap().iter().find(|g| g["title"] == "候选窗").expect("pinyin page has the candidate window group");
         assert!(other["entries"][0]["swatches"].is_null(), "other items have no swatches");
         assert_eq!(group["entries"][1]["choices"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_custom_theme_file_shows_up_when_the_panel_opens_again_and_goes_away_with_its_file() {
+        // Decision 0073: the panel scans `<config>/themes/` when it is built and again each time it opens (`refresh_themes`); nothing is cached past a change.
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        let swatch_values = |m: &Model| {
+            let v = m.pages_json();
+            let page = v.as_array().unwrap().iter().find(|p| p["id"] == "general").unwrap().clone();
+            let e = page["groups"].as_array().unwrap().iter().flat_map(|g| g["entries"].as_array().unwrap().clone()).find(|e| e["key"] == "candidate_theme").unwrap();
+            e["swatches"].as_array().unwrap().iter().map(|x| (x["value"].as_str().unwrap().to_owned(), x["custom"].as_bool().unwrap_or(false))).collect::<Vec<_>>()
+        };
+        assert_eq!(swatch_values(&m).len(), 6);
+        assert!(m.set_value("candidate_theme", "nord").is_empty(), "no such theme yet");
+        assert!(!m.refresh_themes(), "nothing changed");
+
+        let themes = dir.path().join("themes");
+        std::fs::create_dir_all(&themes).unwrap();
+        std::fs::write(
+            themes.join("nord.json"),
+            r##"{"name": "北境", "dark": {"surface": "#2e3440", "text": "#eceff4", "accent": "#88c0d0"}, "light": {"surface": "#eceff4", "text": "#2e3440", "accent": "#5e81ac"}}"##,
+        )
+        .unwrap();
+        std::fs::write(themes.join("broken.json"), "{").unwrap();
+        assert!(m.refresh_themes(), "a new file is picked up");
+        let sw = swatch_values(&m);
+        assert_eq!(sw.len(), 7, "the broken file is skipped");
+        assert_eq!(sw.last().unwrap(), &("nord".to_owned(), true), "custom themes come after the built-in ones and are marked");
+        assert!(sw[1..6].iter().all(|(_, custom)| !custom));
+        let choices = m.entries.iter().find(|e| e.key == "candidate_theme").unwrap().choices.clone();
+        assert_eq!(choices.last().unwrap(), &("nord".to_owned(), "北境".to_owned()));
+
+        assert_eq!(m.set_value("candidate_theme", "nord"), vec![Effect::Applied]);
+        assert_eq!(file(dir.path(), "candidate-theme").as_deref(), Some("nord\n"));
+        assert_eq!(m.set_value("candidate_scheme", "dark"), vec![Effect::Applied]);
+        let palette = serde_json::from_str::<Value>(&m.panel_theme_json()).unwrap();
+        assert_eq!(palette["paper"].as_str(), Some("#2e3440"), "the panel recolors with the custom theme");
+        assert_eq!(model_in(dir.path(), &[]).value("candidate_theme"), Some("nord"), "a fresh panel reads it back");
+
+        std::fs::remove_file(themes.join("nord.json")).unwrap();
+        assert!(m.refresh_themes(), "a removed file is noticed");
+        assert_eq!(swatch_values(&m).len(), 6);
+        assert_eq!(m.value("candidate_theme"), Some("system"), "a theme whose file is gone falls back to follow-system");
     }
 
     #[test]
@@ -4710,7 +4796,7 @@ mod snapshot_tests {
 
     /// The panel's colors for a theme and light/dark: the test measures pixels against what the theme system says, not against constants.
     fn palette(theme_id: &str, scheme: i32) -> Value {
-        let o = theme::Overrides { card_theme: theme::card_theme(theme_id), card_scheme: scheme, ..theme::Overrides::default() };
+        let o = theme::Overrides { card_theme: theme::builtin_theme(theme_id), card_scheme: scheme, ..theme::Overrides::default() };
         theme::panel_palette(&theme::compute(&theme::System::default(), &o))
     }
 

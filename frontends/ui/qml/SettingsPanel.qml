@@ -1571,6 +1571,7 @@ Window {
     }
 
     // The candidate card's theme: one tile per theme, each showing its dark and light variant side by side (they come as a pair).
+        // Custom themes (files in the config folder's themes directory, decision 0073) come after the built-in ones and carry a small "自定义" badge.
         // "跟随系统" (Follow system) has one variant, the system's own colours. The selected tile has a full border and a filled name; arrow keys move.
     Component {
         id: themeRow
@@ -1631,7 +1632,7 @@ Window {
                                 border.width: tile.chosen ? 2 : 1
                                 border.color: tile.chosen ? win.ink : win.line
                                 Accessible.role: Accessible.RadioButton
-                                Accessible.name: tile.modelData.label + (tile.modelData.single ? "，深浅随系统" : "，深色和浅色成对")
+                                Accessible.name: tile.modelData.label + (tile.modelData.custom ? "，自定义主题" : "") + (tile.modelData.single ? "，深浅随系统" : "，深色和浅色成对")
                                 Accessible.checked: tile.chosen
 
                                 Row {
@@ -1644,7 +1645,7 @@ Window {
                                 Rectangle {
                                     x: (tile.width - width) / 2
                                     y: 70
-                                    width: Math.max(nameText.implicitWidth + 20, 56)
+                                    width: Math.min(Math.max(nameText.implicitWidth + 20, 56), tile.width - 10)
                                     height: 22
                                     radius: 11
                                     color: tile.chosen ? win.ink : "transparent"
@@ -1652,11 +1653,25 @@ Window {
                                     Text {
                                         id: nameText
                                         anchors.centerIn: parent
+                                        width: Math.min(implicitWidth, tile.width - 30)
+                                        elide: Text.ElideRight
                                         text: tile.modelData.label
                                         color: tile.chosen ? win.paper : win.ink
                                         font.pixelSize: 13
                                         font.weight: tile.chosen ? Font.Medium : Font.Normal
                                     }
+                                }
+                                Rectangle {
+                                    visible: !!tile.modelData.custom
+                                    x: tile.width - width - 6
+                                    y: 4
+                                    width: customText.implicitWidth + 10
+                                    height: 16
+                                    radius: 8
+                                    color: win.paper
+                                    border.width: 1
+                                    border.color: win.line
+                                    Text { id: customText; anchors.centerIn: parent; text: "自定义"; color: win.mute; font.pixelSize: 10 }
                                 }
                                 MouseArea {
                                     id: tileHit

@@ -282,6 +282,37 @@ fn paths_reports_the_given_directories() {
     assert_eq!(v["lexicon"], e.lexicon.display().to_string());
     assert_eq!(v["audio"], e.audio.display().to_string());
     assert_eq!(v["images"], e.images.display().to_string());
+    assert_eq!(v["themes"], e.config.join("themes").display().to_string());
+}
+
+/// Custom colour themes (decision 0073): files in `<config>/themes/` are listed and accepted by `config set` as soon as they exist, no restart.
+#[test]
+fn custom_theme_files_are_listed_and_accepted_by_config_set() {
+    let e = Env::new();
+    let v = json(&e.run(&["--json", "theme", "list"]));
+    let ids = |v: &serde_json::Value| v["themes"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(ids(&v), ["dai", "indigo", "amber", "rouge", "moss"]);
+    assert_eq!(v["themes"][0]["dark"]["surface"], "#1b2628");
+    assert_eq!(e.run(&["config", "set", "candidate-theme", "nord"]).status.code(), Some(1), "no such theme yet");
+
+    let dir = e.config.join("themes");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("nord.json"),
+        r##"{"name": "北境", "dark": {"surface": "#2e3440", "text": "#eceff4", "accent": "#88c0d0"}, "light": {"surface": "#eceff4", "text": "#2e3440", "accent": "#5e81ac"}}"##,
+    )
+    .unwrap();
+    std::fs::write(dir.join("dai.json"), "{}").unwrap();
+    let v = json(&e.run(&["--json", "theme", "list"]));
+    assert_eq!(ids(&v).last().map(String::as_str), Some("nord"));
+    assert_eq!(v["themes"][5]["builtin"], false);
+    assert_eq!(v["themes"][5]["name"], "北境");
+    let problems = v["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 1, "a file that reuses a built-in id is skipped: {problems:?}");
+    assert!(problems[0]["file"].as_str().unwrap().ends_with("dai.json"));
+
+    assert!(e.run(&["config", "set", "candidate-theme", "nord"]).status.success());
+    assert_eq!(std::fs::read_to_string(e.config.join("candidate-theme")).unwrap().trim(), "nord");
 }
 
 /// Retained speech audio (decision 0056). The files are stand-ins: the commands only need the layout the Gateway writes.
