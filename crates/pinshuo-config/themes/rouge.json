@@ -1,0 +1,5 @@
+{
+  "name": "胭脂",
+  "dark": { "surface": "#2c1f25", "text": "#f6e7ec", "accent": "#f27a9a" },
+  "light": { "surface": "#fbeff2", "text": "#3d1c27", "accent": "#c22d5a" }
+}

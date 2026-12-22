@@ -1,0 +1,5 @@
+{
+  "name": "靛蓝",
+  "dark": { "surface": "#202336", "text": "#e7e9f7", "accent": "#8794ff" },
+  "light": { "surface": "#f1f2fb", "text": "#1e2243", "accent": "#4150d6" }
+}

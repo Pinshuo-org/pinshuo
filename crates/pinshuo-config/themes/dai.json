@@ -1,0 +1,5 @@
+{
+  "name": "黛青",
+  "dark": { "surface": "#1b2628", "text": "#e4efee", "accent": "#43bfb0" },
+  "light": { "surface": "#f0f6f5", "text": "#1a2b2d", "accent": "#0e7d73" }
+}

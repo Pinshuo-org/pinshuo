@@ -1,0 +1,5 @@
+{
+  "name": "琥珀",
+  "dark": { "surface": "#2a2319", "text": "#f4ead9", "accent": "#eeaa45" },
+  "light": { "surface": "#faf3e6", "text": "#3b2c12", "accent": "#a35c00" }
+}

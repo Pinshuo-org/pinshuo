@@ -1,0 +1,5 @@
+{
+  "name": "苔绿",
+  "dark": { "surface": "#212819", "text": "#e9f1e2", "accent": "#98d36e" },
+  "light": { "surface": "#f2f6ea", "text": "#232d1c", "accent": "#4b7a1c" }
+}
