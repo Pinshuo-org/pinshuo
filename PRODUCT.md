@@ -22,7 +22,7 @@ Turn the per-day decision events (`events-YYYY-MM-DD.jsonl`) that `tools/pinshuo
 
 ## Operating Context
 
-- **How it runs**: a Rust (axum) service hosts the static assets of `records/web` and provides a read-only HTTP API (`/api/health`, `/api/status`, `/api/stats/daily`, `/api/stats/summary`, `/api/stats/quality`, `/api/stats/speech`, `/api/stats/hourly`, `/api/stats/vocabulary`), refreshing automatically every 30 seconds. Behind a local reverse proxy (such as `https://pinshuo.n.pro`), it can be installed as a standalone PWA.
+- **How it runs**: a Rust (axum) service hosts the static assets of `records/web` and provides a read-only HTTP API (`/api/health`, `/api/status`, `/api/stats/daily`, `/api/stats/summary`, `/api/stats/quality`, `/api/stats/speech`, `/api/stats/hourly`, `/api/stats/vocabulary`), refreshing automatically every 30 seconds. Behind a local reverse proxy (such as `https://pinshuo.n.hagicode.com`), it can be installed as a standalone PWA.
 - **Time and day boundary**: collected files are split by UTC date; the frontend sends the browser's timezone offset (`tz_offset_minutes`), so that "today" and per-day statistics match the user's timezone.
 - **Offline and cache policy**: `/api/*` always goes to the network and is never cached (to avoid stale numbers misleading the user); the page shell and hashed static assets support a PWA offline shell hint.
 

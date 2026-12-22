@@ -489,9 +489,12 @@ mod utterances {
         assert_eq!(v["items"][1]["lanes"][1]["text"], "今天天气很号");
         assert_eq!(v["items"][1]["audio"]["bytes"], 10);
 
-        // Any host name works: this is the user's own server, reached through the LAN proxy as well.
-        let via_proxy = app.clone().oneshot(Request::get("/api/utterances").header("host", "pinshuo.n.pro").body(Body::empty()).unwrap()).await.unwrap();
-        assert_eq!(via_proxy.status(), StatusCode::OK);
+        // Any host name works: this is the user's own server, reached through the LAN proxy as well
+        // (the new name, and the old one during the transition to n.hagicode.com).
+        for host in ["pinshuo.n.hagicode.com", "pinshuo.n.pro"] {
+            let via_proxy = app.clone().oneshot(Request::get("/api/utterances").header("host", host).body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(via_proxy.status(), StatusCode::OK, "{host}");
+        }
         assert_eq!(request(&app, "/api/utterances?limit=0", None).await.0, StatusCode::BAD_REQUEST);
         assert_eq!(request(&app, "/api/utterances?limit=201", None).await.0, StatusCode::BAD_REQUEST);
     }
