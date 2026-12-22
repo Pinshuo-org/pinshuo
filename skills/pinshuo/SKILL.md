@@ -115,7 +115,9 @@ pinshuo image edit 3 --add-keyword 好梦        # by number (or id); --keyword 
 pinshuo image swap 3 5                        # exchange two numbers; `edit --number` to a number in use is refused
 pinshuo image rm 3                            # delete a picture and its files (cannot be undone)
 
-pinshuo paths                                 # config directory, vocabulary directory, lexicon file, audio directory and picture gallery actually in use
+pinshuo theme list                            # colour themes `candidate-theme` accepts: the five built-in ones, then custom files <config>/themes/<id>.json, and files skipped with the reason (decision 0073)
+
+pinshuo paths                                 # config directory, custom themes folder, vocabulary directory, lexicon file, audio directory and picture gallery actually in use
 ```
 
 For all settings, valid values and when they take effect, see [references/settings.md](references/settings.md).

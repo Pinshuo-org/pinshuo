@@ -19,7 +19,7 @@ Status values: **Done** (found in code, with a test or a documented setting), **
 | Full pinyin, candidates, paging by digit keys | Yes | Yes, with multi-backend fusion (decisions 0009, 0018, 0021) | Done |
 | Self-learning personal lexicon | Yes | Gateway lexicon (0037, 0042), Rime userdb in the backend | Done |
 | Full/half width, Chinese/English punctuation | Toolbar toggles | Toolbar buttons and the `symbol-width` and `punctuation` files (`crates/pinshuo-symbols`) | Done |
-| Candidate skin | Themes, light and dark | Five colour themes, light and dark (`candidate-theme`, `candidate-scheme`) | Done |
+| Candidate skin | Themes, light and dark | Five built-in colour themes plus custom theme files in `<config>/themes/`, each light and dark (`candidate-theme`, `candidate-scheme`; decision 0073) | Done |
 | Settings panel | Yes | Yes (`frontends/ui`, decisions 0025, 0039, 0043) | Done |
 | Voice input | Yes | Linux, multi-engine (decisions 0007, 0027, 0028, 0032, 0045). Windows: pinyin only | Linux done |
 | Double pinyin | Choice of Xiaohe, Microsoft, Sogou, ... | The data directory has `double_pinyin_*.schema.yaml`, and the backend can be started with another `--schema`. But the frontend's panel input and segmentation assume full pinyin (`frontends/core/src/syllables.rs`, decision 0046), and there is no setting | **Engine only**, and the frontend would break it |
