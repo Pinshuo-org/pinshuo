@@ -1,14 +1,13 @@
 # The records center (records/, decision 0050) is forwarded through the local Traefik (localcool's Coolify proxy) to pinshuo.n.hagicode.com, and the page can be installed as a PWA.
-# The old name pinshuo.n.pro also routes here during the transition to n.hagicode.com; remove it from the rules once the new name has been verified.
 # The proxy runs in a docker container and cannot reach the host's loopback, so host.docker.internal (= docker0 gateway 172.17.0.1) points back to the host:
 # `deploy/pinshuo.sh` publishes the port to both 127.0.0.1 and the docker0 address when it starts the records center (PINSHUO_RECORDS_PROXY_BIND, default auto);
 # the port must match PINSHUO_RECORDS_PORT (default 8787).
-# The LAN's dnsmasq on the soft router resolves *.n.hagicode.com (and, during the transition, *.n.pro) to this machine. The certificate is the Let's Encrypt wildcard for *.n.hagicode.com that localcool installs in Traefik (renewed by its timer). It only covers one-level subdomains, which is why the name is pinshuo.n.hagicode.com and not records.pinshuo.n.hagicode.com.
+# The LAN's dnsmasq on the soft router resolves *.n.hagicode.com to this machine. The certificate is the Let's Encrypt wildcard for *.n.hagicode.com that localcool installs in Traefik (renewed by its timer). It only covers one-level subdomains, which is why the name is pinshuo.n.hagicode.com and not records.pinshuo.n.hagicode.com.
 # So no certresolver is written here. When the service is not running, access returns 502.
 # Install: cp deploy/traefik/pinshuo-records.yaml /data/coolify/proxy/dynamic/ (Traefik watches that directory, no restart needed).
 # The proxy/ directory of the localcool repo keeps a copy of the same file (that is the register for local proxy configuration).
 #
-# No authentication: *.n.hagicode.com (and *.n.pro during the transition) is open to the whole LAN, so any device that can join this LAN can open the page and read the statistics (counts only, no typed text).
+# No authentication: *.n.hagicode.com is open to the whole LAN, so any device that can join this LAN can open the page and read the statistics (counts only, no typed text).
 # With the audio store mounted, the utterances page (decision 0058) also shows text and plays audio through this route; the same no-authentication note applies.
 # To restrict access, add a Traefik basicAuth or ipAllowList middleware to the router here.
 #
@@ -17,12 +16,12 @@ http:
   routers:
     pinshuo-records-http:
       entryPoints: [http]
-      rule: 'Host(`pinshuo.n.pro`) || Host(`pinshuo.n.hagicode.com`)'
+      rule: 'Host(`pinshuo.n.hagicode.com`)'
       middlewares: [redirect-to-https]
       service: pinshuo-records
     pinshuo-records-https:
       entryPoints: [https]
-      rule: 'Host(`pinshuo.n.pro`) || Host(`pinshuo.n.hagicode.com`)'
+      rule: 'Host(`pinshuo.n.hagicode.com`)'
       service: pinshuo-records
       tls: {}
   services:

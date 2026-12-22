@@ -26,7 +26,7 @@ bash deploy/pinshuo.sh restart-records    # start (or restart) the records cente
 # open http://127.0.0.1:8787 in a browser
 ```
 
-Once the local Traefik proxy serves it as `https://pinshuo.n.hagicode.com`, Chrome's address bar shows "Install". The old `https://pinshuo.n.pro` also routes here during the transition; remove it once the new name is verified. The route file is `deploy/traefik/pinshuo-records.yaml`; the install steps and caveats (no authentication on the LAN; the certificate is a public Let's Encrypt one, so no root certificate has to be installed) are at the top of that file.
+Once the local Traefik proxy serves it as `https://pinshuo.n.hagicode.com`, Chrome's address bar shows "Install". The route file is `deploy/traefik/pinshuo-records.yaml`; the install steps and caveats (no authentication on the LAN; the certificate is a public Let's Encrypt one, so no root certificate has to be installed) are at the top of that file.
 The page's PWA: `web/public/manifest.webmanifest`, `sw.js`, and the icons (`icon.svg` is the source; the PNGs are rendered from it). `/api/` is not cached, so offline the shell opens but shows no data.
 
 ## API
