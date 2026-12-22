@@ -2,6 +2,8 @@
 
 Status: Accepted (2026-12-17). Supplements the statements in ADR 0049 that "the Reducer, the page, and the downstream records centre are in another container, not in this repository" and that "`reducer/` is not created in this phase". Now that the collector is stable, the minimal page and statistics go into this repository as a reference implementation of the downstream for the ADR 0049 collector. The body of ADR 0049 is not changed.
 
+> Update 2026-12-22: The LAN domain moved to `*.n.hagicode.com`, and `*.n.pro` was removed. The records centre is now `https://pinshuo.n.hagicode.com`, served with localcool's Let's Encrypt wildcard certificate, so devices no longer need to trust the mkcert root certificate. The text below names `pinshuo.n.pro` and the mkcert certificate as they were at the time; the decisions remain in force.
+
 ## Context
 
 ADR 0049 finished the first half of the collection chain: the Gateway records decision events, and the collector writes `events-YYYY-MM-DD.jsonl` by day. The data exists, but nobody can see it.

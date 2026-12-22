@@ -2,6 +2,8 @@
 
 Status: Accepted (2026-12-19). Follows ADR 0056 (retained audio) and 0057 (tools). It makes an exception to ADR 0050's rule that the records API gives counts and never text; the body of 0050 is not changed.
 
+> Update 2026-12-22: The LAN proxy address is now `pinshuo.n.hagicode.com`; `pinshuo.n.pro` was removed. The text below names the address used at the time.
+
 ## Context
 
 ADR 0056 stores each released utterance as a small Opus file and puts its `utterance_id` in the decision event. Until now the only ways to look at it were `pinshuo voice-audio list` and a generated report; neither lists the text next to the sound or plays it. The web page (records center, ADR 0050) is where the user looks at their records, so that is where a list and a player belong.
