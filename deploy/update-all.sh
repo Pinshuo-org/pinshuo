@@ -15,8 +15,11 @@
 #                  without that unit it runs deploy/pinshuo.sh down and up directly
 #   5. frontend  frontends/fcitx5/scripts/pinshuo-fcitx5.sh install (fcitx5 plugins; restarts fcitx5 only when the libraries changed)
 #   6. helper    frontends/fcitx5/scripts/pinshuo-fcitx5.sh install-ui (pinshuo-ui; almost always replaces it and restarts the helper)
+#   7. cleanup   remove the images this update replaced: those that had a localhost/pinshuo* tag before step 2 and have none now.
+#                Only when step 4 succeeded; `podman rmi` without --force, so an image a container still uses is kept. Other untagged
+#                images and the build cache are left alone. PINSHUO_UPDATE_PRUNE=off keeps the replaced images.
 #
-# Steps 3 to 6 keep going after a failure and the summary at the end lists what failed (exit code 1).
+# Steps 3 to 7 keep going after a failure and the summary at the end lists what failed (exit code 1).
 #
 # Commercial backends: sogou, wetype, baidu and qqpinyin (Wine) are built and recreated from the compose definitions in pinshuo-ime-adapters
 #   (deploy/commercial.sh build|up; step 2 builds them, so a failed build stops before anything is touched, and step 4b recreates the
@@ -230,6 +233,31 @@ step_containers() {
   (cd "$ROOT" && bash deploy/pinshuo.sh status) || return 1
 }
 
+# IDs of every image that carries a localhost/pinshuo* tag (the stack, the commercial backends, the test images).
+pinshuo_image_ids() {
+  podman images --no-trunc --filter 'reference=localhost/pinshuo*' --format '{{.ID}}' 2>/dev/null | sort -u
+}
+
+# Removes the images this update replaced (see step 7 in the header). Never fails the update: a removal that is refused is only counted.
+step_cleanup() {
+  local id tags removed=0 kept=0
+  if [ "${PINSHUO_UPDATE_PRUNE:-on}" = off ]; then
+    say "PINSHUO_UPDATE_PRUNE=off: replaced images are kept"
+    return 0
+  fi
+  for id in $OLD_IMAGES; do
+    tags=$(podman image inspect --format '{{len .RepoTags}}' "$id" 2>/dev/null) || continue
+    [ "$tags" = 0 ] || continue
+    if podman rmi "$id" >/dev/null 2>&1; then
+      removed=$((removed + 1))
+    else
+      kept=$((kept + 1))
+    fi
+  done
+  say "replaced images removed: $removed; refused (still in use): $kept"
+  return 0
+}
+
 step_frontend() {
   bash "$ROOT/frontends/fcitx5/scripts/pinshuo-fcitx5.sh" install 9>&-
 }
@@ -263,6 +291,7 @@ sound_start
 if [ "$DO_PULL" -eq 1 ]; then
   run_step "pull sources" step_pull || exit 1
 fi
+OLD_IMAGES=$(pinshuo_image_ids)
 run_step "build container images" step_images || exit 1
 
 run_step "install command line (pinshuo)" step_cli || true
@@ -272,3 +301,8 @@ if commercial_script; then
 fi
 run_step "install fcitx5 plugins" step_frontend || true
 run_step "install UI helper (pinshuo-ui)" step_helper || true
+# Only after the containers run on the new images: if the restart failed, the old images may still be needed.
+case " ${FAILED[*]} " in
+  *" restart containers "*) say "containers did not restart cleanly; replaced images are kept" ;;
+  *) run_step "remove replaced images" step_cleanup || true ;;
+esac
