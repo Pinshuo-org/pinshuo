@@ -1,7 +1,7 @@
 #!/bin/bash
 # Verify the PPA source package the way Launchpad does: in a clean Ubuntu container, unpack the source package from build-ppa-source.sh, install the build dependencies,
 # then build with no network access (CARGO_NET_OFFLINE makes cargo fail on any network use; the dependencies can only come from vendor/ in the source package),
-# check the file list and libraries, install the seven packages together, let the real ibus-daemon recognise the two engines, then remove them. The host only needs podman; installing the build dependencies needs the network.
+# check the file list and libraries, install the eight packages together, let the real ibus-daemon recognise the two engines, check the programs and user units of pinshuo-services, then remove them. The host only needs podman; installing the build dependencies needs the network.
 #
 #   packaging/deb/test-ppa.sh [--series resolute] [--dir DIR]
 #
@@ -31,7 +31,7 @@ trap 'rm -f "$script"' EXIT
 cat >"$script" <<'INNER'
 set -euo pipefail
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends build-essential dpkg-dev fakeroot ca-certificates dbus dbus-daemon ibus fcitx5 >/dev/null
+apt-get install -y -qq --no-install-recommends build-essential dpkg-dev fakeroot ca-certificates dbus dbus-daemon ibus fcitx5 systemd >/dev/null
 mkdir /build && cd /build
 cp /ppa/*.orig.tar.xz /ppa/*.debian.tar.xz /ppa/*.dsc . 2>/dev/null || true
 dpkg-source -x "$(basename "$DSC")" src >/dev/null
@@ -46,7 +46,7 @@ dpkg-buildpackage -b -uc -us >/tmp/build.log 2>&1 || { tail -60 /tmp/build.log; 
 echo "PASS built offline"
 cd ..
 ls -l *.deb
-[ "$(ls -1 *.deb | wc -l)" = 7 ] && echo "PASS exactly seven packages" || { echo "FAIL expected seven .deb files"; exit 1; }
+[ "$(ls -1 *.deb | wc -l)" = 8 ] && echo "PASS exactly eight packages" || { echo "FAIL expected eight .deb files"; exit 1; }
 triplet=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
 for deb in ./*.deb; do
     dpkg-deb -f "$deb" Package Version Depends
@@ -71,12 +71,24 @@ has pinshuo-ibus-common "/usr/libexec/ibus-engine-pinshuo"
 has pinshuo-ibus-pinyin "/usr/share/ibus/component/pinshuo.xml"
 has pinshuo-ibus-voice "/usr/share/ibus/component/pinshuo-voice.xml"
 has pinshuo-ui "/usr/bin/pinshuo-ui"
+SVC_BINS="pinshuo-gateway pinshuo-backend-wanxiang pinshuo-init pinshuo-healthcheck"
+for b in $SVC_BINS; do has pinshuo-services "/usr/libexec/pinshuo/$b"; done
+has pinshuo-services "/usr/lib/systemd/user/pinshuo-gateway.service"
+has pinshuo-services "/usr/lib/systemd/user/pinshuo-wanxiang.service"
+deps=$(dpkg-deb -f "$(ls ./pinshuo-services_*.deb)" Depends)
+for d in librime1 librime-plugin-lua librime-plugin-octagram; do
+    grep -q "$d" <<<"$deps" && echo "PASS pinshuo-services depends on $d" || { echo "FAIL pinshuo-services lacks $d: $deps"; exit 1; }
+done
 
 apt-get install -y -qq ./pinshuo-*.deb >/dev/null
-for f in /usr/lib/$triplet/fcitx5/libpinshuo.so /usr/lib/$triplet/fcitx5/libpinshuo-voice.so /usr/libexec/ibus-engine-pinshuo /usr/bin/pinshuo-ui; do
+for f in /usr/lib/$triplet/fcitx5/libpinshuo.so /usr/lib/$triplet/fcitx5/libpinshuo-voice.so /usr/libexec/ibus-engine-pinshuo /usr/bin/pinshuo-ui $(printf "/usr/libexec/pinshuo/%s " $SVC_BINS); do
     ! ldd "$f" | grep -q "not found" || { echo "FAIL unresolved library in $f"; ldd "$f"; exit 1; }
 done
 echo "PASS libraries resolve"
+# Without the header the Wanxiang build.rs quietly builds a backend with no engine; the link to librime shows the engine is in.
+ldd /usr/libexec/pinshuo/pinshuo-backend-wanxiang | grep -q "librime[.]so" && echo "PASS the Wanxiang backend links librime" || { echo "FAIL the Wanxiang backend does not link librime"; exit 1; }
+/usr/libexec/pinshuo/pinshuo-gateway --help >/dev/null && /usr/libexec/pinshuo/pinshuo-backend-wanxiang --help >/dev/null && echo "PASS the services programs run" || { echo "FAIL a services program does not run"; exit 1; }
+XDG_RUNTIME_DIR=$(mktemp -d) systemd-analyze --user verify --man=no /usr/lib/systemd/user/pinshuo-gateway.service /usr/lib/systemd/user/pinshuo-wanxiang.service && echo "PASS the user units pass systemd-analyze verify" || { echo "FAIL systemd-analyze verify"; exit 1; }
 export HOME=/root XDG_RUNTIME_DIR=/run/user-test
 mkdir -p $XDG_RUNTIME_DIR && chmod 700 $XDG_RUNTIME_DIR
 dbus-uuidgen --ensure
@@ -88,7 +100,7 @@ engines=$(timeout 60 dbus-run-session -- bash -c '
 [ "$engines" = "pinshuo pinshuo-voice " ] && echo "PASS ibus-daemon lists both engines" || { echo "FAIL ibus engines: '$engines'"; cat /tmp/ibus-daemon.log; exit 1; }
 apt-get remove -y -qq 'pinshuo-*' >/dev/null
 left=$(dpkg -l 'pinshuo-*' 2>/dev/null | grep "^ii" || true)
-[ -z "$left" ] && [ ! -e /usr/libexec/ibus-engine-pinshuo ] && [ ! -e /usr/bin/pinshuo-ui ] && echo "PASS removed cleanly"
+[ -z "$left" ] && [ ! -e /usr/libexec/ibus-engine-pinshuo ] && [ ! -e /usr/bin/pinshuo-ui ] && [ ! -e /usr/libexec/pinshuo ] && [ ! -e /usr/lib/systemd/user/pinshuo-gateway.service ] && echo "PASS removed cleanly"
 INNER
 
 podman run --rm --network=host --security-opt label=disable \

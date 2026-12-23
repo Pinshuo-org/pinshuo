@@ -13,6 +13,8 @@
 #   pinshuo-ibus-{common,pinyin,voice}-<version>-1.x86_64.rpm     IBus frontend, same as above.
 #   pinshuo-ui-<version>-1.x86_64.rpm             UI helper process (candidate cards, voice panel, floating toolbar, settings panel).
 #   pinshuo-{fcitx5,ibus}-{common,pinyin,voice}_<version>-1_amd64.deb and pinshuo-ui_<version>-1_amd64.deb   deb versions of the same packages (built in a Debian 13 container). Not signed; only the APT repository copies carry a repository signature.
+#   pinshuo-services-<version>-1.fc45.x86_64.rpm and pinshuo-services_<version>-1_amd64.deb   the Gateway and the Wanxiang pinyin backend as systemd user services, for the container-free host mode
+#                                              (decision 0076). Built from packaging/rpm/pinshuo.spec and packaging/deb/debian (not CPack), by the services entry of the linux matrix.
 #   pinshuo-install.sh                         One-line install script (deploy/pinshuo-install.sh, with DEFAULT_VERSION set to the release version)
 #   pinshuo-install.ps1                        Windows counterpart: starts the Gateway and the Wanxiang backend as containers (deploy/windows/pinshuo-install.ps1, with $DefaultVersion set to the release version; decision 0055).
 #                                              The Windows installer carries the same stamped copy and offers to run it on its finish page.
@@ -310,17 +312,20 @@ jobs:
 
   # fcitx5, IBus and the UI helper process each produce RPMs (Fedora container) and debs (Debian 13 container). Package names, components and file lists are defined by each CMake packaging file
   # (frontends/*/cmake/PinshuoPackaging.cmake, frontends/ui/CMakeLists.txt); the version is passed to package-linux.sh through PINSHUO_VERSION.
+  # services is the exception (decision 0076): pinshuo-services is not made by CPack but by the spec and debian/, the files COPR and the PPA build from. Its entry runs
+  # packaging/rpm/build-rpm.sh or packaging/deb/build-deb.sh (all eight packages, built and checked as in packaging.yml) and keeps only pinshuo-services; the frontends still come from CPack.
   linux:
     name: linux-${{ matrix.component }}-${{ matrix.kind }}
     needs: prepare
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # services builds and checks all eight packages, as packaging.yml does (120 minutes there).
+    timeout-minutes: 120
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        component: [fcitx5, ibus, ui]
+        component: [fcitx5, ibus, ui, services]
         kind: [rpm, deb]
         include:
           - component: fcitx5
@@ -329,6 +334,8 @@ jobs:
             packages: pinshuo-ibus-common pinshuo-ibus-pinyin pinshuo-ibus-voice
           - component: ui
             packages: pinshuo-ui
+          - component: services
+            packages: pinshuo-services
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -344,15 +351,29 @@ jobs:
           path: .release-kit
           persist-credentials: false
       - name: Free disk space
+        if: matrix.component != 'services'
         run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+      # build-rpm.sh and build-deb.sh use rootless podman; this also frees the disk space.
+      - uses: ./.github/actions/podman-setup
+        if: matrix.component == 'services'
       - name: Build ${{ matrix.kind }} packages
         env:
           CONTAINER_ENGINE: docker
           PINSHUO_VERSION: ${{ needs.prepare.outputs.version }}
+          COMPONENT: ${{ matrix.component }}
+          KIND: ${{ matrix.kind }}
         # A build without a tag has version 0.0.0-dev, and package versions cannot carry a suffix, so -dev is stripped.
         run: |
+          set -euo pipefail
           export PINSHUO_VERSION="${PINSHUO_VERSION/-dev/}"
-          .github/scripts/package-linux.sh ${{ matrix.component }} ${{ matrix.kind }} dist
+          if [ "$COMPONENT" != services ]; then
+            .github/scripts/package-linux.sh "$COMPONENT" "$KIND" dist
+          else
+            packaging/"$KIND"/build-"$KIND".sh --version "$PINSHUO_VERSION"
+            mkdir -p dist
+            # Only the binary package (not its -debuginfo); the Collect assets step below checks there is exactly one.
+            if [ "$KIND" = rpm ]; then cp packaging/dist/rpm/pinshuo-services-"$PINSHUO_VERSION"-*.x86_64.rpm dist/; else cp packaging/dist/deb/pinshuo-services_"$PINSHUO_VERSION"-*_amd64.deb dist/; fi
+          fi
       # Each package must produce exactly one file: fail at once if a name or version is wrong (or extra debug packages appear), rather than silently dropping or over-uploading.
       - name: Collect assets
         env:
@@ -823,7 +844,8 @@ jobs:
             --note 'Debian 13 and Ubuntu 25.04 or later (fcitx5 needs 5.1.9 or newer), amd64.' \
             --install 'sudo apt install pinshuo-fcitx5-pinyin   # fcitx5 pinyin (add pinshuo-fcitx5-voice for voice input)' \
             --install '# or: sudo apt install pinshuo-ibus-pinyin   # IBus pinyin (add pinshuo-ibus-voice for voice input)' \
-            --install '# optional candidate card and voice panel: sudo apt install pinshuo-ui' "${pass[@]}"
+            --install '# optional candidate card and voice panel: sudo apt install pinshuo-ui' \
+            --install '# pinyin without containers (host mode): pinshuo-install.sh install --mode host (installs pinshuo-services and enables its two user units)' "${pass[@]}"
       - uses: actions/configure-pages@v5
         if: steps.cfg.outputs.enabled == 'true'
       - uses: actions/upload-pages-artifact@v3

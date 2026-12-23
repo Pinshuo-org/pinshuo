@@ -37,8 +37,8 @@ podman run --rm --network=host --security-opt label=disable -v "$work:/w" -e DEB
             || python3 -c "import urllib.request;open(\"/usr/share/keyrings/pinshuo-archive-keyring.gpg\",\"wb\").write(urllib.request.urlopen(\"http://127.0.0.1:8099/pinshuo-archive-keyring.gpg\").read())"
         echo "deb [signed-by=/usr/share/keyrings/pinshuo-archive-keyring.gpg] http://127.0.0.1:8099 stable main" >/etc/apt/sources.list.d/pinshuo.list
         apt-get update -qq 2>&1 | grep -v "^$" | tail -3 || true
-        apt-get install -y -qq pinshuo-fcitx5-pinyin pinshuo-fcitx5-voice pinshuo-ibus-pinyin pinshuo-ibus-voice pinshuo-ui >/dev/null
-        dpkg -s pinshuo-fcitx5-common pinshuo-fcitx5-pinyin pinshuo-fcitx5-voice pinshuo-ibus-common pinshuo-ibus-pinyin pinshuo-ibus-voice pinshuo-ui | grep -c "^Status: install ok installed" | grep -qx 7 && echo "PASS apt install of all seven packages from the signed repository"
+        apt-get install -y -qq pinshuo-fcitx5-pinyin pinshuo-fcitx5-voice pinshuo-ibus-pinyin pinshuo-ibus-voice pinshuo-ui pinshuo-services >/dev/null
+        dpkg -s pinshuo-fcitx5-common pinshuo-fcitx5-pinyin pinshuo-fcitx5-voice pinshuo-ibus-common pinshuo-ibus-pinyin pinshuo-ibus-voice pinshuo-ui pinshuo-services | grep -c "^Status: install ok installed" | grep -qx 8 && echo "PASS apt install of all eight packages from the signed repository"
         apt-get remove -y -qq "pinshuo-*" >/dev/null
 
         # A repository signed with another key must be rejected.
