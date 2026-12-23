@@ -261,11 +261,15 @@ mod spawn {
     /// Only async-signal-safe calls are used (this process is multi-threaded, as an input method). Preferably `close_range(3, ~0, CLOSE_RANGE_CLOEXEC)`:
     /// same effect as the C++ version's `close_range(3, ~0, 0)` (after exec these descriptors are gone), but the pipe the Rust standard library uses to report exec failure to the parent also has CLOEXEC,
     /// so it is not closed by mistake before exec, and exec failures can still be seen by the parent. When the kernel has no `close_range` (< 5.9), each descriptor is marked CLOEXEC one by one.
+    /// macOS and other Unix systems have no `close_range`, so they go straight to the per-descriptor loop.
     unsafe fn close_inherited_descriptors() {
-        const CLOSE_RANGE_CLOEXEC: libc::c_uint = 4;
-        let result = libc::syscall(libc::SYS_close_range, 3 as libc::c_uint, libc::c_uint::MAX, CLOSE_RANGE_CLOEXEC);
-        if result == 0 {
-            return;
+        #[cfg(target_os = "linux")]
+        {
+            const CLOSE_RANGE_CLOEXEC: libc::c_uint = 4;
+            let result = libc::syscall(libc::SYS_close_range, 3 as libc::c_uint, libc::c_uint::MAX, CLOSE_RANGE_CLOEXEC);
+            if result == 0 {
+                return;
+            }
         }
         let mut limit = libc::sysconf(libc::_SC_OPEN_MAX);
         if !(0..=65536).contains(&limit) {
