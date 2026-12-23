@@ -452,7 +452,7 @@ Window {
     function splitGroups(groups, n) {
         var cols = [], load = [];
         for (var c = 0; c < n; c++) { cols.push([]); load.push(0); }
-        var tall = { screens: 1, themes: 1, themeStore: 1, profiles: 1, list: 1 };
+        var tall = { screens: 1, themes: 1, themeStore: 1, profiles: 1, list: 1, deployment: 1 };
         for (var i = 0; i < groups.length; i++) {
             var w = 1;
             for (var k = 0; k < groups[i].entries.length; k++)
@@ -1252,6 +1252,7 @@ Window {
                                                                  : rowBox.modelData.control === "list" ? listRow
                                                                  : rowBox.modelData.control === "gallery" ? galleryRow
                                                                  : rowBox.modelData.control === "themeStore" ? themeStoreRow
+                                                                 : rowBox.modelData.control === "deployment" ? deploymentRow
                                                                  : rowBox.modelData.control === "shortcut" ? shortcutRow : infoRow
                                             }
                                         }
@@ -2289,6 +2290,125 @@ Window {
         }
     }
 
+    // How the Gateway and the Wanxiang backend run (decision 0076, src/deployment_panel.rs): the mode the install script recorded and one button that opens a
+    // terminal running `pinshuo-install install --mode <other> --with-ui` (the bridge spawns it; sudo asks for the password there). The panel does not follow the run:
+    // the row is reread each time the window opens. Without the install script's copy there is no button, only why, and the command stays selectable to copy.
+    Component {
+        id: deploymentRow
+        Item {
+            id: dp
+            readonly property var entry: parent.entryData
+            readonly property var st: backend.parse(backend.values[dp.entry.key], ({ available: false, reason: "", mode: "container", modeLabel: "容器", modeNote: "", target: "host", targetLabel: "宿主机服务", command: "", config: "", launched: "" }))
+            readonly property bool launched: dp.st.launched !== ""
+            implicitHeight: dbody.implicitHeight + 32
+
+            Column {
+                id: dbody
+                x: 18
+                y: 16
+                width: parent.width - 36
+                spacing: 12
+
+                Column {
+                    width: dbody.width
+                    spacing: 3
+                    Text { width: dbody.width; text: dp.entry.label; color: win.ink; font.pixelSize: 14; font.weight: Font.Medium }
+                    Text { width: dbody.width; text: dp.entry.desc; color: win.mute; font.pixelSize: 13; wrapMode: Text.Wrap }
+                }
+
+                Row {
+                    spacing: 8
+                    Text { anchors.verticalCenter: parent.verticalCenter; text: "现在"; color: win.mute; font.pixelSize: 13 }
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: modeText.implicitWidth + 16
+                        height: 24
+                        radius: 12
+                        color: win.paper
+                        border.width: 1
+                        border.color: win.ink
+                        Text { id: modeText; anchors.centerIn: parent; text: dp.st.modeLabel; color: win.ink; font.pixelSize: 13; font.weight: Font.Medium }
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: "现在的部署方式：" + dp.st.modeLabel
+                    }
+                    Text { visible: dp.st.modeNote !== ""; anchors.verticalCenter: parent.verticalCenter; text: dp.st.modeNote; color: win.mute; font.pixelSize: 12 }
+                }
+
+                Rectangle {
+                    id: switchBtn
+                    visible: dp.st.available
+                    width: switchText.implicitWidth + 28
+                    height: 34
+                    radius: 8
+                    color: win.ink
+                    activeFocusOnTab: true
+                    Accessible.role: Accessible.Button
+                    Accessible.name: switchText.text
+                    function go() { panel.deploymentSwitch(dp.st.target); }
+                    Keys.onReturnPressed: switchBtn.go()
+                    Keys.onSpacePressed: switchBtn.go()
+                    Text {
+                        id: switchText
+                        anchors.centerIn: parent
+                        text: (dp.launched ? "再打开一次终端：切换到" : "切换到") + dp.st.targetLabel
+                        color: win.paper
+                        font.pixelSize: 14
+                    }
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: switchBtn.go() }
+                    Rectangle { anchors.fill: parent; anchors.margins: -3; radius: 11; color: "transparent"; border.width: 2; border.color: win.ink; visible: switchBtn.activeFocus }
+                }
+
+                Text {
+                    visible: dp.launched
+                    width: dbody.width
+                    text: "终端里正在切换到" + (dp.st.launched === "host" ? "宿主机服务" : "容器") + "。完成后关掉这个窗口再打开，这里会显示新的方式。"
+                    color: win.ink
+                    font.pixelSize: 13
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    visible: !dp.st.available
+                    width: dbody.width
+                    text: dp.st.reason
+                    color: win.mute
+                    font.pixelSize: 13
+                    wrapMode: Text.Wrap
+                }
+
+                Column {
+                    width: dbody.width
+                    spacing: 4
+                    Text { width: dbody.width; text: dp.st.available ? "按钮运行的命令（也可以自己在终端里运行）" : "装了一键安装脚本以后，切换用的命令"; color: win.mute; font.pixelSize: 12 }
+                    Rectangle {
+                        width: dbody.width
+                        height: cmd.implicitHeight + 16
+                        radius: 8
+                        color: win.paper
+                        border.width: 1
+                        border.color: win.line
+                        TextEdit {
+                            id: cmd
+                            x: 10
+                            y: 8
+                            width: parent.width - 20
+                            readOnly: true
+                            selectByMouse: true
+                            selectionColor: win.ink
+                            selectedTextColor: win.paper
+                            text: dp.st.command
+                            color: win.ink
+                            font.family: "monospace"
+                            font.pixelSize: 12
+                            wrapMode: TextEdit.WrapAtWordBoundaryOrAnywhere
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: "切换用的命令"
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // A list the user adds to and removes from (the vocabulary page: hotwords as chips, terms as rows with their wrong spellings).
     // The value is the list as JSON text, newest first (src/vocabulary_panel.rs); an add or a remove goes to the files at once and the
     // list comes back re-read. Batch add takes one entry per line and writes nothing when a line is bad. A box to filter shows up
@@ -3138,6 +3258,7 @@ Window {
                                width: fit.w, height: fit.h, screen: screens[r] });
             }
             out.push({ name: "settings-shortcuts-full", page: "shortcuts", stage: "overview", query: "", scroll: 0, height: 2000 });
+            out.push({ name: "settings-maintenance-full", page: "maintenance", stage: "overview", query: "", scroll: 0, height: 1300 });
             out.push({ name: "settings-pinyin-full", page: "pinyin", stage: "overview", query: "", scroll: 0, height: 4200 });
             // a profile whose engine the (sample) gateway lacks can still be chosen: the file gets the whole list, the card says what is missing
             out.push({ name: "settings-pinyin-profile", page: "pinyin", stage: "overview", query: "", scroll: 0, height: 3400,

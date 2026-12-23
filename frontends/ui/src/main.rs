@@ -8,6 +8,7 @@
 //! The Qt platform is chosen by Qt's own environment variable (`QT_QPA_PLATFORM`; tests use `offscreen`).
 
 mod bridge;
+mod deployment_panel;
 mod diff;
 mod engines;
 mod gallery_panel;

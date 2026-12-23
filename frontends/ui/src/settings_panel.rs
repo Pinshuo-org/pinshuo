@@ -18,6 +18,7 @@
 //! | `images` Images (gallery) | Offer pictures while typing pinyin (switch, default off); the key that starts the number list (`#` by default); keyword matching on or off; how many pictures a keyword adds (1 to 5). Then the gallery itself: thumbnail grid, filter, sort, add (drop files, paste paths, paste the clipboard picture), and an editor for the selected picture (title, fixed number, keywords with their pinyin, delete) | `images`, `images-prefix`, `images-keywords`, `images-max` files (`pinshuo-config` `Store`); the pictures live in the gallery directory (`PINSHUO_IMAGES_DIR` or `$XDG_DATA_HOME/pinshuo/images`, same as the command line `pinshuo image`), and the read/write rules are in `pinshuo-config` (`gallery`), the panel's own tidying in `gallery_panel.rs`, the editor in `qml/GalleryEditor.qml`; the Gateway side (matching while typing) is decision 0067 step 3 |
 //! | `vocabulary` Vocabulary | Voice hotwords (tags; add, remove, batch add, filter), voice terms (a correct spelling plus several misrecognized spellings; delete a whole entry or one spelling at a time), vocabulary folder (read-only) | `hotwords/*.txt` and `voice-terms/*.txt` in the vocabulary directory (`PINSHUO_VOCABULARY_DIR` or `$XDG_DATA_HOME/pinshuo/vocabulary`, same as the Gateway and command line); read/write rules are in `pinshuo-config`, the panel's own tidying is in `vocabulary_panel.rs`; does not connect to the Gateway, which rereads on modification time, taking effect at the next voice input (decision 0043) |
 //! | `maintenance` Engine maintenance | Scheduled restarts: restart times (local time `HH:MM`, comma-separated, at most four; empty = no scheduled restart), participating engines (empty = all engines wired to the supervisor). Decision 0051 | `engine-restart-times` and `engine-restart-engines` files; the Gateway mounts the config directory read-only and rereads it within about ten seconds, restarting engines one by one at the scheduled time |
+//! | | Deployment (Linux only, decision 0076): whether the Gateway and the Wanxiang backend run in containers or as systemd user services, and a button that opens a terminal running `pinshuo-install install --mode <other> --with-ui` (sudo asks for the password there); no button without the install script's copy | Not stored by the panel: the mode is the `MODE=` line of the install script's config (`~/.config/pinshuo-install/config`), reread each time the panel opens; `deployment_panel.rs` |
 //! | `toolbar` Floating toolbar | Show the floating toolbar | `toolbar` file; the toolbar is notified at once on change (`toolbar::set_enabled`) |
 //! | `shortcuts` Shortcuts | The "hold to talk" key can be chosen from a set of keys (`VOICE_KEY_CHOICES`) here (`sc_voice_key_ref`) and on the lifecycle page, stage Captured (`sc_voice_key`): the same editable row over the same file, so a change on either page shows on both; Esc, the multi-engine choice card's keys, the pinyin keys, the toolbar and the settings window's own keys are read-only | The hold-to-talk key is written to the `voice-key` file (the frontend rereads it at most one second after each keypress, so no restart is needed); environment variables take precedence; the rest are not stored |
 //! | `general` General | Colors: theme (follow system, one of the five built-in themes 黛青, 靛蓝, 琥珀, 胭脂, 苔绿, or a custom theme file from the `themes` folder of the config directory; each with a light and dark pair, picked from swatches; decision 0073) and light/dark mode (follow system, light, dark); used by the candidate card, the floating toolbar and this panel. Read-only: config folder, environment variable overrides currently in effect | `candidate-theme` and `candidate-scheme` files, theme files `<config>/themes/<id>.json` (`pinshuo_config::themes`); the helper process reads them itself (`theme.rs`), rereading and rescanning each time a card appears, taking effect at the next keypress; this panel rescans the folder each time it opens and recolors at once (`SettingsBridge.panelTheme`, `theme::panel_palette`) |
@@ -59,6 +60,7 @@ use pinshuo_config::settings::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::deployment_panel;
 use crate::engines;
 use crate::gallery_panel;
 use crate::profiles;
@@ -183,6 +185,11 @@ pub mod qobject {
         #[cxx_name = "themeStoreRemove"]
         fn theme_store_remove(self: Pin<&mut SettingsBridge>, id: &QString);
 
+        /// Deployment row (decision 0076): open a terminal that runs the install script with `--mode <target>` (`container` or `host`).
+        #[qinvokable]
+        #[cxx_name = "deploymentSwitch"]
+        fn deployment_switch(self: Pin<&mut SettingsBridge>, target: &QString);
+
         /// Snapshot mode: writes a file into the snapshot directory (the name must not contain a path).
         #[qinvokable]
         #[cxx_name = "writeSnapshotFile"]
@@ -217,6 +224,9 @@ pub enum Control {
     /// The theme library (decision 0075): a button that downloads the theme site's index, a search box and one tile per theme with install / use / remove.
     /// The value is JSON text (`theme_store_panel::Store::json`).
     ThemeStore,
+    /// How the Gateway and the Wanxiang backend run (decision 0076, Linux only): the current mode and a button that opens a terminal switching to the other.
+    /// The value is JSON text (`deployment_panel::State::json`).
+    Deployment,
 }
 
 impl Control {
@@ -233,6 +243,7 @@ impl Control {
             Control::List => "list",
             Control::Gallery => "gallery",
             Control::ThemeStore => "themeStore",
+            Control::Deployment => "deployment",
         }
     }
 }
@@ -672,6 +683,23 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
         "引擎 定时 重启 维护 参与 id wanxiang sensevoice restart engines",
     );
     restart_engines.extra = json!({ "placeholder": "留空 = 全部", "preview": false });
+    let mut restart_group = group("定时重启", vec![restart_times, restart_engines]);
+    restart_group.note = "到点由 Gateway 发起；改了不用重启 Gateway，约十秒内生效。".into();
+    let mut maintenance_groups = vec![restart_group];
+    // Decision 0076: the host mode exists only on Linux (Windows and macOS keep the Gateway and Wanxiang in containers).
+    if cfg!(target_os = "linux") {
+        let deployment = entry(
+            deployment_panel::KEY,
+            "Gateway 和万象后端",
+            Control::Deployment,
+            "",
+            "容器：用 Podman 或 Docker 运行，可以加更多后端。宿主机服务：不需要容器，用 pinshuo-services 包和两个 systemd 用户服务运行，只有万象拼音。切换会打开一个终端运行安装脚本，要输入密码安装软件包，期间输入法暂时不可用；万象数据和个人词库都保留。",
+            "部署 部署方式 模式 容器 宿主机 本机 服务 无容器 最小版 切换 podman docker systemd pinshuo-install pinshuo-services host container mode deployment",
+        );
+        let mut deployment_group = group("部署方式", vec![deployment]);
+        deployment_group.note = "只对用一键安装脚本 pinshuo-install.sh 装的拼说有效。".into();
+        maintenance_groups.push(deployment_group);
+    }
 
     let sound_start = entry(
         "sound_start",
@@ -1267,9 +1295,9 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
         Page {
             id: "maintenance",
             title: "引擎维护",
-            summary: "定时重启上游引擎，让它们保持健康。到点由 Gateway 发起；改了不用重启 Gateway，约十秒内生效。".into(),
+            summary: if cfg!(target_os = "linux") { "定时重启上游引擎，让它们保持健康；Gateway 和万象后端用容器还是宿主机服务运行。" } else { "定时重启上游引擎，让它们保持健康。" }.into(),
             lifecycle: Value::Null,
-            groups: vec![group("定时重启", vec![restart_times, restart_engines])],
+            groups: maintenance_groups,
         },
         Page { id: "toolbar", title: "悬浮工具栏", summary: "待机时留在屏幕上的小工具栏。".into(), lifecycle: Value::Null, groups: vec![group("显示", vec![toolbar_switch])] },
         Page { id: "shortcuts", title: "快捷键", summary: "拼说用到的按键速查。录音的“按住说话”键可以在这里更换，在「语音输入 · 采集」里也能换，两处是同一个设置。其余按键只读。".into(), lifecycle: Value::Null, groups: shortcut_groups },
@@ -1474,6 +1502,10 @@ pub struct Model {
     themes: pinshuo_config::themes::Catalog,
     /// The theme library row (decision 0075): download state, search text.
     theme_store: theme_store_panel::Store,
+    /// Where the install script keeps its copy and config (decision 0076); `None` leaves the deployment row without a switch.
+    deployment_paths: Option<deployment_panel::Paths>,
+    /// The mode a terminal was opened for in this run of the panel (the row then says the switch is running there).
+    deployment_launched: Option<deployment_panel::Mode>,
     /// Latest Gateway-side lifecycle hook configuration/active state (`None` when Gateway is offline or older).
     hooks_status: Option<pinshuo_proto::client::LifecycleHooksStatus>,
     values: BTreeMap<String, String>,
@@ -1507,6 +1539,8 @@ impl Model {
             pinyin_known: false,
             themes,
             theme_store: theme_store_panel::Store::default(),
+            deployment_paths: None,
+            deployment_launched: None,
             hooks_status: None,
             values: BTreeMap::new(),
             overrides: BTreeMap::new(),
@@ -1771,6 +1805,7 @@ impl Model {
             }
             "gallery" => (self.gallery_value().to_string(), false),
             theme_store_panel::KEY => (self.theme_store_value().to_string(), false),
+            deployment_panel::KEY => (self.deployment_value().to_string(), false),
             key if shaping_setting(key).is_some() => {
                 let setting = shaping_setting(key).expect("checked");
                 let value = base.and_then(|dir| Store::new(dir).get(&setting).ok()).map(|v| v.value);
@@ -2213,6 +2248,47 @@ impl Model {
         (vec![Effect::Applied], changed)
     }
 
+    /// Point the deployment row at the install script's paths (`None`: no home directory, or snapshot mode without them) and reread the values.
+    pub fn set_deployment_paths(&mut self, paths: Option<deployment_panel::Paths>) {
+        self.deployment_paths = paths;
+        self.reload();
+    }
+
+    /// The deployment row's value (JSON, `deployment_panel::State::json`), read afresh: a switch run in the terminal shows on the next reload.
+    fn deployment_value(&self) -> Value {
+        deployment_panel::read(self.deployment_paths.as_ref()).json(display_path, self.deployment_paths.as_ref(), self.deployment_launched)
+    }
+
+    /// The deployment row's button: open a terminal that switches to `target` (`container` or `host`). `desktop` is `XDG_CURRENT_DESKTOP`, `find` looks
+    /// a terminal up on `PATH`, `spawn` starts the command line (tests pass stand-ins). Refused when the target is the current mode or there is no installer.
+    pub fn deployment_switch(
+        &mut self,
+        target: &str,
+        desktop: &str,
+        find: impl Fn(&str) -> Option<PathBuf>,
+        spawn: impl FnOnce(&[String]) -> std::io::Result<()>,
+    ) -> Vec<Effect> {
+        let Some(target) = deployment_panel::Mode::parse(target) else { return self.refuse("部署方式只能是 container 或 host") };
+        let state = deployment_panel::read(self.deployment_paths.as_ref());
+        let Some(installer) = state.installer.clone() else { return self.refuse("没有找到一键安装脚本 pinshuo-install，这里不能切换") };
+        if state.mode == target {
+            return self.refuse(&format!("现在已经是{}", target.label()));
+        }
+        let Some((argv, terminal)) = deployment_panel::terminal_argv(&installer, target, desktop, find) else {
+            let command = deployment_panel::command_text(&display_path(&installer), target);
+            return self.refuse(&format!("没有找到可用的终端，请自己在终端里运行：{command}"));
+        };
+        if let Err(why) = spawn(&argv) {
+            return self.refuse(&format!("打不开终端 {terminal}：{why}"));
+        }
+        self.deployment_launched = Some(target);
+        let value = self.deployment_value().to_string();
+        self.values.insert(deployment_panel::KEY.into(), value);
+        self.notice = format!("已在 {terminal} 里开始切换到{}，按那里的提示操作", target.label());
+        self.failed = false;
+        Vec::new()
+    }
+
     fn write_file(&self, name: &str, text: &str) -> Result<(), String> {
         let base = self.base.as_deref().ok_or("没有配置文件夹")?;
         settings::write_text_atomic(&base.join(name), text).map_err(|e| e.to_string())
@@ -2543,6 +2619,11 @@ impl Default for SettingsBridgeRust {
             Some(dir) => Some(dir.join("images")),
             None => pinshuo_config::gallery::images_dir(),
         });
+        // The install script's copy and config (decision 0076): snapshot mode looks inside the snapshot directory, so the row shows no switch unless a test puts them there.
+        model.set_deployment_paths(match &snapshot {
+            Some(dir) => deployment_panel::Paths::resolve(Some(&dir.join("home")), None, None),
+            None => deployment_panel::Paths::from_env(),
+        });
         // The helper process received the Gateway state before the panel was created: use the known backends directly.
         if let Some(engines) = gateway_engines() {
             model.set_engines(engines);
@@ -2783,6 +2864,25 @@ impl qobject::SettingsBridge {
     pub fn theme_store_remove(mut self: Pin<&mut Self>, id: &QString) {
         let (effects, themes_changed) = self.as_mut().rust_mut().model.theme_store_remove(&id.to_string());
         self.as_mut().themes_changed(themes_changed);
+        self.apply(effects);
+    }
+
+    pub fn deployment_switch(mut self: Pin<&mut Self>, target: &QString) {
+        let snapshot = self.rust().snapshot.is_some();
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        let effects = self.as_mut().rust_mut().model.deployment_switch(&target.to_string(), &desktop, deployment_panel::find_on_path, |argv| {
+            if snapshot {
+                return Err(std::io::Error::other("快照模式不打开终端"));
+            }
+            // The terminal outlives the panel: nothing waits for it, and its output goes to its own window.
+            std::process::Command::new(&argv[0])
+                .args(&argv[1..])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map(|_| ())
+        });
         self.apply(effects);
     }
 
@@ -4355,6 +4455,68 @@ mod tests {
         assert!(!good.failed());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn deployment_row_switches_through_a_terminal() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let paths = deployment_panel::Paths::resolve(Some(&home), None, None).unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        let pages = pages();
+        let maintenance = pages.iter().find(|p| p.id == "maintenance").unwrap();
+        assert!(maintenance.groups.iter().any(|g| g.entries.iter().any(|e| e.control == Control::Deployment)), "the row is on the engine maintenance page");
+        let value = |m: &Model| serde_json::from_str::<Value>(m.value(deployment_panel::KEY).unwrap()).unwrap();
+        let find = |name: &str| (name == "konsole").then(|| PathBuf::from("/usr/bin/konsole"));
+
+        // No paths at all: no switch, and the button is refused without starting anything.
+        assert_eq!(value(&m)["available"], false);
+        let effects = m.deployment_switch("host", "KDE", find, |_| panic!("nothing to start"));
+        assert!(effects.is_empty() && m.failed());
+
+        // The install script's copy and config are there: container mode, the button opens Konsole running the script.
+        std::fs::create_dir_all(paths.installer.parent().unwrap()).unwrap();
+        std::fs::write(&paths.installer, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&paths.installer, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::create_dir_all(paths.config.parent().unwrap()).unwrap();
+        std::fs::write(&paths.config, "MODE=container\n").unwrap();
+        m.set_deployment_paths(Some(paths.clone()));
+        assert_eq!(value(&m)["available"], true);
+        assert_eq!(value(&m)["target"], "host");
+
+        assert!(m.deployment_switch("container", "KDE", find, |_| panic!("already container")).is_empty());
+        assert_eq!(m.notice(), "现在已经是容器");
+        assert!(m.deployment_switch("podman", "KDE", find, |_| panic!("bad word")).is_empty());
+        assert!(m.failed());
+        assert!(m.deployment_switch("host", "KDE", |_| None, |_| panic!("no terminal")).is_empty());
+        assert!(m.notice().contains("install --mode host --with-ui"), "without a terminal the notice gives the command: {}", m.notice());
+
+        let started = std::cell::RefCell::new(Vec::new());
+        m.deployment_switch("host", "KDE", find, |argv| {
+            started.borrow_mut().extend(argv.iter().cloned());
+            Ok(())
+        });
+        let argv = started.into_inner();
+        assert_eq!(argv[0], "/usr/bin/konsole");
+        assert_eq!(&argv[argv.len() - 5..], [paths.installer.to_string_lossy().as_ref(), "install", "--mode", "host", "--with-ui"]);
+        assert!(!m.failed(), "{}", m.notice());
+        assert!(m.notice().contains("konsole"));
+        assert_eq!(value(&m)["launched"], "host");
+
+        // A terminal that cannot start is reported, and the row does not claim a switch is running.
+        let mut fresh = model_in(dir.path(), &[]);
+        fresh.set_deployment_paths(Some(paths.clone()));
+        fresh.deployment_switch("host", "KDE", find, |_| Err(std::io::Error::other("boom")));
+        assert!(fresh.failed() && fresh.notice().contains("boom"));
+        assert_eq!(value(&fresh)["launched"], "");
+
+        // The script finished in the terminal: the next reload shows the new mode.
+        std::fs::write(&paths.config, "MODE=host\n").unwrap();
+        m.reload();
+        assert_eq!(value(&m)["mode"], "host");
+        assert_eq!(value(&m)["target"], "container");
+    }
+
     #[test]
     fn reload_clears_the_notice_and_rereads_the_files() {
         let dir = tempfile::tempdir().unwrap();
@@ -5058,6 +5220,16 @@ mod snapshot_tests {
             ]}"##,
         )
         .unwrap();
+        // The deployment row (decision 0076): snapshot mode looks for the install script under <snapshot dir>/home, so a stand-in there gives the row its button.
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let installer = out.join("home/.local/bin/pinshuo-install");
+            std::fs::create_dir_all(installer.parent().unwrap()).unwrap();
+            std::fs::write(&installer, "#!/bin/sh\nexit 1\n").unwrap();
+            std::fs::set_permissions(&installer, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::create_dir_all(out.join("home/.config/pinshuo-install")).unwrap();
+            std::fs::write(out.join("home/.config/pinshuo-install/config"), "MODE=container\n").unwrap();
+        }
         let log = std::fs::File::create(out.join("stderr.log")).unwrap();
         let mut child = Command::new(app_binary())
             .arg("--listen")
@@ -5147,6 +5319,12 @@ mod snapshot_tests {
             let distinct: std::collections::HashSet<&[u8]> = bytes.chunks(ch).collect();
             assert!(distinct.len() > 20, "{name}: too few colors, looks like a blank image ({})", distinct.len());
         }
+
+        // Engine maintenance: the scheduled restarts and, on Linux, the deployment row with its button (the stand-in installer above).
+        let maintenance = state(&out, "settings-maintenance");
+        assert_eq!(group_titles(&maintenance), ["定时重启", "部署方式"]);
+        let deployment: Value = serde_json::from_str(maintenance["values"][deployment_panel::KEY].as_str().unwrap()).unwrap();
+        assert_eq!((deployment["available"].as_bool(), deployment["mode"].as_str(), deployment["target"].as_str()), (Some(true), Some("container"), Some("host")), "{deployment}");
 
         // First page: lifecycle overview.
         let first = state(&out, "settings");
