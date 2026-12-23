@@ -7,15 +7,16 @@ Decision: [0074](../decisions/0074-macos-frontend.md). Updated 2026-12-22. A pla
 | Item | State |
 | --- | --- |
 | Shared crates build for macOS | **Type-checked, not linked or run.** `cargo check --target aarch64-apple-darwin` passes for `pinshuo-frontend-core`, `pinshuo-config`, `pinshuo-cli`, `pinshuo-symbols`, `pinshuo-chain`. One fix was needed: `close_range` in `frontends/core/src/ui_client.rs` is Linux-only. `cargo test -p pinshuo-frontend-core` still passes on Linux |
-| CI check for the macOS target | Not done. Add a `cargo check --target aarch64-apple-darwin` step for the crates above to `rust.yml` so they stay portable |
-| `frontends/macos/` workspace | Not started |
-| IMK app bundle (`Info.plist`, input source registration, controller) | Not started |
-| Key and composition logic, tested on Linux | Not started |
-| `IMKCandidates` candidate window | Not started |
-| Gateway address file and loopback TCP connection | Not started. `PINSHUO_GATEWAY_ADDR` already accepts loopback TCP (`127.0.0.1:port`) (`frontends/core/src/address.rs`); the macOS frontend needs a default location for the address, as Windows has `%APPDATA%\pinshuo\gateway-addr` |
-| `linux/arm64` Gateway and Wanxiang images | Not done. `containers.yml` builds `linux/amd64` only. librime and the Wanxiang plugins must be available for aarch64 in the `dnf --installroot` stage |
-| Setup script for macOS | Not done. Start from `deploy/pinshuo-install.sh` (docker branch) and the ADR 0055 choices |
-| `.pkg` build, signing, notarization | Not done. Needs an Apple Developer ID for a real release |
+| CI for the macOS target | **Written, not yet seen green.** `frontends.yml` has a `macos` job on `macos-14`: `cargo test`, clippy, `bundle.sh` (universal), `build-pkg.sh`, and the package as an artifact. It also builds core on macOS, which replaces the separate `cargo check` step. `rust.yml` runs the logic tests on Linux |
+| `frontends/macos/` workspace | **Done.** Own Cargo workspace with `logic/` (platform-independent) and `app/` (IMK glue, `pinshuo-macos`). See `frontends/macos/README.md` |
+| Key and composition logic, tested on Linux | **Done.** Key codes and flags to keysyms and routing, marked text with a UTF-16 caret, candidate list, the engine over `PinyinController`, main-thread timers. 21 unit tests, and 6 engine tests against the fake Gateway from `frontends/core` (type and commit, pick by digit and by click, app keys pass through, a dead Gateway does not block keys, commit on focus loss, release on deactivate) |
+| IMK app (`Info.plist`, controller, registration) | **Written, type-checked for both Mac architectures, not run.** `PinshuoInputController` (`define_class!`, objc2 0.6), keys via `inputText:key:modifiers:client:`, `--register`/`--disable` through Text Input Sources, panic guard at every Objective-C entry, file log in `~/Library/Logs/Pinshuo/` |
+| `IMKCandidates` candidate window | **Written, not run.** Single-column scrolling panel, server sees keys first, selection follows the highlighted row, click selects by text |
+| Gateway address file and loopback TCP connection | **Done.** `PINSHUO_GATEWAY_ADDR`, then `gateway-addr` in the config directory (`$XDG_CONFIG_HOME/pinshuo` or `~/.config/pinshuo`, item 8), then `127.0.0.1:50151` |
+| `linux/arm64` Gateway and Wanxiang images | **Written, not yet run in CI.** `containers.yml` builds both natively on `ubuntu-24.04-arm` and `ubuntu-24.04`, pushes by digest and joins a manifest list (main branch). `release.yml` adds `images-arm64` and `images-manifest` after `images`. No QEMU. The other images stay `linux/amd64` |
+| Setup script for macOS | **Written, tested on Linux only.** `deploy/macos/pinshuo-install.sh` (bash 3.2; Docker Desktop, OrbStack or Podman machine; publishes `127.0.0.1:50151` only; data in `~/Library/Application Support/pinshuo`; does not set the runtime to start at sign-in). `deploy/tests/install-macos-dry-run.sh` runs it with a fake `uname`, `docker` and `podman`. Released as `pinshuo-install-macos.sh` with the version stamped in |
+| `.pkg` build, signing, notarization | **Written, signing not configured.** `bundle.sh` and `build-pkg.sh`; `release.yml` has a `macos` job that attaches `pinshuo-<version>-macos-universal.pkg`. Without the signing secrets the app is signed ad hoc and the package is unsigned. A real release needs an Apple Developer ID (secrets listed in the job) |
+| Acceptance on a real Mac (item 9) | Not done. Deferred by the owner on 2026-12-22 |
 | Qt helper on macOS | Not done. Checks from ADR 0005 and 0006 first |
 | Voice on macOS | Out of scope for the first version; needs a decision on host-side microphone capture |
 | `Pinshuo.Docs` page | Not done |
@@ -29,6 +30,8 @@ Decision: [0074](../decisions/0074-macos-frontend.md). Updated 2026-12-22. A pla
 5. Setup script, then the `.pkg`.
 6. Acceptance run on a clean Mac (decision item 9).
 7. Qt helper, then voice, each after its own checks or decision.
+
+Items 1 to 5 are written (2026-12-22). What is left before 6: a green `macos` job in `frontends.yml`, and the first release run that builds the arm64 images and attaches the `.pkg`.
 
 ## Open risks, to measure on a real Mac first
 
