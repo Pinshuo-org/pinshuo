@@ -2,6 +2,9 @@
 //!
 //! - **Quality**: where in the candidate list the chosen word was, how often it was the first one, how often the commit was undone, and how the personal lexicon,
 //!   each source backend, the number of fused backends and the length of the consumed letters affect that. Computed over the same window as `/api/stats/summary`.
+//! - **After an undo**: for each undone candidate-list selection, whether the undone word was the first candidate, and what the next selection within
+//!   [`FOLLOW_UP_MS`] was (the same number of letters at the first or a lower candidate, a different number of letters, speech, or nothing). This tells a ranking
+//!   miss (the right word was further down) from a wrong pick or a typing slip, without looking at any text.
 //! - **Hourly**: for each local hour of the day, how many decisions and how many characters, summed over the window.
 //!
 //! Definitions (shared by every table here):
@@ -29,6 +32,9 @@ const LENGTHS: [(&str, u32); 5] = [
     ("7-10", 10),
     ("11+", u32::MAX),
 ];
+
+/// How long after an undone selection the next selection still counts as its follow-up.
+pub const FOLLOW_UP_MS: u64 = 30_000;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
 pub struct Tally {
@@ -94,6 +100,60 @@ pub struct ByInput {
     pub segments: Tally,
 }
 
+/// What came right after an undone selection (counts only).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+pub struct FollowUp {
+    /// The next pinyin selection consumed as many letters and took the first candidate (typically a slip: the word was right, or the same letters were retyped).
+    pub same_letters_first: u64,
+    /// The next pinyin selection consumed as many letters and took a lower candidate: the wanted word was not first (a ranking miss).
+    pub same_letters_lower: u64,
+    /// The next pinyin selection consumed a different number of letters (the spelling or the split changed), or its letters are unknown.
+    pub other_letters: u64,
+    /// The next selection was speech.
+    pub speech: u64,
+    /// No selection in the same Gateway run within [`FOLLOW_UP_MS`].
+    pub none: u64,
+}
+
+impl FollowUp {
+    fn add(&mut self, undone_letters: u32, next: Option<&Decision>) {
+        let slot = match next.map(|n| &n.kind) {
+            None => &mut self.none,
+            Some(Kind::Speech { .. }) => &mut self.speech,
+            Some(Kind::Pinyin { letters, rank, .. }) => {
+                if undone_letters == 0 || *letters != undone_letters {
+                    &mut self.other_letters
+                } else if *rank == 0 {
+                    &mut self.same_letters_first
+                } else {
+                    &mut self.same_letters_lower
+                }
+            }
+        };
+        *slot += 1;
+    }
+}
+
+/// Undone candidate-list selections, split by the rank of the undone word and by what followed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UndoFollowUp {
+    pub window_ms: u64,
+    /// The undone word was the first candidate.
+    pub undone_first: FollowUp,
+    /// The undone word was a lower candidate.
+    pub undone_lower: FollowUp,
+}
+
+impl Default for UndoFollowUp {
+    fn default() -> Self {
+        Self {
+            window_ms: FOLLOW_UP_MS,
+            undone_first: FollowUp::default(),
+            undone_lower: FollowUp::default(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PinyinQuality {
     pub from: String,
@@ -114,6 +174,8 @@ pub struct PinyinQuality {
     /// By how many letters the chosen word consumed.
     pub by_length: Vec<LengthTally>,
     pub by_input: ByInput,
+    /// What followed each undone candidate-list selection.
+    pub undo_follow_up: UndoFollowUp,
 }
 
 fn window(end_day: i64, days: u32) -> (u32, i64) {
@@ -147,9 +209,10 @@ pub fn pinyin_quality(
             })
             .collect(),
         by_input: ByInput::default(),
+        undo_follow_up: UndoFollowUp::default(),
     };
     let mut reciprocal = 0.0f64;
-    for d in &dataset.decisions {
+    for (at, d) in dataset.decisions.iter().enumerate() {
         if !(start..=end_day).contains(&local_day(d.time_ms, offset_minutes)) {
             continue;
         }
@@ -195,7 +258,18 @@ pub fn pinyin_quality(
             entry.tally.add(*rank, d.undone);
             entry.sole += u64::from(!d.undone && sources.len() == 1);
         }
-        if !d.undone {
+        if d.undone {
+            let next = dataset.decisions[at + 1..]
+                .iter()
+                .find(|n| n.boot_id == d.boot_id)
+                .filter(|n| n.time_ms.saturating_sub(d.time_ms) <= FOLLOW_UP_MS);
+            let group = if *rank == 0 {
+                &mut q.undo_follow_up.undone_first
+            } else {
+                &mut q.undo_follow_up.undone_lower
+            };
+            group.add(*letters, next);
+        } else {
             q.ranks.add(*rank);
             reciprocal += 1.0 / (f64::from(*rank) + 1.0);
         }
@@ -387,6 +461,88 @@ mod tests {
         // Backend b was the only source of two selections, one of which was undone: only the surviving one is exclusive.
         assert_eq!((q.by_source["b"].sole, q.by_source["a"].sole), (1, 1));
         assert_eq!(q.by_backends[&2].decisions, 3);
+    }
+
+    #[test]
+    fn undone_selections_are_split_by_rank_and_by_what_followed() {
+        let set = Dataset::from_rows([
+            // Undone first candidate, then the same 4 letters at rank 2: a ranking miss.
+            pinyin(1, HOUR, 4, 0, false, &["a"], 2, 2),
+            undo(1),
+            pinyin(2, HOUR + 2_000, 4, 2, false, &["a"], 2, 2),
+            // Undone rank-1 pick, then the same letters at the first candidate: a wrong pick.
+            pinyin(3, 2 * HOUR, 6, 1, false, &["a"], 2, 3),
+            undo(3),
+            pinyin(4, 2 * HOUR + 1_000, 6, 0, false, &["a"], 2, 3),
+            // Undone, then a different number of letters.
+            pinyin(5, 3 * HOUR, 6, 0, false, &["a"], 2, 3),
+            undo(5),
+            pinyin(6, 3 * HOUR + 1_000, 5, 0, false, &["a"], 2, 3),
+            // Undone, and the next selection is too late to count.
+            pinyin(7, 4 * HOUR, 2, 0, false, &["a"], 2, 1),
+            undo(7),
+            pinyin(8, 4 * HOUR + FOLLOW_UP_MS + 1, 2, 3, false, &["a"], 2, 1),
+            // Undone as the last selection of the window: nothing followed.
+            pinyin(9, 5 * HOUR, 2, 4, false, &["a"], 2, 1),
+            undo(9),
+        ]);
+        let q = pinyin_quality(&set, 0, 1, 0);
+        assert_eq!(q.total.undone, 5);
+        assert_eq!(
+            q.undo_follow_up.undone_first,
+            FollowUp {
+                same_letters_first: 0,
+                same_letters_lower: 1,
+                other_letters: 1,
+                speech: 0,
+                none: 1,
+            }
+        );
+        assert_eq!(
+            q.undo_follow_up.undone_lower,
+            FollowUp {
+                same_letters_first: 1,
+                none: 1,
+                ..FollowUp::default()
+            }
+        );
+        assert_eq!(q.undo_follow_up.window_ms, FOLLOW_UP_MS);
+    }
+
+    #[test]
+    fn a_follow_up_must_be_in_the_same_gateway_run_and_may_be_speech() {
+        let speech = Row::Decision(Decision {
+            boot_id: "b".into(),
+            seq: 2,
+            time_ms: HOUR + 500,
+            chars: 3,
+            text: String::new(),
+            kind: Kind::Speech {
+                selection: Selection::AutoAgreed,
+                engines: vec![],
+                deliberation_ms: 0,
+                lanes: vec![],
+                timing: Default::default(),
+            },
+            undone: false,
+            rechosen: false,
+        });
+        let Row::Decision(mut other_boot) = pinyin(1, 2 * HOUR + 100, 2, 0, false, &["a"], 2, 1)
+        else {
+            unreachable!()
+        };
+        other_boot.boot_id = "c".into();
+        let set = Dataset::from_rows([
+            pinyin(1, HOUR, 2, 0, false, &["a"], 2, 1),
+            undo(1),
+            speech,
+            pinyin(3, 2 * HOUR, 2, 0, false, &["a"], 2, 1),
+            undo(3),
+            Row::Decision(other_boot),
+        ]);
+        let q = pinyin_quality(&set, 0, 1, 0);
+        let f = &q.undo_follow_up.undone_first;
+        assert_eq!((f.speech, f.none, f.same_letters_first), (1, 1, 0));
     }
 
     #[test]

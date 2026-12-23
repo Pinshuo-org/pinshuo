@@ -32,7 +32,34 @@ const quality: PinyinQuality = {
   by_input: { candidate_list: tally(80, 60, 4), segments: tally(20, 12, 0) },
 };
 
+const follow = (same_letters_first: number, same_letters_lower: number, other_letters: number, speech: number, none: number) => ({
+  same_letters_first,
+  same_letters_lower,
+  other_letters,
+  speech,
+  none,
+});
+
 describe("PinyinQualityView", () => {
+  it("splits undone selections by the undone rank and by what followed", () => {
+    render(<PinyinQualityView q={{ ...quality, undo_follow_up: { window_ms: 30000, undone_first: follow(0, 2, 1, 0, 0), undone_lower: follow(1, 0, 0, 0, 0) } }} />);
+    const table = screen.getByRole("region", { name: "After an undo" });
+    const cells = [...table.querySelectorAll("tbody tr")].map((tr) => [...tr.children].map((c) => c.textContent));
+    expect(cells).toEqual([
+      ["First candidate", "3", "0", "2", "1", "0", "0"],
+      ["Lower candidate", "1", "1", "0", "0", "0", "0"],
+    ]);
+    expect(table.textContent).toContain("30 seconds");
+  });
+
+  it("leaves the after-undo table out when nothing was undone or the server does not report it", () => {
+    render(<PinyinQualityView q={quality} />);
+    expect(screen.queryByRole("region", { name: "After an undo" })).toBeNull();
+    cleanup();
+    render(<PinyinQualityView q={{ ...quality, undo_follow_up: { window_ms: 30000, undone_first: follow(0, 0, 0, 0, 0), undone_lower: follow(0, 0, 0, 0, 0) } }} />);
+    expect(screen.queryByRole("region", { name: "After an undo" })).toBeNull();
+  });
+
   it("shows the headline rates, the rank distribution and the source table", () => {
     render(<PinyinQualityView q={quality} />);
     expect(tile("First-choice hit rate")).toContain("75.0%"); // 60 / 80

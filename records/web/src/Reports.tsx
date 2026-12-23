@@ -4,7 +4,9 @@ import {
   loadQuality,
   loadSpeechReport,
   type Hourly,
+  type FollowUp,
   type PinyinQuality,
+  type UndoFollowUp,
   type Spread,
   type SpeechReport,
   type Tally,
@@ -107,6 +109,51 @@ function TallyTable({ title, firstColumn, rows }: { title: string; firstColumn: 
   );
 }
 
+const FOLLOW_UPS = ["same_letters_first", "same_letters_lower", "other_letters", "speech", "none"] as const;
+
+function UndoFollowUpTable({ u }: { u: UndoFollowUp }) {
+  const { t } = useI18n();
+  const rows: Array<[string, FollowUp]> = [
+    [t("quality.undoAfter.first"), u.undone_first],
+    [t("quality.undoAfter.lower"), u.undone_lower],
+  ];
+  const total = (f: FollowUp) => FOLLOW_UPS.reduce((sum, k) => sum + f[k], 0);
+  if (rows.every(([, f]) => total(f) === 0)) return null;
+  const title = t("quality.undoAfter");
+  return (
+    <section className="table-section" aria-label={title}>
+      <h2>{title}</h2>
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">{t("quality.undoAfter.col")}</th>
+              <th scope="col">{t("col.undone")}</th>
+              {FOLLOW_UPS.map((k) => (
+                <th scope="col" key={k}>
+                  {t(`quality.undoAfter.${k}`)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(([name, f]) => (
+              <tr key={name}>
+                <th scope="row">{name}</th>
+                <td>{formatCount(total(f))}</td>
+                {FOLLOW_UPS.map((k) => (
+                  <td key={k}>{formatCount(f[k])}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="muted">{t("quality.undoAfter.note", { s: String(Math.round(u.window_ms / 1000)) })}</p>
+    </section>
+  );
+}
+
 export function PinyinQualityPage({ days, decisions }: { days: number; decisions: number }) {
   const load = useReport(loadQuality, days, decisions);
   return (
@@ -175,6 +222,7 @@ export function PinyinQualityView({ q }: { q: PinyinQuality }) {
           [t("quality.byInput.segments"), q.by_input.segments],
         ]}
       />
+      {q.undo_follow_up && <UndoFollowUpTable u={q.undo_follow_up} />}
       <TallyTable title={t("quality.byLength")} firstColumn={t("quality.byLength.col")} rows={q.by_length.map((l) => [l.label, l])} />
       <TallyTable
         title={t("quality.bySource")}

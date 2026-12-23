@@ -144,6 +144,28 @@ export interface Spread {
   p90_ms: number;
 }
 
+/** What came right after an undone candidate-list selection (records/src/quality.rs `FollowUp`). */
+export interface FollowUp {
+  /** Next pinyin selection used as many letters and took the first candidate. */
+  same_letters_first: number;
+  /** Next pinyin selection used as many letters and took a lower candidate: the wanted word was not first. */
+  same_letters_lower: number;
+  /** Next pinyin selection used a different number of letters. */
+  other_letters: number;
+  /** Next selection was speech. */
+  speech: number;
+  /** Nothing within `window_ms`. */
+  none: number;
+}
+
+export interface UndoFollowUp {
+  window_ms: number;
+  /** The undone word was the first candidate. */
+  undone_first: FollowUp;
+  /** The undone word was a lower candidate. */
+  undone_lower: FollowUp;
+}
+
 export interface PinyinQuality extends Tally {
   from: string;
   to: string;
@@ -157,6 +179,8 @@ export interface PinyinQuality extends Tally {
   by_backends: Record<string, Tally>;
   by_length: Array<Tally & { label: string }>;
   by_input: ByInput;
+  /** Absent from servers older than this field. */
+  undo_follow_up?: UndoFollowUp;
 }
 
 export interface EngineReport {
