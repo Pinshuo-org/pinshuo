@@ -315,6 +315,47 @@ fn custom_theme_files_are_listed_and_accepted_by_config_set() {
     assert_eq!(std::fs::read_to_string(e.config.join("candidate-theme")).unwrap().trim(), "nord");
 }
 
+/// The theme site's index (decision 0075), read from a local file so the test needs no network.
+#[test]
+fn themes_from_the_theme_index_are_searched_installed_used_and_removed() {
+    let e = Env::new();
+    let index = e.config.parent().unwrap().join("themes-index.json");
+    std::fs::write(
+        &index,
+        r##"{"format": "pinshuo-theme-index", "version": 1, "site": "https://example.test/", "themes": [
+            {"id": "wechat", "name": "微信", "nameEn": "WeChat", "hue": "green", "theme": {"name": "微信", "dark": {"surface": "#191919", "text": "#e8eae8", "accent": "#2aae67"}, "light": {"surface": "#f5f7f5", "text": "#191919", "accent": "#07c160"}}},
+            {"id": "qq", "name": "QQ", "nameEn": "QQ", "hue": "blue", "theme": {"name": "QQ", "dark": {"surface": "#141a22", "text": "#e6edf5", "accent": "#3aa0ff"}, "light": {"surface": "#f3f7fb", "text": "#141a22", "accent": "#0b7ad6"}}},
+            {"id": "dai", "theme": {}}
+        ]}"##,
+    )
+    .unwrap();
+    let idx = index.to_str().unwrap();
+    let v = json(&e.run(&["--json", "theme", "search", "绿", "--index", idx]));
+    assert_eq!(v["total"], 2);
+    assert_eq!(v["themes"].as_array().unwrap().len(), 1);
+    assert_eq!((v["themes"][0]["id"].as_str(), v["themes"][0]["status"].as_str()), (Some("wechat"), Some("available")));
+    assert_eq!(v["skipped"][0]["id"], "dai", "a built-in id in the index is skipped");
+
+    assert_eq!(e.run(&["theme", "install", "nope", "--index", idx]).status.code(), Some(1));
+    assert_eq!(e.run(&["theme", "install", "wechat", "qq", "--use", "--index", idx]).status.code(), Some(1), "--use takes one id");
+    assert!(!e.config.join("themes").exists(), "a refused install writes nothing");
+
+    let v = json(&e.run(&["--json", "theme", "install", "wechat", "--use", "--index", idx]));
+    assert_eq!(v["candidateTheme"], "wechat");
+    let file = std::fs::read_to_string(e.config.join("themes/wechat.json")).unwrap();
+    assert!(file.starts_with("{\n  \"name\": \"微信\",\n  \"dark\": { \"surface\": \"#191919\""), "{file}");
+    assert_eq!(std::fs::read_to_string(e.config.join("candidate-theme")).unwrap().trim(), "wechat");
+    let v = json(&e.run(&["--json", "theme", "search", "--index", idx]));
+    assert_eq!(v["themes"][0]["status"], "installed");
+    assert_eq!(v["themes"][1]["status"], "available");
+
+    let v = json(&e.run(&["--json", "theme", "remove", "wechat"]));
+    assert_eq!(v["wasCurrent"], true);
+    assert!(!e.config.join("themes/wechat.json").exists());
+    assert_eq!(e.run(&["theme", "remove", "wechat"]).status.code(), Some(1));
+    assert_eq!(e.run(&["theme", "remove", "dai"]).status.code(), Some(1));
+}
+
 /// Retained speech audio (decision 0056). The files are stand-ins: the commands only need the layout the Gateway writes.
 mod voice_audio {
     use super::*;

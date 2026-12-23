@@ -16,6 +16,7 @@ mod image_cmd;
 mod lexicon_store;
 mod remote;
 mod sync_cmd;
+mod theme_cmd;
 mod voice_audio;
 
 use std::path::PathBuf;
@@ -100,6 +101,27 @@ enum Command {
 enum ThemeCommand {
     /// List the themes `candidate-theme` accepts (built-in first, then custom ones by file name) and the theme files that were skipped, with the reason
     List,
+    /// Search the theme site's index (decision 0075; downloads it now, from PINSHUO_THEME_INDEX_URL or https://rime-themes.hagicode.com/pinshuo/themes.json).
+    /// Every word must occur in the id, the name, the English name or the colour family; no words lists every theme. Shows whether each is installed
+    Search {
+        query: Vec<String>,
+        /// Index to read instead: an http(s) URL, a file:// URL or a local path
+        #[arg(long)]
+        index: Option<String>,
+    },
+    /// Install themes from the theme site's index as custom theme files (`<config>/themes/<id>.json`); an installed theme of the same id is replaced
+    Install {
+        #[arg(required = true)]
+        ids: Vec<String>,
+        /// Also set `candidate-theme` to it (one id only)
+        #[arg(long = "use")]
+        use_it: bool,
+        /// Index to read instead: an http(s) URL, a file:// URL or a local path
+        #[arg(long)]
+        index: Option<String>,
+    },
+    /// Delete a custom theme file (built-in themes cannot be removed). If the candidate card used it, it follows the system colours until a file of that id comes back
+    Remove { id: String },
 }
 
 #[derive(Subcommand)]
@@ -835,6 +857,9 @@ fn run(cli: Cli) -> Output {
         Command::Engine(EngineCommand::List) => engine::list(&ctx),
         Command::Engine(EngineCommand::Restart { id }) => engine::restart(&ctx, &id),
         Command::Theme(ThemeCommand::List) => theme_list(&ctx),
+        Command::Theme(ThemeCommand::Search { query, index }) => theme_cmd::search(&ctx, &query, index.as_deref()),
+        Command::Theme(ThemeCommand::Install { ids, use_it, index }) => theme_cmd::install(&ctx, &ids, index.as_deref(), use_it),
+        Command::Theme(ThemeCommand::Remove { id }) => theme_cmd::remove(&ctx, &id),
         Command::Paths => show_paths(&ctx),
     }
 }
