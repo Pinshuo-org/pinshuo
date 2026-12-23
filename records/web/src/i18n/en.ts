@@ -175,6 +175,16 @@ export const en = {
   "quality.byBackends": "By number of fused backends",
   "quality.byBackends.col": "Backends",
   "quality.byBackends.none": "Not reported",
+  "quality.undoAfter": "After an undo",
+  "quality.undoAfter.col": "Undone word",
+  "quality.undoAfter.first": "First candidate",
+  "quality.undoAfter.lower": "Lower candidate",
+  "quality.undoAfter.same_letters_first": "Same letters, first",
+  "quality.undoAfter.same_letters_lower": "Same letters, lower",
+  "quality.undoAfter.other_letters": "Different letters",
+  "quality.undoAfter.speech": "Switched to speech",
+  "quality.undoAfter.none": "Nothing after",
+  "quality.undoAfter.note": "Grouped by the next selection within {s} seconds of the undo. Undoing the first candidate and then picking a lower one for the same letters means the wanted word was not first (a ranking miss); undoing a lower pick and then taking the first one is mostly a wrong pick; a different number of letters is mostly a typing or split slip.",
   "quality.footnote":
     "A word given by several backends counts for each of them. \"Only source\" is how often a backend was the only one that offered the chosen word, which is what you lose if you switch it off.",
   "hint.lexicon":
