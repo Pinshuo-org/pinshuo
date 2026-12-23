@@ -256,6 +256,52 @@ impl Catalog {
     }
 }
 
+/// The text of a theme file, in the layout the theme site writes (`pinshuo/<id>.json` in `pinshuo-rime-themes`):
+/// the name, then the dark and the light variant, one line each.
+pub fn render_file(name: &str, dark: Variant, light: Variant) -> String {
+    let variant = |v: Variant| format!("{{ \"surface\": \"#{:06x}\", \"text\": \"#{:06x}\", \"accent\": \"#{:06x}\" }}", v.surface, v.text, v.accent);
+    format!("{{\n  \"name\": {},\n  \"dark\": {},\n  \"light\": {}\n}}\n", Value::String(name.to_string()), variant(dark), variant(light))
+}
+
+/// Writes a custom theme file `<config>/themes/<id>.json` (decision 0075: installing from the theme site), replacing an older file of the same id.
+/// The text must parse as a theme; built-in ids and `system` are refused, as they would be skipped by the scan.
+/// The file is written to a hidden temporary file first and renamed, so a scan never sees half a theme. Returns the path written.
+pub fn install(config_dir: &Path, id: &str, text: &str) -> Result<PathBuf, String> {
+    if BUILTIN_IDS.contains(&id) {
+        return Err(format!("\"{id}\" is a built-in theme and cannot be replaced"));
+    }
+    if text.len() as u64 > MAX_FILE_BYTES {
+        return Err(format!("theme file is larger than {MAX_FILE_BYTES} bytes"));
+    }
+    parse(id, text, Origin::Builtin)?;
+    let dir = themes_dir(config_dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let path = dir.join(format!("{id}.json"));
+    let tmp = dir.join(format!(".{id}.json.tmp"));
+    std::fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("cannot write {}: {e}", path.display())
+    })?;
+    Ok(path)
+}
+
+/// Deletes the custom theme file of `id`. Returns `Ok(false)` when there was none. Built-in themes cannot be removed.
+pub fn remove(config_dir: &Path, id: &str) -> Result<bool, String> {
+    if BUILTIN_IDS.contains(&id) {
+        return Err(format!("\"{id}\" is a built-in theme and cannot be removed"));
+    }
+    if !valid_id(id) {
+        return Err(format!("bad theme id \"{id}\""));
+    }
+    let path = themes_dir(config_dir).join(format!("{id}.json"));
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("cannot delete {}: {e}", path.display())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,5 +409,45 @@ mod tests {
         let c = Catalog::new(Some(cfg.path()));
         assert!(c.get("big").is_none());
         assert!(c.problems()[0].reason.contains("larger"));
+    }
+
+    #[test]
+    fn install_writes_a_custom_file_the_catalog_picks_up_and_remove_deletes_it() {
+        let cfg = tempfile::tempdir().unwrap();
+        let mut catalog = Catalog::new(Some(cfg.path()));
+        let t = parse("nord", NORD, Origin::Builtin).unwrap();
+        let text = render_file(&t.name, t.dark, t.light);
+        assert_eq!(parse("nord", &text, Origin::Builtin).unwrap().dark, t.dark, "render_file round-trips");
+        let path = install(cfg.path(), "nord", &text).unwrap();
+        assert_eq!(path, themes_dir(cfg.path()).join("nord.json"));
+        assert!(catalog.refresh());
+        assert_eq!(catalog.get("nord").map(|t| t.name.as_str()), Some("北极"));
+        assert!(catalog.problems().is_empty(), "no temporary file is left behind: {:?}", catalog.problems());
+        assert_eq!(std::fs::read_dir(themes_dir(cfg.path())).unwrap().count(), 1);
+        // a second install replaces the file
+        install(cfg.path(), "nord", &render_file("北极光", t.dark, t.light)).unwrap();
+        catalog.refresh();
+        assert_eq!(catalog.get("nord").map(|t| t.name.as_str()), Some("北极光"));
+        assert!(install(cfg.path(), "dai", &text).unwrap_err().contains("built-in"));
+        assert!(install(cfg.path(), "system", &text).is_err());
+        assert!(install(cfg.path(), "bad", "{").is_err());
+        assert_eq!(std::fs::read_dir(themes_dir(cfg.path())).unwrap().count(), 1, "refused installs write nothing");
+        assert_eq!(remove(cfg.path(), "nord"), Ok(true));
+        assert_eq!(remove(cfg.path(), "nord"), Ok(false));
+        assert!(remove(cfg.path(), "dai").is_err());
+        assert!(remove(cfg.path(), "../x").is_err());
+        catalog.refresh();
+        assert!(catalog.get("nord").is_none());
+    }
+
+    #[test]
+    fn render_file_matches_the_theme_site_layout() {
+        let v = |s, t, a| Variant { surface: s, text: t, accent: a };
+        let text = render_file("微信", v(0x191919, 0xe8eae8, 0x2aae67), v(0xf5f7f5, 0x191919, 0x07c160));
+        // byte for byte pinshuo/wechat.json of pinshuo-rime-themes
+        assert_eq!(
+            text,
+            "{\n  \"name\": \"微信\",\n  \"dark\": { \"surface\": \"#191919\", \"text\": \"#e8eae8\", \"accent\": \"#2aae67\" },\n  \"light\": { \"surface\": \"#f5f7f5\", \"text\": \"#191919\", \"accent\": \"#07c160\" }\n}\n"
+        );
     }
 }

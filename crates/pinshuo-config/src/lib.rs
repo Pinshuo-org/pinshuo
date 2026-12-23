@@ -14,6 +14,8 @@
 //! - Module `translate`: the table of languages a voice translation direction may name (`zh`, `en`), and reading and writing of a direction and of the list of directions (decision 0066).
 //! - Modules `gallery`, `gallery_image`, `gallery_keyword`: the picture gallery of decision 0067: a directory of pictures with fixed numbers, titles and keywords (with their pinyin derived on save), the checks and thumbnails of imported pictures. Used by `pinshuo image` and the settings page. Behind the cargo features `gallery-read` (read the index and match keywords by the forms stored with them, no dependency: `gallery_read`; the Gateway), `gallery` (also derive the pinyin of a keyword: the `pinyin` crate) and `gallery-import` (add pictures); off by default so the Gateway and the frontends do not carry the image decoders.
 //! - Module `themes`: the colour themes (decision 0073): the five built-in ones (JSON files in `themes/`, compiled in) and the custom `<id>.json` files of `<config dir>/themes/`, rescanned on demand by `themes::Catalog`. The setting `candidate-theme` names one of them; the UI helper derives the colours.
+//! - Modules `theme_index`, `theme_fetch`: the theme library of decision 0075: the theme site's index of Pinshuo themes (parsing and searching, pure) and its download
+//!   (behind the cargo feature `theme-fetch`, so only the command line and the UI helper carry an HTTP client). `themes::install` and `themes::remove` write and delete the custom files.
 //! - Module `suffix_override`: temporary override of the voice suffix (a file in the runtime directory; written by the "tail" button on the toolbar and read by the frontend before committing text).
 //!
 //! The UI helper process `frontends/ui` (a separate workspace) also uses this library (decision 0043): the config directory rules are written only here, and the settings panel's vocabulary page
@@ -37,6 +39,9 @@ pub mod lexicon_sync;
 pub mod paths;
 pub mod settings;
 pub mod suffix_override;
+pub mod theme_index;
+#[cfg(feature = "theme-fetch")]
+pub mod theme_fetch;
 pub mod themes;
 pub mod translate;
 pub mod vocabulary;
