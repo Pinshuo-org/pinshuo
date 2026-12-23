@@ -1389,6 +1389,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror",
+ "ureq",
 ]
 
 [[package]]
