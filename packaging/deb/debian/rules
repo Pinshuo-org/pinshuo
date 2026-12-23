@@ -1,5 +1,6 @@
 #!/usr/bin/make -f
-# One source package produces seven binary packages: fcitx5's common, pinyin and voice; IBus's common, pinyin and voice; and the UI helper process pinshuo-ui.
+# One source package produces eight binary packages: fcitx5's common, pinyin and voice; IBus's common, pinyin and voice; the UI helper process pinshuo-ui;
+# and pinshuo-services (Gateway and Wanxiang backend as systemd user services, decision 0076), built with cargo from the root workspace rather than CMake.
 # The three frontends are each a separate CMake project (frontends/fcitx5, frontends/ibus, frontends/ui), with build directories under obj/ (inside the source tree,
 # so that cargo finds the .cargo/config.toml at the source tree root; the offline build depends on it). Installation uses CMake components (--component) and installs directly into each package's directory,
 # without debian/*.install: the component split is already defined in CMakeLists.txt and matches the packages CPack produces.
@@ -36,6 +37,7 @@ override_dh_auto_build:
 	dh_auto_build $(CMAKE_BS) --sourcedirectory=frontends/fcitx5 --builddirectory=obj/fcitx5
 	dh_auto_build $(CMAKE_BS) --sourcedirectory=frontends/ibus --builddirectory=obj/ibus
 	dh_auto_build $(CMAKE_BS) --sourcedirectory=frontends/ui --builddirectory=obj/ui
+	cargo build --release --locked -p pinshuo-gateway -p pinshuo-backend-wanxiang -p pinshuo-init -p pinshuo-healthcheck
 
 # Each package's directory is debian/<package name>. fcitx5 and IBus are installed by component; pinshuo-ui has no components and is installed whole.
 override_dh_auto_install:
@@ -51,6 +53,11 @@ override_dh_auto_install:
 		mv debian/pinshuo-ibus-common/$(ICONDIR)/pinshuo.svg debian/pinshuo-ibus-common/$(ICONDIR)/ibus-pinshuo.svg && \
 		sed -i 's#/apps/pinshuo[.]svg</icon>#/apps/ibus-pinshuo.svg</icon>#' debian/pinshuo-ibus-pinyin/usr/share/ibus/component/*.xml debian/pinshuo-ibus-voice/usr/share/ibus/component/*.xml; \
 	fi
+	for b in pinshuo-gateway pinshuo-backend-wanxiang pinshuo-init pinshuo-healthcheck; do \
+		install -D -m 0755 target/release/$$b debian/pinshuo-services/usr/libexec/pinshuo/$$b || exit 1; \
+	done
+	install -D -m 0644 packaging/systemd/pinshuo-gateway.service debian/pinshuo-services/usr/lib/systemd/user/pinshuo-gateway.service
+	install -D -m 0644 packaging/systemd/pinshuo-wanxiang.service debian/pinshuo-services/usr/lib/systemd/user/pinshuo-wanxiang.service
 
 # There are no test programs to run (tests are done in the CI container).
 override_dh_auto_test:
@@ -59,6 +66,9 @@ override_dh_auto_test:
 # Dependencies between packages (the = version on common) are written in debian/control.
 override_dh_shlibdeps:
 	dh_shlibdeps -l$(CURDIR)/debian/pinshuo-fcitx5-common/usr/lib/$(DEB_HOST_MULTIARCH)/fcitx5
+
+# The user units are not enabled for every user at install time: pinshuo-install.sh --mode host enables them for the user who picks host mode (decision 0076).
+override_dh_installsystemduser:
 
 # The core library is in fcitx5's plugin directory, not on the system library path, so no shlibs file or ldconfig trigger is needed.
 override_dh_makeshlibs:
@@ -70,7 +80,7 @@ override_dh_strip:
 # Each crate in vendor/ carries Cargo.toml.orig, which cargo checks for (.cargo-checksum.json); dh_clean deletes *.orig by default.
 override_dh_clean:
 	dh_clean -X.orig
-	rm -rf obj frontends/ui/.qmlls.ini
+	rm -rf obj target frontends/ui/.qmlls.ini
 
 # Launchpad rejects files with timestamps too far in the past (earlier than 1984): files in the orig archive have timestamps fixed at 1970-01-01 (so the same input gives a byte-identical archive),
 # and if icons and similar files are installed into the package unchanged, the upload is rejected ("has N file(s) with a time stamp too far in the past").

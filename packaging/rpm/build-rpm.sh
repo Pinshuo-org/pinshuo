@@ -1,12 +1,12 @@
 #!/bin/bash
-# Build the RPMs from the spec in a Fedora 45 container (three fcitx5 packages, three IBus packages and one UI helper package, seven in all) (like COPR, the rpm build step has no network access).
+# Build the RPMs from the spec in a Fedora 45 container (three fcitx5 packages, three IBus packages, one UI helper package and pinshuo-services, eight in all) (like COPR, the rpm build step has no network access).
 # The host only needs podman.
 #
 #   packaging/rpm/build-rpm.sh [--version X.Y.Z] [--release N]
 #
 # The version defaults to the latest tag vX.Y.Z, or 0.1.0 when there is no tag. The source package and vendor package are generated on the host by packaging/make-source.sh (needs the network).
-# Output: packaging/dist/rpm/*.rpm and *.src.rpm. After the build, the file list and dependencies are checked, the seven packages are installed together on a clean system and checked, then removed (the checks are in in-container.sh).
-# Environment variable: PINSHUO_RPM_IMAGE sets the test image name (default pinshuo-rpm-test).
+# Output: packaging/dist/rpm/*.rpm and *.src.rpm. After the build, the file list and dependencies are checked, the eight packages are installed together on a clean system and checked, then removed (the checks are in in-container.sh).
+# Environment variable: PINSHUO_RPM_IMAGE sets the test image name (default pinshuo-rpm-test, tagged with a hash of the Containerfile so a changed dependency list builds a new image).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -27,7 +27,7 @@ dist=$root/packaging/dist
 mkdir -p "$dist/rpm"
 "$root/packaging/make-source.sh" --version "$version" --outdir "$dist"
 
-image=${PINSHUO_RPM_IMAGE:-pinshuo-rpm-test}
+image=${PINSHUO_RPM_IMAGE:-pinshuo-rpm-test:$(sha256sum "$root/packaging/rpm/Containerfile" | cut -c1-12)}
 podman image exists "$image" || podman build --network=host -t "$image" -f "$root/packaging/rpm/Containerfile" "$root/packaging/rpm"
 
 # --network=none: like COPR's rpm build, it must build without network access.

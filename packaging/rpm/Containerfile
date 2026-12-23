@@ -1,5 +1,5 @@
 # RPM build and test image: Fedora 45, with the spec's build dependencies installed (development packages for fcitx5, IBus, Qt 6 and layer-shell-qt, and Rust),
-# plus ibus and dbus for the install checks. Build with packaging/rpm/build-rpm.sh, which does it all.
+# plus ibus and dbus for the install checks, and librime with its two plugins and systemd for pinshuo-services (installed with the rest; the run has no network). Build with packaging/rpm/build-rpm.sh, which does it all.
 FROM registry.fedoraproject.org/fedora:45
 # package-cache: nas-fedora. The Fedora package mirror cache on the NAS (Nexus fedora-proxy; see localcool/references/intranet-cache.md):
 # defaults to auto, which enables it only when the NAS is reachable (3-second probe; skipped automatically outside the LAN and in CI, and no LAN address is left in the image); --build-arg FEDORA_CACHE=on forces it on, off turns it off.
@@ -10,7 +10,8 @@ RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o 
         '[updates]' 'metalink=' 'baseurl=http://192.168.50.148:30451/repository/fedora-proxy/updates/$releasever/Everything/$basearch/ https://dl.fedoraproject.org/pub/fedora/linux/updates/$releasever/Everything/$basearch/' \
         > /etc/dnf/repos.override.d/nas-fedora-proxy.repo; \
     fi
-RUN dnf -y --setopt=retries=10 install --setopt=install_weak_deps=False \
+# zchunk=False: the mirror's zchunk metadata occasionally fails (502, or "Unable to read zchunk lead"); full metadata is used instead, as in backends/wanxiang/Containerfile.
+RUN dnf -y --setopt=retries=10 --setopt=zchunk=False install --setopt=install_weak_deps=False \
         rpm-build \
         cmake \
         ninja-build \
@@ -32,5 +33,11 @@ RUN dnf -y --setopt=retries=10 install --setopt=install_weak_deps=False \
         layer-shell-qt-devel \
         mesa-libGL-devel \
         libxkbcommon-devel \
+        librime-devel \
+        librime \
+        librime-lua \
+        librime-octagram \
+        systemd \
+        systemd-rpm-macros \
     && dnf clean all \
     && rm -rf /var/cache/dnf /var/cache/libdnf5

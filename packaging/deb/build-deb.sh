@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the seven debs in a Debian 13 container (fcitx5 and IBus each have three: common, pinyin, voice; plus pinshuo-ui), check them, then install and remove them.
+# Build the eight debs in a Debian 13 container (fcitx5 and IBus each have three: common, pinyin, voice; plus pinshuo-ui and pinshuo-services), check them, then install and remove them.
 # The host only needs podman; the container needs the network (rustup, cargo dependencies).
 #
 #   packaging/deb/build-deb.sh [--version X.Y.Z] [--revision N]
@@ -37,8 +37,8 @@ set -euo pipefail
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends build-essential debhelper cmake ninja-build pkg-config \
     libfcitx5core-dev libibus-1.0-dev libglib2.0-dev \
-    qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools qt6-wayland-dev libgl-dev libxkbcommon-dev liblayershellqtinterface-dev libwayland-dev \
-    fakeroot ca-certificates curl fcitx5 ibus dbus dbus-daemon >/dev/null
+    qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools qt6-wayland-dev libgl-dev libxkbcommon-dev liblayershellqtinterface-dev libwayland-dev librime-dev \
+    fakeroot ca-certificates curl fcitx5 ibus dbus dbus-daemon systemd >/dev/null
 # Stable Rust: the distribution's own is too old (tonic's dependencies need a newer compiler; glib-rs needs 1.92 or newer).
 # Downloads occasionally time out: retry a few times, and leave the reason when it fails.
 for try in 1 2 3 4; do
@@ -61,7 +61,7 @@ dpkg-buildpackage -b -uc -us >/tmp/build.log 2>&1 || { tail -60 /tmp/build.log; 
 grep -E "dpkg-shlibdeps|warning" /tmp/build.log | head -10 || true
 cd ..
 ls -l *.deb
-[ "$(ls -1 *.deb | wc -l)" = 7 ] && echo "PASS exactly seven packages" || { echo "FAIL expected seven .deb files"; exit 1; }
+[ "$(ls -1 *.deb | wc -l)" = 8 ] && echo "PASS exactly eight packages" || { echo "FAIL expected eight .deb files"; exit 1; }
 cp pinshuo-*.deb /dist/deb/
 
 triplet=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
@@ -91,6 +91,17 @@ check_deb pinshuo-ibus-pinyin $IBUS_COMP/pinshuo.xml
 check_deb pinshuo-ibus-voice $IBUS_COMP/pinshuo-voice.xml
 check_deb pinshuo-ui /usr/bin/pinshuo-ui $ICONS/pinshuo-ui.svg /usr/share/applications/pinshuo-ui.desktop \
     /usr/share/doc/pinshuo-ui/LICENSE /usr/share/doc/pinshuo-ui/NOTICE /usr/share/doc/pinshuo-ui/THIRD-PARTY-NOTICES.md
+SVC=/usr/libexec/pinshuo
+UNITS=/usr/lib/systemd/user
+check_deb pinshuo-services $SVC/pinshuo-gateway $SVC/pinshuo-backend-wanxiang $SVC/pinshuo-init $SVC/pinshuo-healthcheck \
+    $UNITS/pinshuo-gateway.service $UNITS/pinshuo-wanxiang.service
+svc_deps=$(dpkg-deb -f pinshuo-services_*.deb Depends)
+for d in librime1 librime-plugin-lua librime-plugin-octagram; do
+    echo "$svc_deps" | grep -q "$d" && echo "PASS pinshuo-services depends on $d" || { echo "FAIL pinshuo-services does not depend on $d: $svc_deps"; exit 1; }
+done
+! echo "$svc_deps" | grep -Eq "pinshuo-|qt6|libqt|fcitx5|ibus" && echo "PASS pinshuo-services depends on no frontend, Qt or input method framework" || { echo "FAIL pinshuo-services dependency: $svc_deps"; exit 1; }
+# The user units must not be enabled for everyone at install time (debian/rules turns dh_installsystemduser off).
+! dpkg-deb --ctrl-tarfile pinshuo-services_*.deb | tar -xO 2>/dev/null | grep -q "deb-systemd-helper" && echo "PASS pinshuo-services enables nothing at install time" || { echo "FAIL pinshuo-services maintainer scripts touch systemd"; exit 1; }
 
 for f in fcitx5 ibus; do
     for c in pinyin voice; do
@@ -113,13 +124,13 @@ apt-get install -y -qq /build/pinshuo-fcitx5-pinyin_*.deb >/dev/null
 apt-get remove -y -qq pinshuo-fcitx5-pinyin pinshuo-fcitx5-voice pinshuo-fcitx5-common >/dev/null
 ! ls $LIB/libpinshuo* >/dev/null 2>&1 && echo "PASS fcitx5 packages removed cleanly"
 
-# All seven packages installed together (they must not conflict; pinshuo.svg is owned only by fcitx5's common).
+# All eight packages installed together (they must not conflict; pinshuo.svg is owned only by fcitx5's common).
 apt-get install -y -qq /build/pinshuo-*.deb >/dev/null
 core=$LIB/libpinshuo_fcitx5_core.so
 nm -D --defined-only $core | grep -q " pinshuo_core_acquire\$" && echo "PASS core exports the C ABI"
 ! nm -D --defined-only $core | grep -q " pinshuo_test_" && echo "PASS no test hooks shipped"
 eng=/usr/libexec/ibus-engine-pinshuo
-for f in $LIB/libpinshuo.so $LIB/libpinshuo-voice.so $core $eng /usr/bin/pinshuo-ui; do
+for f in $LIB/libpinshuo.so $LIB/libpinshuo-voice.so $core $eng /usr/bin/pinshuo-ui $SVC/pinshuo-gateway $SVC/pinshuo-backend-wanxiang $SVC/pinshuo-init $SVC/pinshuo-healthcheck; do
     ! ldd "$f" | grep -q "not found" || { echo "FAIL unresolved library in $f"; ldd "$f"; exit 1; }
 done
 echo "PASS libraries resolve"
@@ -127,6 +138,14 @@ echo "PASS libraries resolve"
 grep -q "<exec>$eng --engine pinshuo --ibus</exec>" $IBUS_COMP/pinshuo.xml && echo "PASS component exec path"
 icon=$(sed -n 's#.*<icon>\(.*\)</icon>.*#\1#p' $IBUS_COMP/pinshuo.xml)
 [ -f "$icon" ] && echo "PASS component icon exists: $icon" || { echo "FAIL component icon '$icon' missing"; exit 1; }
+# pinshuo-services: the backend was built with librime (build.rs quietly drops the engine without the header), the programs run, and the units are valid.
+ldd $SVC/pinshuo-backend-wanxiang | grep -q "librime.so" && echo "PASS the Wanxiang backend links librime" || { echo "FAIL the Wanxiang backend does not link librime"; exit 1; }
+for b in pinshuo-gateway pinshuo-backend-wanxiang; do
+    $SVC/$b --help >/dev/null && echo "PASS $b --help runs" || { echo "FAIL $b --help"; exit 1; }
+done
+$SVC/pinshuo-init -- /usr/bin/true && ! $SVC/pinshuo-init -- /usr/bin/false && echo "PASS pinshuo-init passes on the exit code" || { echo "FAIL pinshuo-init"; exit 1; }
+# The user manager that verify sets up needs a runtime directory; the container has none yet at this point.
+XDG_RUNTIME_DIR=$(mktemp -d) systemd-analyze --user verify --man=no $UNITS/pinshuo-gateway.service $UNITS/pinshuo-wanxiang.service && echo "PASS the user units pass systemd-analyze verify" || { echo "FAIL systemd-analyze verify"; exit 1; }
 
 # The real ibus-daemon recognises the two engines from the installed component files.
 export HOME=/root XDG_RUNTIME_DIR=/run/user-test
@@ -144,7 +163,7 @@ QT_QPA_PLATFORM=offscreen timeout 20 pinshuo-ui --version && echo "PASS pinshuo-
 
 apt-get remove -y -qq 'pinshuo-*' >/dev/null
 left=$(dpkg -l 'pinshuo-*' 2>/dev/null | grep "^ii" || true)
-[ -z "$left" ] && [ ! -e $eng ] && [ ! -e /usr/bin/pinshuo-ui ] && ! ls $LIB/libpinshuo* >/dev/null 2>&1 && echo "PASS removed cleanly"
+[ -z "$left" ] && [ ! -e $eng ] && [ ! -e /usr/bin/pinshuo-ui ] && [ ! -e $SVC ] && ! ls $LIB/libpinshuo* $UNITS/pinshuo-* >/dev/null 2>&1 && echo "PASS removed cleanly"
 INNER
 
 podman run --rm --network=host --security-opt label=disable \

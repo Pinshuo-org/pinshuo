@@ -1,0 +1,28 @@
+# Pinshuo Wanxiang pinyin backend as a systemd user service: the container-free "host" mode (decision 0076).
+# Installed by the pinshuo-services package into /usr/lib/systemd/user. The Wanxiang data is not packaged:
+# `pinshuo-install.sh --mode host` downloads it into ~/.local/share/pinshuo/wanxiang (the same directory the container mode mounts)
+# and enables this unit. Without the schema file the unit is skipped instead of failing in a loop.
+# pinshuo-init supervises the backend as in the image (decision 0051) and serves the control socket %t/pinshuo/wanxiang.ctl.
+[Unit]
+Description=Pinshuo Wanxiang pinyin backend (host mode)
+Documentation=https://pinshuo.hagicode.com
+ConditionPathExists=%h/.local/share/pinshuo/wanxiang/wanxiang.schema.yaml
+Before=pinshuo-gateway.service
+
+[Service]
+Type=exec
+ExecStartPre=/usr/bin/mkdir -p -m 0700 %t/pinshuo
+ExecStart=/usr/libexec/pinshuo/pinshuo-init --control auto -- /usr/libexec/pinshuo/pinshuo-backend-wanxiang --listen unix:%t/pinshuo/wanxiang.sock --engine-id wanxiang --schema wanxiang --user-data-dir %h/.local/share/pinshuo/wanxiang
+# The same environment as the image (backends/wanxiang/Containerfile and pinshuo-install.sh): resource reports cover the data directory, and automatic phrase learning is off.
+Environment=PINSHUO_RESOURCE_DISK_DIRS=%h/.local/share/pinshuo/wanxiang
+Environment=PINSHUO_WANXIANG_AUTO_PHRASE=false
+KillSignal=SIGINT
+Restart=on-failure
+RestartSec=2
+# Same limit as the container mode default (PINSHUO_BACKEND_MEMORY, 1536m).
+MemoryMax=1536M
+MemorySwapMax=0
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

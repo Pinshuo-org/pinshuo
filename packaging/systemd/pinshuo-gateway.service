@@ -1,0 +1,27 @@
+# Pinshuo Gateway as a systemd user service: the container-free "host" mode (decision 0076).
+# Installed by the pinshuo-services package into /usr/lib/systemd/user. It does nothing until the host-mode configuration exists:
+# `pinshuo-install.sh --mode host` writes %E/pinshuo-install/gateway-host.toml (listen on %t/pinshuo/gateway.sock, discover %t/pinshuo,
+# discover_hosting = "process") and enables this unit together with pinshuo-wanxiang.service. Only one mode runs at a time.
+[Unit]
+Description=Pinshuo Gateway (host mode)
+Documentation=https://pinshuo.hagicode.com
+ConditionPathExists=%E/pinshuo-install/gateway-host.toml
+
+[Service]
+Type=exec
+# The socket directory is shared with the backends; mkdir -p keeps an existing one as it is.
+ExecStartPre=/usr/bin/mkdir -p -m 0700 %t/pinshuo
+ExecStart=/usr/libexec/pinshuo/pinshuo-gateway --config %E/pinshuo-install/gateway-host.toml
+# The Gateway refuses to bind when its socket path exists, so a socket left by a crash is removed after every stop.
+ExecStopPost=-/usr/bin/rm -f %t/pinshuo/gateway.sock
+# Same stop signal as the container (pinshuo-install.sh runs it with --stop-signal SIGINT).
+KillSignal=SIGINT
+Restart=on-failure
+RestartSec=2
+# Same limit as the container mode default (PINSHUO_GATEWAY_MEMORY, 256m); a user unit may change it with a drop-in.
+MemoryMax=256M
+MemorySwapMax=0
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

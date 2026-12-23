@@ -5,7 +5,8 @@ Maintainer: Pinshuo-org <noreply@pinshuo.hagicode.com>
 # The Rust toolchain (cargo) is not listed here: the distribution's version is too old, so the build on Debian 13 uses stable installed by rustup (debian/rules checks that cargo is present).
 # The PPA source package gets cargo (>= 1.92) added to its copy by packaging/deb/build-ppa-source.sh.
 # fcitx5 needs 5.1.9 or newer (the interfaces the source uses); Debian 13 has 5.1.12.
-# The last group is the build dependencies of pinshuo-ui (Rust + cxx-qt + Qt Quick), consistent with frontends/ui/Containerfile.debian.
+# The second-to-last group is the build dependencies of pinshuo-ui (Rust + cxx-qt + Qt Quick), consistent with frontends/ui/Containerfile.debian.
+# librime-dev is for the Wanxiang backend in pinshuo-services: without the header its build.rs quietly builds a backend with no engine (build-deb.sh checks the link).
 Build-Depends: debhelper-compat (= 13),
                cmake,
                ninja-build,
@@ -22,6 +23,7 @@ Build-Depends: debhelper-compat (= 13),
                libxkbcommon-dev,
                liblayershellqtinterface-dev,
                libwayland-dev,
+               librime-dev,
 Standards-Version: 4.7.0
 Homepage: https://github.com/Pinshuo-org/pinshuo
 Rules-Requires-Root: no
@@ -90,3 +92,14 @@ Description: Pinshuo UI helper: candidate card and voice panel
  Optional: without it the pinyin and voice frontends fall back to the input
  method framework's own candidate window and preedit. Started on demand by
  the fcitx5 and IBus frontends.
+
+Package: pinshuo-services
+Architecture: amd64 arm64
+# The Wanxiang scheme loads the Lua and octagram plugins at run time; shlibs only finds librime itself.
+Depends: ${shlibs:Depends}, ${misc:Depends}, librime-plugin-lua, librime-plugin-octagram
+Description: Pinshuo Gateway and Wanxiang pinyin backend as systemd user services
+ The container-free host mode of Pinshuo on Linux: the Gateway, the Wanxiang
+ pinyin backend, its supervisor pinshuo-init and pinshuo-healthcheck, with two
+ systemd user units. Pinyin only; voice still needs the container mode. The
+ Wanxiang scheme data is not included: pinshuo-install.sh --mode host
+ downloads it, writes the Gateway configuration and enables the units.
