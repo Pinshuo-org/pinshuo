@@ -2,6 +2,8 @@ target/
 build/
 # Release packaging output (source tarballs, vendor directories, build results of each package manager).
 /packaging/dist/
+# macOS bundle and package output (frontends/macos/scripts/bundle.sh, build-pkg.sh).
+/frontends/macos/dist/
 
 # Source code of externally adapted backends lives in other repositories, not in this one.
 /backends/sogou/

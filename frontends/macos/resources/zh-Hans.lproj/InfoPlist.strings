@@ -1,0 +1,5 @@
+/* 系统设置 → 键盘 → 输入法 和输入法菜单里显示的名字。 */
+CFBundleName = "拼说";
+CFBundleDisplayName = "拼说";
+"com.hagicode.inputmethod.Pinshuo" = "拼说";
+"com.hagicode.inputmethod.Pinshuo.Pinyin" = "拼说拼音";

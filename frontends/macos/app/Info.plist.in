@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Template for Pinshuo.app/Contents/Info.plist; scripts/bundle.sh replaces @VERSION@. The bundle id must contain ".inputmethod." for macOS to load it
+     as an input method; InputMethodServerControllerClass must match CONTROLLER_CLASS in app/src/mac/mod.rs. -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>pinshuo-macos</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.hagicode.inputmethod.Pinshuo</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Pinshuo</string>
+	<key>CFBundleDisplayName</key>
+	<string>Pinshuo</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>CFBundleIconFile</key>
+	<string>Pinshuo</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>12.0</string>
+	<key>LSBackgroundOnly</key>
+	<true/>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>Apache-2.0</string>
+	<key>InputMethodConnectionName</key>
+	<string>Pinshuo_1_Connection</string>
+	<key>InputMethodServerControllerClass</key>
+	<string>PinshuoInputController</string>
+	<key>TISInputSourceID</key>
+	<string>com.hagicode.inputmethod.Pinshuo</string>
+	<key>TISIntendedLanguage</key>
+	<string>zh-Hans</string>
+	<key>tsInputMethodCharacterRepertoireKey</key>
+	<array>
+		<string>Hans</string>
+	</array>
+	<key>tsInputMethodIconFileKey</key>
+	<string>pinshuo.tiff</string>
+	<key>ComponentInputModeDict</key>
+	<dict>
+		<key>tsInputModeListKey</key>
+		<dict>
+			<key>com.hagicode.inputmethod.Pinshuo.Pinyin</key>
+			<dict>
+				<key>TISInputSourceID</key>
+				<string>com.hagicode.inputmethod.Pinshuo.Pinyin</string>
+				<key>TISIntendedLanguage</key>
+				<string>zh-Hans</string>
+				<key>tsInputModeScriptKey</key>
+				<string>smSimpChinese</string>
+				<key>tsInputModePrimaryInScriptKey</key>
+				<true/>
+				<key>tsInputModeIsVisibleKey</key>
+				<true/>
+				<key>tsInputModeDefaultStateKey</key>
+				<true/>
+				<key>tsInputModeCharacterRepertoireKey</key>
+				<array>
+					<string>Hans</string>
+				</array>
+				<key>tsInputModeMenuIconFileKey</key>
+				<string>pinshuo.tiff</string>
+				<key>tsInputModeAlternateMenuIconFileKey</key>
+				<string>pinshuo.tiff</string>
+				<key>tsInputModePaletteIconFileKey</key>
+				<string>pinshuo.tiff</string>
+			</dict>
+		</dict>
+		<key>tsVisibleInputModeOrderedArrayKey</key>
+		<array>
+			<string>com.hagicode.inputmethod.Pinshuo.Pinyin</string>
+		</array>
+	</dict>
+</dict>
+</plist>

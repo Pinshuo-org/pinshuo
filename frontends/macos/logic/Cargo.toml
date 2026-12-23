@@ -1,0 +1,19 @@
+[package]
+name = "pinshuo-macos-logic"
+description = "Platform-independent part of the macOS frontend (decision 0074): key translation, marked text and candidate list, main-thread scheduling, the per-client engine on top of the frontend core."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+pinshuo-frontend-core = { path = "../../core" }
+
+[dev-dependencies]
+# The fake Gateway and test helpers of frontends/core are reused by path (tests/common.rs), so they need the same crates.
+pinshuo-proto = { path = "../../../crates/pinshuo-proto" }
+pinshuo-symbols = { path = "../../../crates/pinshuo-symbols" }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+tonic = "0.14"
+tempfile = "3"

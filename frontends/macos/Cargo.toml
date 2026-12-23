@@ -1,0 +1,19 @@
+# macOS frontend (decision 0074): one InputMethodKit process in Rust that links the frontend core.
+# Standalone workspace, like frontends/tsf and frontends/ui: the app crate only makes sense on macOS, and the root workspace's `cargo build --workspace` must pass on Linux.
+# `logic` is platform-independent and tested on Linux; `app` is the IMK glue (macOS-only dependencies, a stub `main` elsewhere).
+[workspace]
+resolver = "2"
+members = ["logic", "app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[profile.release]
+# The IMK server is its own process: a panic only takes Pinshuo down, and macOS restarts it on the next key. Keep unwind so the glue can catch panics at the Objective-C boundary.
+panic = "unwind"
+opt-level = "s"
+lto = true
+strip = true

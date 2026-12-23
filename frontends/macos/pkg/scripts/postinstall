@@ -1,0 +1,13 @@
+#!/bin/sh
+# Runs as root after Pinshuo.app is in /Library/Input Methods. Input sources are registered per user and only inside the user's login session,
+# so the registration runs as the console user through `launchctl asuser`. A failure here does not fail the install: the user can still add
+# Pinshuo in System Settings → Keyboard → Input Sources (it may need a log out and back in).
+app="/Library/Input Methods/Pinshuo.app"
+user="$(stat -f %Su /dev/console 2>/dev/null || true)"
+case "$user" in
+  ""|root|loginwindow|_mbsetupuser) exit 0 ;;
+esac
+uid="$(id -u "$user" 2>/dev/null || true)"
+[ -n "$uid" ] || exit 0
+launchctl asuser "$uid" sudo -u "$user" "$app/Contents/MacOS/pinshuo-macos" --register "$app" || true
+exit 0
