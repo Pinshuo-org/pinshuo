@@ -75,6 +75,8 @@ podman compose -f deploy/compose.yaml up -d
 | rime-frost | 1.07 GB | 974 MB | 1g → 1536m (the old limit was already at 92%) |
 | qingjian | 274 MB | 228 MB | 512m (unchanged) |
 | libime | 177 MB | 134 MB | 512m (unchanged) |
+| collector | 7 MB | 1 MB | 128m (unchanged; measured 2026-12-22) |
+| records | 73 MB | 55 MB | 128m (unchanged; measured 2026-12-21 to 12-22, anon did not grow over repeated queries; it holds the decisions in memory, so it grows with the amount of events) |
 
 - The observation window only covers since the container last started (a few minutes to two days). Growth over long runs needs re-measuring after a while:
   `for n in $(podman ps --format '{{.Names}}'); do echo $n $(podman exec $n cat /sys/fs/cgroup/memory.peak); done`.
