@@ -33,4 +33,6 @@ RUN dnf -y --setopt=install_weak_deps=False --setopt=ip_resolve=4 --disable-repo
     && { find "$w/i386-windows" -type f -exec i686-w64-mingw32-strip --strip-debug {} + 2>/dev/null || true; } \
     && dnf -y remove mingw64-binutils mingw32-binutils \
     && dnf clean all && rm -rf /var/cache/dnf /var/cache/libdnf5
-ENV HOME=/root WINEPREFIX=/var/lib/pinshuo/prefix WINEDEBUG=-all DISPLAY=:99
+# EGL_LOG_LEVEL=fatal: Xvfb has no DRI3, so Mesa's EGL printed two "MESA-EGL: warning: DRI3 error" lines on every start and software rendering went on anyway;
+# only these warnings are hidden, a fatal EGL error still shows. Takes effect when this base and the backends on it are rebuilt.
+ENV HOME=/root WINEPREFIX=/var/lib/pinshuo/prefix WINEDEBUG=-all DISPLAY=:99 EGL_LOG_LEVEL=fatal
