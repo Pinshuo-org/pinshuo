@@ -273,7 +273,7 @@ cmd_pull() {
 
 cmd_build() {
   need_runtime
-  [ -n "$SELF" ] && [ -f "$SELF" ] || die "build must run from deploy/macos/pinshuo-install.sh in the repo."
+  if [ -z "$SELF" ] || [ ! -f "$SELF" ]; then die "build must run from deploy/macos/pinshuo-install.sh in the repo."; fi
   local repo
   repo=$(cd -- "$(dirname -- "$SELF")/../.." && pwd)
   if [ ! -f "$repo/gateway/Containerfile" ] || [ ! -f "$repo/backends/wanxiang/Containerfile" ]; then
