@@ -7,7 +7,7 @@ Decision: [0076](../decisions/0076-host-services-minimal-edition.md). Updated 20
 | Item | State |
 | --- | --- |
 | Decision record | Accepted 2026-12-22 |
-| `pinshuo-resources` reads its cgroup from `/proc/self/cgroup` (item 8) | Not started |
+| `pinshuo-resources` reads its cgroup from `/proc/self/cgroup` (item 8) | Done 2026-12-22, with tests for a container (`0::/`), a user unit, cgroup v1 and host paths seen from a container. On this machine the old code read `/sys/fs/cgroup` of the whole machine: CPU of every process, and memory and pids 0 because the root has no `memory.current` or `pids.current` |
 | User units `pinshuo-gateway.service`, `pinshuo-wanxiang.service` (item 3) | Not started |
 | Sub-package `pinshuo-services` in `pinshuo.spec`, `debian/control` and an AUR PKGBUILD (item 4) | Not started |
 | `release.yml` `linux` matrix entry, `.release/assets.expect` lines (item 4) | Not started |

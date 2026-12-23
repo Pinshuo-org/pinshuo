@@ -1,7 +1,10 @@
 //! The backend reads its own resource usage for the health check's `resources` (decision 0026, feature `resource-usage`).
 //!
-//! It reads the container's own cgroup (v2): inside the container `/sys/fs/cgroup` is its own level, so no podman socket is needed,
-//! and no privileges either. For cgroup v1, when the file cannot be read, or when not running in a container, the corresponding fields are filled with 0, meaning "unknown".
+//! It reads the process's own cgroup (v2), found from the `0::<path>` line of `/proc/self/cgroup` under `/sys/fs/cgroup`: inside a container
+//! with its own cgroup namespace the path is `/`, so this is `/sys/fs/cgroup` itself; under a systemd unit on the host (decision 0076) it is the
+//! unit's own directory, not the root of the whole machine. No podman socket and no privileges are needed. When the path cannot be found or does not exist
+//! under `/sys/fs/cgroup` (for example a container that sees the host's cgroup paths), `/sys/fs/cgroup` is used as before.
+//! For cgroup v1, or when a file cannot be read, the corresponding fields are filled with 0, meaning "unknown".
 //!
 //! The size of the data directory is measured by a background thread every [`DISK_REFRESH`]; the health check only reads the cache. Walking a large directory takes hundreds of milliseconds,
 //! so it must not run in the health check that runs once a second, let alone block the async runtime.
@@ -25,6 +28,7 @@ const MAX_ENTRIES: u64 = 500_000;
 
 const ENV_DISK_DIRS: &str = "PINSHUO_RESOURCE_DISK_DIRS";
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
+const PROC_SELF_CGROUP: &str = "/proc/self/cgroup";
 
 /// Handle for reading resource usage. Cloning is cheap; the background thread is started by the first instance created and ends when the process exits.
 #[derive(Clone)]
@@ -34,12 +38,13 @@ pub struct ResourceReader {
 }
 
 impl ResourceReader {
-    /// Reads this container's cgroup; data directories come from the environment variable `PINSHUO_RESOURCE_DISK_DIRS`.
+    /// Reads this process's own cgroup (see the module notes); data directories come from the environment variable `PINSHUO_RESOURCE_DISK_DIRS`.
     pub fn from_env() -> Self {
         let dirs = std::env::var(ENV_DISK_DIRS)
             .map(|value| parse_dirs(&value))
             .unwrap_or_default();
-        Self::new(CGROUP_ROOT, dirs)
+        let membership = fs::read_to_string(PROC_SELF_CGROUP).unwrap_or_default();
+        Self::new(own_cgroup(Path::new(CGROUP_ROOT), &membership), dirs)
     }
 
     /// Specifies the cgroup directory and the data directories to measure. A background thread starts if the directories are non-empty.
@@ -73,6 +78,24 @@ impl ResourceReader {
             pids: read_u64(&self.cgroup.join("pids.current")).min(u32::MAX as u64) as u32,
             disk_bytes: self.disk.load(Ordering::Relaxed),
         }
+    }
+}
+
+/// The process's own cgroup v2 directory: the path of the `0::<path>` line of `/proc/self/cgroup`, under `root`.
+/// `/`, no such line (cgroup v1), a path with `..`, or a directory that does not exist under `root` all give `root`.
+fn own_cgroup(root: &Path, membership: &str) -> PathBuf {
+    let Some(path) = membership.lines().find_map(|line| line.strip_prefix("0::")) else {
+        return root.to_path_buf();
+    };
+    let relative = path.trim().trim_start_matches('/');
+    if relative.is_empty() || relative.split('/').any(|part| part == "..") {
+        return root.to_path_buf();
+    }
+    let dir = root.join(relative);
+    if dir.is_dir() {
+        dir
+    } else {
+        root.to_path_buf()
     }
 }
 
@@ -206,6 +229,49 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(reader.read().disk_bytes, 3000);
+    }
+
+    #[test]
+    fn container_namespace_uses_the_root() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(own_cgroup(root.path(), "0::/\n"), root.path());
+    }
+
+    #[test]
+    fn systemd_unit_uses_its_own_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let unit =
+            "user.slice/user-1000.slice/user@1000.service/app.slice/pinshuo-wanxiang.service";
+        fs::create_dir_all(root.path().join(unit)).unwrap();
+        fake_cgroup(&root.path().join(unit));
+        let membership = format!("0::/{unit}\n");
+        let dir = own_cgroup(root.path(), &membership);
+        assert_eq!(dir, root.path().join(unit));
+        assert_eq!(ResourceReader::new(dir, vec![]).read().pids, 17);
+    }
+
+    #[test]
+    fn unknown_or_odd_paths_fall_back_to_the_root() {
+        let root = tempfile::tempdir().unwrap();
+        // A container without its own cgroup namespace sees the host's path, which is not under its /sys/fs/cgroup.
+        assert_eq!(
+            own_cgroup(root.path(), "0::/machine.slice/libpod-abc.scope\n"),
+            root.path()
+        );
+        // cgroup v1 only: no `0::` line.
+        assert_eq!(
+            own_cgroup(
+                root.path(),
+                "12:pids:/user.slice\n1:name=systemd:/user.slice\n"
+            ),
+            root.path()
+        );
+        assert_eq!(own_cgroup(root.path(), ""), root.path());
+        fs::create_dir(root.path().join("a")).unwrap();
+        assert_eq!(
+            own_cgroup(&root.path().join("a"), "0::/../a\n"),
+            root.path().join("a")
+        );
     }
 
     #[test]
