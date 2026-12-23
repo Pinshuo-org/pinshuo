@@ -2,7 +2,7 @@
 #   Linux    fcitx5, IBus and the UI helper process, each as RPM (Fedora container) and DEB (Debian 13 container)
 #   Windows  TSF frontend (DLL + proxy process), cross-compiled for x86_64 on Linux with cargo-xwin (only x86_64 is published);
 #            the UI helper process (pinshuo-ui.exe, Rust + Qt Quick) can only be built on Windows; the windows-ui step uses windeployqt to collect the Qt libraries and puts them in the same zip; the NSIS installer (pinshuo-windows-x86_64-setup.exe) is produced too
-#   macOS    IMK input method (frontends/macos, decision 0074) on a macos-14 runner: tests, universal .app (arm64 + x86_64), unsigned .pkg
+#   macOS    IMK input method (frontends/macos, decision 0074) on a macos-15 runner: tests, universal .app (arm64 + x86_64), unsigned .pkg
 #
 # Build only: packages are kept as workflow artifacts (14 days) to catch build failures before merging; nothing is published.
 # Publishing (GitHub Release, container images, COPR/AUR/APT/PPA) all happens in release.yml through pinshuo-release-kit; the package version comes from the tag.
@@ -203,7 +203,7 @@ jobs:
   # Signed ad hoc and unsigned here; release.yml signs and notarizes when the macOS secrets are set.
   macos:
     if: github.server_url == 'https://github.com'
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 60
     defaults:
       run:

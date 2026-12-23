@@ -3,7 +3,7 @@
 An InputMethodKit (IMK) input method in Rust that links `frontends/core` directly (decision [0074](../../docs/decisions/0074-macos-frontend.md), plan [0074](../../docs/plans/0074-macos-frontend.md)).
 First version: pinyin only, with the system candidate window (`IMKCandidates`). The Gateway and the Wanxiang backend run in containers (`deploy/macos/pinshuo-install.sh`), and the app reaches the Gateway over loopback TCP.
 
-**Not yet run on a Mac.** The logic is tested on Linux against the fake Gateway. The IMK glue is type-checked for `aarch64-apple-darwin` and `x86_64-apple-darwin`. CI on `macos-14` links it and builds the bundle and the package. Nobody has typed with it yet.
+**Not yet run on a Mac.** The logic is tested on Linux against the fake Gateway. The IMK glue is type-checked for `aarch64-apple-darwin` and `x86_64-apple-darwin`. CI on `macos-15` links it and builds the bundle and the package. Nobody has typed with it yet.
 
 ## Layout
 

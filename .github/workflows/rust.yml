@@ -42,7 +42,7 @@ jobs:
         run: cargo test --locked -p pinshuo-backend-fake -p pinshuo-backend-asr -p pinshuo-backend-wanxiang
       - name: Frontend core, symbol conversion and the inline hook chain
         run: cargo test --locked -p pinshuo-frontend-core -p pinshuo-symbols -p pinshuo-chain
-      # frontends/macos is its own workspace; its logic crate (key routing, marked text, the engine against a fake Gateway) has no macOS dependency. The IMK glue is built in frontends.yml on macos-14.
+      # frontends/macos is its own workspace; its logic crate (key routing, marked text, the engine against a fake Gateway) has no macOS dependency. The IMK glue is built in frontends.yml on macos-15.
       - name: macOS frontend logic
         working-directory: frontends/macos
         run: cargo test --locked -p pinshuo-macos-logic

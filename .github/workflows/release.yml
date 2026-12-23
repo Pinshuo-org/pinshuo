@@ -234,7 +234,7 @@ jobs:
   #   PINSHUO_MACOS_SIGN_IDENTITY and PINSHUO_MACOS_INSTALLER_IDENTITY (the identity names), and APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD for notarytool.
   macos:
     needs: prepare
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 60
     permissions:
       contents: read
