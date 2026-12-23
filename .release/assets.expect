@@ -15,6 +15,7 @@ regex   | IBus common RPM   | ^pinshuo-ibus-common-{version_re}-[0-9]+[.]x86_64[
 regex   | IBus pinyin RPM   | ^pinshuo-ibus-pinyin-{version_re}-[0-9]+[.]x86_64[.]rpm$
 regex   | IBus voice RPM    | ^pinshuo-ibus-voice-{version_re}-[0-9]+[.]x86_64[.]rpm$
 regex   | ui RPM            | ^pinshuo-ui-{version_re}-[0-9]+[.]x86_64[.]rpm$
+regex   | services RPM      | ^pinshuo-services-{version_re}-[0-9]+[.]fc[0-9]+[.]x86_64[.]rpm$
 regex   | fcitx5 common deb | ^pinshuo-fcitx5-common_{version_re}-[0-9]+_amd64[.]deb$
 regex   | fcitx5 pinyin deb | ^pinshuo-fcitx5-pinyin_{version_re}-[0-9]+_amd64[.]deb$
 regex   | fcitx5 voice deb  | ^pinshuo-fcitx5-voice_{version_re}-[0-9]+_amd64[.]deb$
@@ -22,3 +23,4 @@ regex   | IBus common deb   | ^pinshuo-ibus-common_{version_re}-[0-9]+_amd64[.]d
 regex   | IBus pinyin deb   | ^pinshuo-ibus-pinyin_{version_re}-[0-9]+_amd64[.]deb$
 regex   | IBus voice deb    | ^pinshuo-ibus-voice_{version_re}-[0-9]+_amd64[.]deb$
 regex   | ui deb            | ^pinshuo-ui_{version_re}-[0-9]+_amd64[.]deb$
+regex   | services deb      | ^pinshuo-services_{version_re}-[0-9]+_amd64[.]deb$
