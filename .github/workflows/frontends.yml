@@ -2,7 +2,7 @@
 #   Linux    fcitx5, IBus and the UI helper process, each as RPM (Fedora container) and DEB (Debian 13 container)
 #   Windows  TSF frontend (DLL + proxy process), cross-compiled for x86_64 on Linux with cargo-xwin (only x86_64 is published);
 #            the UI helper process (pinshuo-ui.exe, Rust + Qt Quick) can only be built on Windows; the windows-ui step uses windeployqt to collect the Qt libraries and puts them in the same zip; the NSIS installer (pinshuo-windows-x86_64-setup.exe) is produced too
-#   macOS    frontend not implemented yet (frontends/macos is planned); add it here when it exists
+#   macOS    IMK input method (frontends/macos, decision 0074) on a macos-14 runner: tests, universal .app (arm64 + x86_64), unsigned .pkg
 #
 # Build only: packages are kept as workflow artifacts (14 days) to catch build failures before merging; nothing is published.
 # Publishing (GitHub Release, container images, COPR/AUR/APT/PPA) all happens in release.yml through pinshuo-release-kit; the package version comes from the tag.
@@ -196,5 +196,51 @@ jobs:
           path: |
             frontends/tsf/pinshuo-windows-${{ matrix.arch }}.zip
             frontends/tsf/pinshuo-windows-${{ matrix.arch }}-setup.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  # macOS frontend (decision 0074). The logic crate is also tested on Linux; only this job links the IMK glue and builds the bundle and the package.
+  # Signed ad hoc and unsigned here; release.yml signs and notarizes when the macOS secrets are set.
+  macos:
+    if: github.server_url == 'https://github.com'
+    runs-on: macos-14
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: frontends/macos
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: frontends/macos
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: App bundle (scripts/bundle.sh)
+        run: |
+          scripts/bundle.sh --arch universal --out dist
+          lipo -info dist/Pinshuo.app/Contents/MacOS/pinshuo-macos
+          dist/Pinshuo.app/Contents/MacOS/pinshuo-macos --version
+          plutil -lint dist/Pinshuo.app/Contents/Info.plist
+          codesign --verify --deep --strict dist/Pinshuo.app
+
+      - name: Package (scripts/build-pkg.sh)
+        run: |
+          scripts/build-pkg.sh --app dist/Pinshuo.app --out dist/pinshuo-macos-universal.pkg
+          pkgutil --payload-files dist/pinshuo-macos-universal.pkg | head -20
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-universal
+          path: frontends/macos/dist/pinshuo-macos-universal.pkg
           if-no-files-found: error
           retention-days: 14

@@ -1,5 +1,7 @@
 # Build the service containers: the Gateway and each backend. Pushes to the main branch build and publish to GHCR (latest and commit tags);
 # pull requests only build and do not push, to catch build failures before merging.
+# The Gateway and the wanxiang backend are multi-arch (linux/amd64 and linux/arm64, ADR 0074 item 6): each architecture is built natively on its own runner (ubuntu-24.04 and ubuntu-24.04-arm, no QEMU),
+# pushed by digest, and the two digests are joined into one manifest list under the usual tags by the manifest job. The other images stay linux/amd64.
 # Versioned release images are built and pushed by the images task of release.yml through pinshuo-release-kit (manifest .release/images.conf); tags are not handled here.
 #
 # Backends not built or published in CI: commercially licensed input methods, sogou (Sogou), xunfei (iFlytek) and doubao (Doubao).
@@ -43,8 +45,9 @@ jobs:
   images:
     # Runs on GitHub only: the repository's relay (Gitea) reads the same directory, but has no GHCR.
     if: github.server_url == 'https://github.com'
-    name: ${{ matrix.name }}
-    runs-on: ubuntu-24.04
+    name: ${{ matrix.name }} (${{ matrix.arch }})
+    # arm64 is built on the native arm64 runner (free for public repositories); multi: true entries are pushed by digest and joined by the manifest job.
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 90
     permissions:
       contents: read
@@ -54,24 +57,42 @@ jobs:
       matrix:
         include:
           - name: gateway
+            arch: amd64
+            multi: true
+            image: pinshuo-gateway
+            file: gateway/Containerfile
+          - name: gateway
+            arch: arm64
+            multi: true
             image: pinshuo-gateway
             file: gateway/Containerfile
           - name: wanxiang
+            arch: amd64
+            multi: true
+            image: pinshuo-backend-wanxiang
+            file: backends/wanxiang/Containerfile
+          - name: wanxiang
+            arch: arm64
+            multi: true
             image: pinshuo-backend-wanxiang
             file: backends/wanxiang/Containerfile
           - name: asr-sensevoice
+            arch: amd64
             image: pinshuo-backend-asr-sensevoice
             file: backends/asr/services/Containerfile
             engine: sensevoice
           - name: asr-funasr
+            arch: amd64
             image: pinshuo-backend-asr-funasr
             file: backends/asr/services/Containerfile
             engine: funasr
           - name: asr-qwen
+            arch: amd64
             image: pinshuo-backend-asr-qwen
             file: backends/asr/services/Containerfile
             engine: qwen
           - name: asr-azure
+            arch: amd64
             image: pinshuo-backend-asr-azure
             file: backends/asr/services/Containerfile
             engine: azure
@@ -113,6 +134,7 @@ jobs:
             org.opencontainers.image.licenses=Apache-2.0
 
       - name: Build${{ github.event_name != 'pull_request' && ' and push' || '' }}
+        if: ${{ !matrix.multi }}
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -124,3 +146,118 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,scope=${{ matrix.name }},mode=max
+
+      - name: Build and push by digest (${{ matrix.arch }})
+        if: ${{ matrix.multi && github.event_name != 'pull_request' }}
+        id: build-digest
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          platforms: linux/${{ matrix.arch }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=${{ steps.name.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.name }}-${{ matrix.arch }}
+          cache-to: type=gha,scope=${{ matrix.name }}-${{ matrix.arch }},mode=max
+
+      - name: Record the digest
+        if: ${{ matrix.multi && github.event_name != 'pull_request' }}
+        env:
+          DIGEST: ${{ steps.build-digest.outputs.digest }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/digests"
+          printf '%s\n' "$DIGEST" >"$RUNNER_TEMP/digests/digest"
+
+      - name: Upload the digest
+        if: ${{ matrix.multi && github.event_name != 'pull_request' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.name }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/digest
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Build (pull request, not pushed, ${{ matrix.arch }})
+        if: ${{ matrix.multi && github.event_name == 'pull_request' }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          platforms: linux/${{ matrix.arch }}
+          push: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.name }}-${{ matrix.arch }}
+          cache-to: type=gha,scope=${{ matrix.name }}-${{ matrix.arch }},mode=max
+
+  manifest:
+    # Joins the amd64 and arm64 digests of the multi-arch images into one manifest list under the tags of the images job (main branch only).
+    if: github.server_url == 'https://github.com' && github.event_name != 'pull_request'
+    name: manifest ${{ matrix.name }}
+    needs: images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gateway
+            image: pinshuo-gateway
+          - name: wanxiang
+            image: pinshuo-backend-wanxiang
+    steps:
+      - name: Compute image name
+        id: name
+        run: |
+          # GHCR image names must be all lowercase; the organisation name Pinshuo-org is not.
+          owner=${GITHUB_REPOSITORY_OWNER,,}
+          echo "image=ghcr.io/${owner}/${{ matrix.image }}" >> "$GITHUB_OUTPUT"
+
+      - name: Get the digests
+        uses: actions/download-artifact@v4
+        with:
+          pattern: digest-${{ matrix.name }}-*
+          path: ${{ runner.temp }}/digests
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.name.outputs.image }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=branch
+            type=sha,format=short
+
+      - name: Create the manifest list
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+          DIGESTS_DIR: ${{ runner.temp }}/digests
+          NAME: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          sources=()
+          for f in "$DIGESTS_DIR"/digest-"$NAME"-*/digest; do
+            sources+=("$IMAGE@$(cat "$f")")
+          done
+          [ "${#sources[@]}" = 2 ] || { echo "expected one amd64 and one arm64 digest for $NAME, found ${#sources[@]}" >&2; exit 1; }
+          tags=()
+          while IFS= read -r tag; do
+            if [ -n "$tag" ]; then tags+=(--tag "$tag"); fi
+          done <<<"$TAGS"
+          docker buildx imagetools create "${tags[@]}" "${sources[@]}"
+          docker buildx imagetools inspect "$IMAGE:sha-${GITHUB_SHA:0:7}"

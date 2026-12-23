@@ -8,6 +8,7 @@
 # Assets (<version> comes from the tag):
 #   pinshuo-<version>-windows-x86_64-setup.exe    Windows NSIS installer (TSF frontend plus the UI helper process). No code signing yet.
 #   pinshuo-<version>-windows-x86_64.zip          Windows portable package (same files plus register.ps1).
+#   pinshuo-<version>-macos-universal.pkg         macOS installer (IMK input method, arm64 + x86_64; decision 0074). Signed and notarized only when the macOS secrets are set (see the macos job).
 #   pinshuo-fcitx5-{common,pinyin,voice}-<version>-1.x86_64.rpm   fcitx5 frontend, split by component into three RPMs (built in a Fedora container). Not signed.
 #   pinshuo-ibus-{common,pinyin,voice}-<version>-1.x86_64.rpm     IBus frontend, same as above.
 #   pinshuo-ui-<version>-1.x86_64.rpm             UI helper process (candidate cards, voice panel, floating toolbar, settings panel).
@@ -15,6 +16,7 @@
 #   pinshuo-install.sh                         One-line install script (deploy/pinshuo-install.sh, with DEFAULT_VERSION set to the release version)
 #   pinshuo-install.ps1                        Windows counterpart: starts the Gateway and the Wanxiang backend as containers (deploy/windows/pinshuo-install.ps1, with $DefaultVersion set to the release version; decision 0055).
 #                                              The Windows installer carries the same stamped copy and offers to run it on its finish page.
+#   pinshuo-install-macos.sh                   macOS counterpart: starts the Gateway and the Wanxiang backend as containers (deploy/macos/pinshuo-install.sh, stamped like pinshuo-install.sh).
 #   SHA256SUMS                                 Checksums of all installers and scripts
 # Not part of the release, but pushed to GHCR after it: the images of the Gateway, the wanxiang backend and the four speech backends (list in .release/images.conf).
 #
@@ -225,6 +227,87 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  # macOS frontend (decision 0074): an IMK input method in a universal .app (arm64 + x86_64), wrapped in a .pkg that installs to /Library/Input Methods.
+  # Signing is optional, like the Windows installer: without the secrets the app is signed ad hoc and the package is unsigned (Gatekeeper asks the user to allow it).
+  # To sign and notarize later, set these repository secrets:
+  #   MACOS_CERTIFICATES_P12 (base64 of a .p12 holding the "Developer ID Application" and "Developer ID Installer" identities) and MACOS_CERTIFICATES_PASSWORD,
+  #   PINSHUO_MACOS_SIGN_IDENTITY and PINSHUO_MACOS_INSTALLER_IDENTITY (the identity names), and APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD for notarytool.
+  macos:
+    needs: prepare
+    runs-on: macos-14
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+          persist-credentials: false
+      - name: Get the release tool
+        uses: actions/checkout@v6
+        with:
+          repository: Pinshuo-org/pinshuo-release-kit
+          ref: ${{ env.RELEASE_KIT_REF }}
+          path: .release-kit
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: frontends/macos
+      - name: Import signing certificates
+        env:
+          P12: ${{ secrets.MACOS_CERTIFICATES_P12 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERTIFICATES_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$P12" ]; then echo "::notice::MACOS_CERTIFICATES_P12 not set; the app is signed ad hoc and the package is unsigned"; exit 0; fi
+          keychain="$RUNNER_TEMP/pinshuo.keychain-db"
+          kc_password="$(uuidgen)"
+          security create-keychain -p "$kc_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$kc_password" "$keychain"
+          printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/pinshuo.p12"
+          security import "$RUNNER_TEMP/pinshuo.p12" -k "$keychain" -P "$P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productsign -T /usr/bin/productbuild
+          rm -f "$RUNNER_TEMP/pinshuo.p12"
+          security set-key-partition-list -S apple-tool:,apple: -k "$kc_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+      - name: Test
+        working-directory: frontends/macos
+        run: cargo test --locked
+      # Package versions cannot carry a suffix, so -dev is stripped (same as the Windows installer and the Linux packages).
+      - name: App bundle and package
+        working-directory: frontends/macos
+        env:
+          PINSHUO_VERSION: ${{ needs.prepare.outputs.version }}
+          PINSHUO_MACOS_SIGN_IDENTITY: ${{ secrets.PINSHUO_MACOS_SIGN_IDENTITY }}
+          PINSHUO_MACOS_INSTALLER_IDENTITY: ${{ secrets.PINSHUO_MACOS_INSTALLER_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          export PINSHUO_VERSION="${PINSHUO_VERSION/-dev/}"
+          scripts/bundle.sh --arch universal --out dist
+          lipo -info dist/Pinshuo.app/Contents/MacOS/pinshuo-macos
+          dist/Pinshuo.app/Contents/MacOS/pinshuo-macos --version
+          scripts/build-pkg.sh --app dist/Pinshuo.app --out dist/pinshuo-macos-universal.pkg
+          pkgutil --payload-files dist/pinshuo-macos-universal.pkg | head -20
+      - name: Collect assets
+        run: |
+          set -euo pipefail
+          .release-kit/bin/release collect-assets --dest assets --label "macOS installer" \
+            --rename "pinshuo-${VERSION}-macos-universal.pkg" frontends/macos/dist/pinshuo-macos-universal.pkg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: assets/*
+          retention-days: 7
+          if-no-files-found: error
+
   # fcitx5, IBus and the UI helper process each produce RPMs (Fedora container) and debs (Debian 13 container). Package names, components and file lists are defined by each CMake packaging file
   # (frontends/*/cmake/PinshuoPackaging.cmake, frontends/ui/CMakeLists.txt); the version is passed to package-linux.sh through PINSHUO_VERSION.
   linux:
@@ -327,6 +410,14 @@ jobs:
           out="$(pwsh -NoProfile -File assets/pinshuo-install.ps1 version -DryRun)"
           printf '%s\n' "$out" | head -3
           printf '%s\n' "$out" | grep -qF "default version $VERSION"
+          # The macOS script (decision 0074): starts the same two containers through Docker Desktop, OrbStack or Podman; tested with a fake docker.
+          bash -n deploy/macos/pinshuo-install.sh
+          shellcheck deploy/macos/pinshuo-install.sh deploy/tests/install-macos-dry-run.sh
+          bash deploy/tests/install-macos-dry-run.sh
+          .release-kit/bin/release stamp-version --file deploy/macos/pinshuo-install.sh --out assets/pinshuo-install-macos.sh --version "$VERSION"
+          out="$(bash assets/pinshuo-install-macos.sh version --dry-run)"
+          printf '%s\n' "$out" | head -3
+          printf '%s\n' "$out" | grep -qF "Default script version: $VERSION"
           ls -l assets
       - uses: actions/upload-artifact@v4
         with:
@@ -338,7 +429,7 @@ jobs:
   # Collect the build outputs, generate checksums and attach them to the release. Without a tag this only aggregates; the output stays as workflow artifacts.
   attach:
     name: checksums and attach
-    needs: [prepare, windows, linux, install-script]
+    needs: [prepare, windows, macos, linux, install-script]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -358,7 +449,7 @@ jobs:
           path: release-assets
           merge-multiple: true
       - name: Generate checksums
-        run: .release-kit/bin/release checksums --dir release-assets '*.exe' '*.zip' '*.rpm' '*.deb' pinshuo-install.sh pinshuo-install.ps1
+        run: .release-kit/bin/release checksums --dir release-assets '*.exe' '*.zip' '*.pkg' '*.rpm' '*.deb' pinshuo-install.sh pinshuo-install.ps1 pinshuo-install-macos.sh
       - uses: actions/upload-artifact@v4
         with:
           name: pinshuo-release-assets
@@ -404,7 +495,7 @@ jobs:
         run: |
           .release-kit/bin/release verify-assets --tag "$TAG" --version "$VERSION" --expect .release/assets.expect \
             --checksums SHA256SUMS --work dl \
-            --download '*setup.exe' --download '*.zip' --download '*.rpm' --download '*.deb' --download pinshuo-install.sh --download pinshuo-install.ps1 --download SHA256SUMS
+            --download '*setup.exe' --download '*.zip' --download '*.rpm' --download '*.deb' --download '*.pkg' --download pinshuo-install.sh --download pinshuo-install.ps1 --download pinshuo-install-macos.sh --download SHA256SUMS
 
   # ---- Push to the container registry and package managers (after the release check passes). When a secret or variable is missing, only a notice is printed and the release does not fail. ----
 
@@ -472,6 +563,147 @@ jobs:
             flags+=(--no-latest)
           fi
           .release-kit/bin/release images push --manifest .release-config/.release/images.conf --version "$VERSION" --registry "$REGISTRY" --login-host ghcr.io ${flags[@]+"${flags[@]}"}
+
+  # The arm64 halves of the Gateway and wanxiang images (ADR 0074 item 6). Built natively on the arm64 runner from the same Containerfile and pushed by digest only (no tag);
+  # images-manifest joins them with the amd64 image that the images task pushed under the version tag.
+  images-arm64:
+    name: build arm64 ${{ matrix.name }} image
+    needs: [prepare, verify]
+    if: needs.prepare.outputs.tag != ''
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gateway
+            image: pinshuo-gateway
+            file: gateway/Containerfile
+          - name: wanxiang
+            image: pinshuo-backend-wanxiang
+            file: backends/wanxiang/Containerfile
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+          persist-credentials: false
+
+      - name: Compute image name
+        id: name
+        run: |
+          # GHCR image names must be all lowercase; the organisation name Pinshuo-org is not.
+          owner=${GITHUB_REPOSITORY_OWNER,,}
+          echo "image=ghcr.io/${owner}/${{ matrix.image }}" >> "$GITHUB_OUTPUT"
+
+      # docker buildx reads .dockerignore; the repository keeps the same list in .containerignore (podman).
+      - name: Use the repository ignore file for docker
+        run: cp .containerignore .dockerignore
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          platforms: linux/arm64
+          labels: |
+            org.opencontainers.image.title=${{ matrix.image }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.licenses=Apache-2.0
+          outputs: type=image,name=${{ steps.name.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=release-${{ matrix.name }}-arm64
+          cache-to: type=gha,scope=release-${{ matrix.name }}-arm64,mode=max
+
+      - name: Record the digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/digest"
+          printf '%s\n' "$DIGEST" >"$RUNNER_TEMP/digest/digest"
+
+      - name: Upload the digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.name }}-arm64
+          path: ${{ runner.temp }}/digest/digest
+          if-no-files-found: error
+          retention-days: 1
+
+  # Joins the amd64 image (pushed by the images task through release-kit, under the version tag) and the arm64 digest into one manifest list under the version tag and latest.
+  # Pre-releases do not move latest, as in the images task.
+  images-manifest:
+    name: publish multi-arch ${{ matrix.name }} image (ghcr.io)
+    needs: [prepare, images, images-arm64]
+    if: needs.prepare.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gateway
+            image: pinshuo-gateway
+          - name: wanxiang
+            image: pinshuo-backend-wanxiang
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Get the arm64 digest
+        uses: actions/download-artifact@v4
+        with:
+          name: digest-${{ matrix.name }}-arm64
+          path: ${{ runner.temp }}/digest
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create the manifest list
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          image="ghcr.io/${owner}/${{ matrix.image }}"
+          arm64=$(cat "$RUNNER_TEMP/digest/digest")
+          # On a re-run the version tag already points at the manifest list, so its amd64 entry is taken instead of the tag.
+          raw=$(docker buildx imagetools inspect --raw "$image:$VERSION")
+          if printf '%s' "$raw" | jq -e '.manifests' >/dev/null 2>&1; then
+            amd64=$(printf '%s' "$raw" | jq -r '.manifests[] | select(.platform.architecture == "amd64") | .digest')
+          else
+            amd64=$(docker buildx imagetools inspect "$image:$VERSION" --format '{{.Manifest.Digest}}')
+          fi
+          [ -n "$amd64" ] && [ -n "$arm64" ] || { echo "missing an amd64 or arm64 digest for ${{ matrix.image }}" >&2; exit 1; }
+          tags=(--tag "$image:$VERSION")
+          if [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq .isPrerelease)" != true ]; then
+            tags+=(--tag "$image:latest")
+          fi
+          docker buildx imagetools create "${tags[@]}" "$image@$amd64" "$image@$arm64"
+          docker buildx imagetools inspect "$image:$VERSION"
 
   copr:
     name: trigger the COPR build
