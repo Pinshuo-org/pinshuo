@@ -1,6 +1,6 @@
 # Distribution packaging (`packaging/`)
 
-Publishes the Pinshuo input method frontends to Linux package managers: the fcitx5 frontend, the IBus frontend and the UI helper process `pinshuo-ui`. Four channels, done the same way as [`pinshuo-mini`](https://github.com/Pinshuo-org/pinshuo-mini); the platform-independent steps of the release flow are done by the release tool [`pinshuo-release-kit`](https://github.com/Pinshuo-org/pinshuo-release-kit). The Gateway and the backends are containers and are not packaged as system packages; [`deploy/`](../deploy/README.md) starts the containers.
+Publishes the Pinshuo input method frontends to Linux package managers: the fcitx5 frontend, the IBus frontend and the UI helper process `pinshuo-ui`. Four channels, done the same way as [`pinshuo-mini`](https://github.com/Pinshuo-org/pinshuo-mini); the platform-independent steps of the release flow are done by the release tool [`pinshuo-release-kit`](https://github.com/Pinshuo-org/pinshuo-release-kit). The Gateway and the backends are containers, started by [`deploy/`](../deploy/README.md); the one exception is `pinshuo-services`, which packages the Gateway and the Wanxiang pinyin backend as systemd user services for the container-free host mode (decision 0076).
 
 ## Package split
 
@@ -9,6 +9,7 @@ Publishes the Pinshuo input method frontends to Linux package managers: the fcit
 | RPM (COPR), DEB (APT repository, PPA) | `pinshuo-fcitx5-common`, `-pinyin`, `-voice` | fcitx5 frontend: core library, pinyin plugin, voice plugin. `pinyin` and `voice` each depend on the same version of `common` and not on each other, so you can install just one of them (decision 0004) |
 | Same as above | `pinshuo-ibus-common`, `-pinyin`, `-voice` | IBus frontend, split the same way as above |
 | Same as above | `pinshuo-ui` | UI helper process (candidate cards, voice panel, floating toolbar, settings panel), Rust + cxx-qt + Qt 6. Optional: the frontend packages only "recommend" it; without it the input method framework's own candidate window and pre-edit are used |
+| RPM (COPR), DEB (APT repository, PPA) | `pinshuo-services` | The container-free host mode (decision 0076, plan `docs/plans/0076-host-services.md`): the Gateway, the Wanxiang backend, `pinshuo-init` and `pinshuo-healthcheck` in `/usr/libexec/pinshuo/`, and the user units `pinshuo-gateway.service`, `pinshuo-wanxiang.service` (source `packaging/systemd/`). Depends on librime and its Lua and octagram plugins (Debian: `librime-plugin-lua`, `librime-plugin-octagram`). The one package not made by CPack: the four programs are built with `cargo build --release` from the root workspace in the spec and in `debian/rules`. Nothing is enabled at install time, and the Wanxiang data is not included. Not yet in `release.yml`, `.release/assets.expect` or the AUR |
 | Arch AUR | `pinshuo-fcitx5`, `pinshuo-ibus`, `pinshuo-ui` | **Not split further**: one AUR package holds the frontend's common, pinyin and voice components (the Arch convention). The only difference from RPM and DEB is here |
 
 Files with the same name have identical contents across formats. The fcitx5 package owns `pinshuo.svg`; the IBus package installs the same icon as `ibus-pinshuo.svg` (renamed in `frontends/ibus/CMakeLists.txt`, with the paths in the component files following it), so the two frontends' packages can be installed together on RPM, DEB and Arch without path conflicts.
@@ -112,9 +113,9 @@ The source package version is `X.Y.Z-1~<series>N` (N is the revision number, def
 ## Verify locally (only needs podman; the build needs the network)
 
 ```bash
-packaging/rpm/build-rpm.sh --version 0.1.0     # Fedora container; one spec produces seven packages; the rpm build step has no network; checks the file list, installs, removes
+packaging/rpm/build-rpm.sh --version 0.1.0     # Fedora container; one spec produces eight packages; the rpm build step has no network; checks the file list, installs, removes
 packaging/arch/test-in-container.sh release    # Arch container: makepkg, namcap, install, remove (git: PKGBUILD-git; ibus, ibus-git, ui, ui-git: the other four)
-packaging/deb/build-deb.sh --version 0.1.0     # Debian 13 container: dpkg-buildpackage produces seven debs, checks, installs, removes
+packaging/deb/build-deb.sh --version 0.1.0     # Debian 13 container: dpkg-buildpackage produces eight debs, checks, installs, removes
 packaging/apt/test-in-container.sh             # builds a repository from the debs of the previous step and runs apt install in a clean container, as the instructions say; a repository with an unknown key must be rejected
 packaging/deb/build-ppa-source.sh --version 0.1.0 --series <series>   # Ubuntu container: generates the PPA source package (orig with vendor/), unsigned
 packaging/deb/test-ppa.sh                      # as Launchpad does: unpacks the source package from the previous step, installs build dependencies, builds with no network, installs, smoke tests, removes
