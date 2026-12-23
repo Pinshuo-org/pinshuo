@@ -88,7 +88,7 @@
 
 本机自己定义的 systemd 单元(`.service`、`.timer`、drop-in,无论临时还是永久)统一在 `~/repos/justin/newbe-mono/repos/fedora-service` 仓库登记和管理,以那里登记的副本为准;`skills/fedora-service/SKILL.md` 说明怎么创建、登记和核对。
 
-- 本仓库相关的单元:`pinshuo-stack`(`deploy/pinshuo.sh up`)、`pinshuo-commercial`(商业拼音后端容器)。`deploy/pinshuo-install.sh autostart` 会写 `pinshuo-install.service`,目前没有安装;安装后要登记。宿主模式(`--mode host`)的 `pinshuo-gateway.service`、`pinshuo-wanxiang.service` 由 `pinshuo-services` 包装到 `/usr/lib/systemd/user/`,本机没有装;装了就要登记。
+- 本仓库相关的单元:`pinshuo-stack`(`deploy/pinshuo.sh up`)、`pinshuo-commercial`(商业拼音后端容器)。`deploy/pinshuo-install.sh autostart` 会写 `pinshuo-install.service`,目前没有安装;安装后要登记。宿主模式(`--mode host`)的 `pinshuo-gateway.service`、`pinshuo-wanxiang.service` 由 `pinshuo-services` 包装到 `/usr/lib/systemd/user/`,已在 `fedora-service` 登记为包带的单元(`package: pinshuo-services`),本机还没装;改 `packaging/systemd/` 里的单元时同步改那里的副本,否则 `status` 会报漂移。
 - ASR 服务已容器化。宿主机上的 `azure-speech-service`、`funasr-asr-service`、`qwen-asr-service`、`xunfei-speech-service` 已在 2026-12-17 删除并在 `fedora-service` 标为 `retired`,不要重新装回来。`local-asr-service` 仍登记为临时、停用。
 - 新增、修改或删除单元时,在同一次变更里到 `fedora-service` 登记(`fedora_service.py register|install|status`,先跑 `status` 看有没有漂移或未登记的单元)。本仓库里的安装脚本和模板只是安装手段,不是单元的唯一来源。
 - 单元文件里不放密钥,用仓库外的 `EnvironmentFile=`。不要擅自启用、启动系统级单元或运行 `sudo`。
