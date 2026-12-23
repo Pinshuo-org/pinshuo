@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Pinshuo one-step install script (Linux, rootless podman or docker; does not need podman.socket, podman compose or docker compose).
+# With --mode host it needs no container runtime: the Gateway and the Wanxiang backend come from the pinshuo-services package and run as systemd user services (decision 0076).
 #
 # One command installs everything (pinyin input method frontend + Gateway + Wanxiang backend; the script downloads and verifies the Wanxiang data):
 #   curl -fsSL https://github.com/Pinshuo-org/pinshuo/releases/latest/download/pinshuo-install.sh | bash -s -- install
 # Or download first, verify the checksum (SHA256SUMS is in the same release), then run:
 #   bash pinshuo-install.sh install
+# Without containers (Fedora, Debian, Ubuntu; x86_64):
+#   bash pinshuo-install.sh install --mode host
 #
 # Usage: pinshuo-install.sh <command> [options]
 #
@@ -12,19 +15,25 @@
 #   install     check environment → download Wanxiang data → pull images and start Gateway and Wanxiang backend → install the input method frontend → install this script as ~/.local/bin/pinshuo-install
 #   frontend    install only the input method frontend (options --frontend, --with-voice, --with-ui; for an existing backend, or to reinstall the frontend)
 #   data        download only the Wanxiang data into the data directory (does nothing if it is already there; --refresh-data downloads again)
-#   up          start the two containers (does nothing if they are already running)
-#   down        stop and remove the two containers; keeps the Wanxiang data and user lexicon
+#   up          start the two containers (does nothing if they are already running); host mode: start the two user units
+#   down        stop and remove the two containers; host mode: stop the two units (they stay enabled). Keeps the Wanxiang data and user lexicon
 #   restart     down, then up
-#   status      state of the containers and Gateway; exit code 0 when both containers are healthy
-#   logs [gateway|wanxiang] [container runtime logs options, e.g. -f]
-#   doctor      check environment, containers, Gateway and frontend item by item, and suggest fixes
-#   update      pull new images and recreate the containers (re-downloads the Wanxiang data if its version changed; the frontend is updated by the distro's package manager)
+#   status      state of the containers (host mode: the units) and Gateway; exit code 0 when both are healthy
+#   logs [gateway|wanxiang] [container runtime logs options, e.g. -f; host mode: journalctl options, e.g. -f or -n 50]
+#   doctor      check environment, containers (or units), Gateway and frontend item by item, and suggest fixes
+#   update      pull new images and recreate the containers (re-downloads the Wanxiang data if its version changed; the frontend is updated by the distro's package manager).
+#               Host mode: re-downloads the data if needed, rewrites the Gateway config and restarts the units; pinshuo-services is updated by the package manager too
 #   build       build images from source (run inside the repo; tag :local); then start with --local
-#   autostart on|off|status   start at login (systemd user service)
-#   uninstall   stop containers, remove autostart, delete the script and config; --purge also deletes the Wanxiang data, user lexicon and images
-#   version     versions of the script and images
+#   autostart on|off|status   start at login (container mode: the pinshuo-install.service user unit; host mode: enable or disable the two units)
+#   uninstall   stop containers and units, remove autostart, delete the script and config; --purge also deletes the Wanxiang data, user lexicon and images
+#   version     versions of the script and images (host mode: of the pinshuo-services package)
 #
 # Options:
+#   --mode container|host         how the Gateway and the Wanxiang backend run. container (default): podman or docker containers.
+#                                 host: the pinshuo-services package (installed with the frontend from COPR or the APT source) and the
+#                                 systemd user units pinshuo-gateway.service and pinshuo-wanxiang.service; no container runtime needed.
+#                                 Saved like --runtime. Only one mode runs at a time: install, up and restart stop and disable the other mode first,
+#                                 and keep the Wanxiang data and the user lexicon. Host mode uses the default data directory, socket directory and schema
 #   --runtime podman|docker       which container runtime to use. Default: podman if present, otherwise docker; specify it if both are installed and you want docker
 #   --frontend fcitx5|ibus|none   which frontend to install. Default: fcitx5 if present on this machine, otherwise IBus if present, otherwise only the backend
 #   --with-voice                  also install the voice package for the frontend (pinshuo-<frontend>-voice). The voice backend is not in this script; see deploy/README.md
@@ -39,14 +48,14 @@
 #   --local                       use the locally built images (pinshuo-gateway:local, pinshuo-backend-wanxiang:local), no pull
 #   --autostart                   also enable start at login during install
 #   --purge                       with uninstall, also delete the Wanxiang data (only data this script downloaded), the user lexicon and the images
-#   --save                        record --runtime, --version, --wanxiang-dir, --schema, --gateway-config and --local in the config
+#   --save                        record --mode, --runtime, --version, --wanxiang-dir, --schema, --gateway-config and --local in the config
 #                                 (install and update always record them)
 #   --no-wait                     do not wait for Gateway to be ready after up
 #   --dry-run                     only print the commands that would change the system (download, pull, start containers, install packages, write files); do not run them
 #   -h, --help                    show this help
 #
 # Environment variables (all have defaults):
-#   PINSHUO_RUNTIME (podman or docker)  PINSHUO_VERSION  PINSHUO_REGISTRY (default ghcr.io/pinshuo-org)  PINSHUO_GATEWAY_IMAGE  PINSHUO_WANXIANG_IMAGE
+#   PINSHUO_MODE (container or host)  PINSHUO_RUNTIME (podman or docker)  PINSHUO_VERSION  PINSHUO_REGISTRY (default ghcr.io/pinshuo-org)  PINSHUO_GATEWAY_IMAGE  PINSHUO_WANXIANG_IMAGE
 #   PINSHUO_RUN_DIR (socket directory, default $XDG_RUNTIME_DIR/pinshuo; the frontend reads its address from here too)  PINSHUO_WAIT_SECONDS (wait for readiness, default 240)
 #   PINSHUO_MEM_GATEWAY (default 256m)  PINSHUO_MEM_WANXIANG (default 1536m)  PINSHUO_WANXIANG_AUTO_PHRASE (default false; recreate the container after changing it)
 #   PINSHUO_COPR_PROJECT  PINSHUO_APT_URL  PINSHUO_BIN_DIR
@@ -60,6 +69,9 @@
 #     Containers carry the label io.pinshuo.installer=1. If a container with the same name lacks this label, this script leaves it alone and asks you to run deploy/pinshuo.sh down first.
 #   - Pinyin only (Gateway + Wanxiang backend). Speech recognition backends are not here; see the "One-step install" section of deploy/README.md.
 #   - podman and docker each have their own containers and cannot see each other: run down with the old one before switching runtimes.
+#   - Host mode needs a systemd user session, and the pinshuo-services package (Fedora COPR, the APT source; not yet in the AUR). The units read fixed paths:
+#     ~/.config/pinshuo-install/gateway-host.toml (written by this script on install, up and update), $XDG_RUNTIME_DIR/pinshuo and ~/.local/share/pinshuo/wanxiang,
+#     so --wanxiang-dir, --schema, --gateway-config and PINSHUO_RUN_DIR cannot be changed there. The PINSHUO_MEM_* limits are MemoryMax= in the units (change them with a drop-in).
 #   - docker requires the current user to be able to use it directly (in the docker group, or with rootless docker); do not run this script with sudo.
 #   - Windows does not use this script: install the Windows installer from the release, then run deploy/windows/pinshuo-install.ps1 (decision 0055; not yet a release asset).
 
@@ -108,6 +120,12 @@ UNIT_FILE="$UNIT_DIR/pinshuo-install.service"
 UNIT_NAME=pinshuo-install.service
 SOCK_PATH_MAX=107
 
+# Host mode (decision 0076): what the pinshuo-services package installs. The units read the config, socket and data paths below, not this script's settings.
+SERVICES_PACKAGE=pinshuo-services
+HOST_UNITS=(pinshuo-wanxiang.service pinshuo-gateway.service)
+HOST_HEALTH_BIN="${PINSHUO_HOST_LIBEXEC:-/usr/libexec/pinshuo}/pinshuo-healthcheck"
+HOST_GATEWAY_CONFIG="$CONFIG_DIR/gateway-host.toml"
+
 # ---------- output ----------
 
 QUIET=0
@@ -153,14 +171,14 @@ priv() {
 
 # ---------- configuration ----------
 
-CFG_VERSION="" CFG_WANXIANG_DIR="" CFG_GATEWAY_CONFIG="" CFG_SCHEMA="" CFG_LOCAL="" CFG_RUNTIME=""
+CFG_VERSION="" CFG_WANXIANG_DIR="" CFG_GATEWAY_CONFIG="" CFG_SCHEMA="" CFG_LOCAL="" CFG_RUNTIME="" CFG_MODE=""
 
 load_config() {
   [ -f "$CONFIG_FILE" ] || return 0
   local k v
   while IFS='=' read -r k v; do
     case "$k" in
-      VERSION|WANXIANG_DIR|GATEWAY_CONFIG|SCHEMA|LOCAL|RUNTIME) printf -v "CFG_$k" '%s' "$v" ;;
+      VERSION|WANXIANG_DIR|GATEWAY_CONFIG|SCHEMA|LOCAL|RUNTIME|MODE) printf -v "CFG_$k" '%s' "$v" ;;
     esac
   done <"$CONFIG_FILE"
 }
@@ -176,11 +194,14 @@ save_config() {
     echo "SCHEMA=$SCHEMA"
     echo "LOCAL=$LOCAL"
     echo "RUNTIME=${RT:-$RUNTIME_SETTING}"
+    echo "MODE=$MODE"
   } >"$CONFIG_FILE"
 }
 
 # Priority: command line > environment variables > config file > defaults. Command-line options are applied again after parse_args.
 resolve_settings() {
+  MODE="${OPT_MODE:-${PINSHUO_MODE:-${CFG_MODE:-container}}}"
+  case "$MODE" in container|host) ;; *) die "--mode must be container or host, got: $MODE" ;; esac
   RUNTIME_SETTING="${OPT_RUNTIME:-${PINSHUO_RUNTIME:-$CFG_RUNTIME}}"
   case "$RUNTIME_SETTING" in ""|podman|docker) ;; *) die "the container runtime must be podman or docker, got: $RUNTIME_SETTING" ;; esac
   VERSION="${OPT_VERSION:-${PINSHUO_VERSION:-${CFG_VERSION:-$DEFAULT_VERSION}}}"
@@ -414,6 +435,7 @@ refuse_foreign_containers() {
 }
 
 cmd_down() {
+  [ "$MODE" = host ] && { host_down; return; }
   need_runtime
   step "Stopping containers"
   stop_and_remove
@@ -423,8 +445,15 @@ cmd_down() {
 }
 
 # The containers have no shell and no command-line client: use the health check program in the image. Gateway is only checked for a connectable socket (it speaks the client protocol); the backend is asked with GetHealth.
-gateway_ok() { "$RT" exec "$GATEWAY_CONTAINER" "$HEALTH_BIN" --connect-only "$GATEWAY_SOCKET_IN_CONTAINER" 2>&1; }
-backend_ok() { "$RT" exec "$BACKEND_CONTAINER" "$HEALTH_BIN" "$BACKEND_SOCKET_IN_CONTAINER" 2>&1; }
+# Host mode runs the same program from the pinshuo-services package against the sockets on the host.
+gateway_ok() {
+  if [ "$MODE" = host ]; then "$HOST_HEALTH_BIN" --connect-only "$RUN_DIR/gateway.sock" 2>&1
+  else "$RT" exec "$GATEWAY_CONTAINER" "$HEALTH_BIN" --connect-only "$GATEWAY_SOCKET_IN_CONTAINER" 2>&1; fi
+}
+backend_ok() {
+  if [ "$MODE" = host ]; then "$HOST_HEALTH_BIN" "$RUN_DIR/wanxiang.sock" 2>&1
+  else "$RT" exec "$BACKEND_CONTAINER" "$HEALTH_BIN" "$BACKEND_SOCKET_IN_CONTAINER" 2>&1; fi
+}
 
 wait_ready() {
   [ "$DRY_RUN" = 1 ] && return 0
@@ -496,7 +525,9 @@ health_opts() { # health_opts <socket> <start period> [--connect-only]
 }
 
 cmd_up() {
+  [ "$MODE" = host ] && { host_up; return; }
   need_runtime
+  stop_host_mode
   step "Starting Gateway and the Wanxiang backend"
   refuse_foreign_containers
   if container_running "$GATEWAY_CONTAINER" && container_running "$BACKEND_CONTAINER"; then
@@ -553,6 +584,7 @@ cmd_up() {
 }
 
 cmd_restart() {
+  [ "$MODE" = host ] && { host_restart; return; }
   need_runtime
   # Confirm the images are available before stopping the containers: if the pull fails, do not stop the running containers.
   if ! have_images; then
@@ -564,6 +596,7 @@ cmd_restart() {
 }
 
 cmd_status() {
+  [ "$MODE" = host ] && { host_status; return; }
   need_runtime
   local c ok=1
   for c in "$BACKEND_CONTAINER" "$GATEWAY_CONTAINER"; do
@@ -592,6 +625,7 @@ cmd_status() {
 }
 
 cmd_logs() {
+  [ "$MODE" = host ] && { host_logs "$@"; return; }
   need_runtime
   local which="${1:-}"
   case "$which" in
@@ -602,6 +636,7 @@ cmd_logs() {
 }
 
 cmd_update() {
+  [ "$MODE" = host ] && { host_update; return; }
   need_runtime
   [ "$LOCAL" = 1 ] && die "locally built images are updated with build, not update."
   # The Wanxiang data was downloaded by this script and this version of the script wants a different version (or --refresh-data): replace it. Data you prepared yourself is not touched.
@@ -614,6 +649,240 @@ cmd_update() {
   cmd_up
   save_config
   say "The frontend is not updated here: on Fedora use sudo dnf upgrade 'pinshuo-*', on Debian/Ubuntu use sudo apt install --only-upgrade 'pinshuo-*'."
+}
+
+# ---------- host mode (decision 0076) ----------
+
+# The units in pinshuo-services read fixed paths (%E/pinshuo-install, %t/pinshuo, %h/.local/share/pinshuo/wanxiang), so host mode refuses settings that would point elsewhere.
+need_host() {
+  need_linux
+  [ "$(id -u)" != 0 ] || die "do not run as root: host mode runs systemd user services for the current user, and the script calls sudo itself to install the packages."
+  systemd_user_ok || die "host mode needs a systemd user session (systemctl --user), and this machine has none. Use --mode container."
+  case "$(uname -m)" in x86_64|amd64) ;; *) die "pinshuo-services is only built for x86_64 (this machine is $(uname -m)). Use --mode container." ;; esac
+  case "$(os_family)" in
+    fedora|debian) ;;
+    arch) die "pinshuo-services is not in the AUR yet, so host mode cannot install it on Arch. Use --mode container." ;;
+    *) die "host mode installs pinshuo-services with dnf (Fedora COPR) or apt (Debian 13+, Ubuntu 25.04+); $(os_field ID) is not supported. Use --mode container." ;;
+  esac
+  local runtime_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+  [ "$RUN_DIR" = "$runtime_dir/pinshuo" ] || die "host mode uses the socket directory $runtime_dir/pinshuo (the units' %t/pinshuo); unset PINSHUO_RUN_DIR."
+  [ "$WANXIANG_DIR" = "$HOME/.local/share/pinshuo/wanxiang" ] || die "host mode uses the Wanxiang data directory ~/.local/share/pinshuo/wanxiang (the unit's path); drop --wanxiang-dir (and XDG_DATA_HOME), or use --mode container. Saved settings can be cleared with --wanxiang-dir ~/.local/share/pinshuo/wanxiang --save."
+  [ "$SCHEMA" = wanxiang ] || die "host mode only runs the wanxiang schema; use --mode container for --schema $SCHEMA."
+  [ -z "$USER_GATEWAY_CONFIG" ] || die "host mode always uses the generated $HOST_GATEWAY_CONFIG; drop --gateway-config, or use --mode container."
+  [ "$CONFIG_HOME" = "$HOME/.config" ] || die "host mode writes its Gateway config to ~/.config/pinshuo-install (the unit's %E); unset XDG_CONFIG_HOME, or use --mode container."
+  case "$RUN_DIR" in *[\\\"]*) die "the socket directory cannot contain a quote or backslash: $RUN_DIR" ;; esac
+  check_sock_len "$RUN_DIR/gateway.sock"
+}
+
+host_state() { systemctl --user is-active "$1" 2>/dev/null || true; }
+host_enabled() { systemctl --user is-enabled --quiet "$1" >/dev/null 2>&1; }
+
+# Is any part of host mode running or enabled (to stop before the container mode starts).
+host_mode_present() {
+  systemd_user_ok || return 1
+  local u
+  for u in "${HOST_UNITS[@]}"; do
+    case "$(host_state "$u")" in active|activating|reloading|deactivating) return 0 ;; esac
+    host_enabled "$u" && return 0
+  done
+  return 1
+}
+
+stop_host_mode() {
+  host_mode_present || return 0
+  step "Stopping and disabling the host-mode services (switching to the container mode)"
+  act systemctl --user disable --now "${HOST_UNITS[@]}"
+  act rm -f "$RUN_DIR/gateway.sock" "$RUN_DIR/wanxiang.sock"
+}
+
+# Stops the containers this script started (and the container autostart) before host mode starts. Without a container runtime there is nothing to stop.
+# A same-named container started by deploy/pinshuo.sh stops it here: it holds the same sockets.
+stop_container_mode() {
+  [ -f "$UNIT_FILE" ] && container_autostart_off
+  local rt c found
+  for rt in podman docker; do
+    [ -z "$RUNTIME_SETTING" ] || [ "$rt" = "$RUNTIME_SETTING" ] || continue
+    command -v "$rt" >/dev/null 2>&1 || continue
+    RT=$rt found=0
+    for c in "$GATEWAY_CONTAINER" "$BACKEND_CONTAINER"; do container_exists "$c" && found=1; done
+    [ "$found" = 1 ] || continue
+    step "Stopping the $rt containers (switching to the host mode)"
+    stop_and_remove
+    act rm -f "$RUN_DIR/gateway.sock" "$RUN_DIR/wanxiang.sock"
+  done
+  RT=""
+}
+
+# The same Gateway config as the container mode, with host paths and the hosting shown as process. Rewritten on every install, up and update.
+write_host_gateway_config() {
+  if [ "$DRY_RUN" = 1 ]; then say "[dry-run] write $HOST_GATEWAY_CONFIG"; return 0; fi
+  mkdir -p "$CONFIG_DIR"
+  cat >"$HOST_GATEWAY_CONFIG" <<EOF
+# Generated by pinshuo-install for the host mode (pinshuo-gateway.service reads it); overwritten on every install, up and update.
+[gateway]
+listen = "unix:$RUN_DIR/gateway.sock"
+# Auto-register: scans $RUN_DIR for <backend id>.sock every 5 seconds, so a backend that starts late is fine.
+discover = "$RUN_DIR"
+discover_hosting = "process"
+discover_interval_ms = 5000
+speech_final_timeout_ms = 10000
+
+# Wanxiang candidates update quickly; the 1000 ms timeout leaves room for the first session setup and occasional redeployments.
+[[backend]]
+id = "wanxiang"
+address = "unix:$RUN_DIR/wanxiang.sock"
+hosting = "process"
+request_timeout_ms = 1000
+connect_timeout_ms = 1000
+health_interval_ms = 1000
+retry_initial_ms = 200
+retry_max_ms = 5000
+EOF
+  chmod 0644 "$HOST_GATEWAY_CONFIG"
+}
+
+host_need_package() {
+  [ "$DRY_RUN" = 1 ] && return 0
+  pkg_installed "$SERVICES_PACKAGE" || die "$SERVICES_PACKAGE is not installed. Run pinshuo-install install --mode host (it installs the package), or use --mode container."
+}
+
+host_need_data() {
+  data_ready || [ "$OPT_NO_DATA" = 1 ] || [ "$DRY_RUN" = 1 ] \
+    || die "$WANXIANG_DIR has no $SCHEMA.schema.yaml; pinshuo-wanxiang.service will not start. First run pinshuo-install data."
+}
+
+host_wait_ready() {
+  [ "$DRY_RUN" = 1 ] && return 0
+  [ "$NO_WAIT" = 1 ] && return 0
+  say "Waiting for Gateway and the Wanxiang backend to be ready (the first run deploys the Wanxiang scheme, which can take a minute or two; waiting up to ${WAIT_SECONDS} seconds)..."
+  local waited=0 u
+  while [ "$waited" -lt "$WAIT_SECONDS" ]; do
+    for u in "${HOST_UNITS[@]}"; do
+      case "$(host_state "$u")" in
+        active|activating) ;;
+        *)
+          warn "$u is not running ($(host_state "$u")). Recent logs:"
+          journalctl --user -u "$u" -n 20 --no-pager >&2 2>&1 || true
+          return 1
+          ;;
+      esac
+    done
+    if gateway_ok >/dev/null && backend_ok >/dev/null; then
+      say "Ready (took ${waited} seconds)."
+      return 0
+    fi
+    sleep 2
+    waited=$((waited + 2))
+  done
+  warn "waited ${WAIT_SECONDS} seconds, still not ready. See the logs: pinshuo-install logs wanxiang"
+  journalctl --user -u pinshuo-wanxiang.service -n 40 --no-pager >&2 2>&1 || true
+  return 1
+}
+
+# up and restart start the units without enabling them: whether they start at login is autostart (install enables them).
+host_up() {
+  need_host
+  host_need_package
+  stop_container_mode
+  host_need_data
+  step "Starting Gateway and the Wanxiang backend (systemd user services)"
+  act mkdir -p -m 0700 "$RUN_DIR"
+  write_host_gateway_config
+  act systemctl --user daemon-reload
+  act systemctl --user start "${HOST_UNITS[@]}"
+  host_wait_ready
+}
+
+host_restart() {
+  need_host
+  host_need_package
+  stop_container_mode
+  host_need_data
+  step "Restarting Gateway and the Wanxiang backend"
+  write_host_gateway_config
+  act systemctl --user daemon-reload
+  act systemctl --user restart "${HOST_UNITS[@]}"
+  host_wait_ready
+}
+
+host_down() {
+  need_linux
+  systemd_user_ok || die "no systemd user session (systemctl --user)."
+  step "Stopping the host-mode services"
+  act systemctl --user stop "${HOST_UNITS[@]}"
+  act rm -f "$RUN_DIR/gateway.sock" "$RUN_DIR/wanxiang.sock"
+  say "Stopped (still enabled at login: pinshuo-install autostart off). Wanxiang data and user lexicon are kept in $WANXIANG_DIR."
+}
+
+host_status() {
+  need_linux
+  systemd_user_ok || die "no systemd user session (systemctl --user)."
+  local u ok=1 state
+  printf 'mode               host (systemd user services)\n'
+  for u in "${HOST_UNITS[@]}"; do
+    state=$(host_state "$u")
+    printf '%-26s %s, %s\n' "$u" "${state:-unknown}" "$(systemctl --user is-enabled "$u" 2>/dev/null || echo 'not installed')"
+    [ "$state" = active ] || ok=0
+  done
+  printf 'socket directory   %s\n' "$RUN_DIR"
+  printf 'Wanxiang data dir  %s\n' "$WANXIANG_DIR"
+  local out
+  if [ "$(host_state pinshuo-gateway.service)" = active ]; then
+    out=$(gateway_ok) || ok=0
+    printf 'gateway: %s\n' "$out"
+  fi
+  if [ "$(host_state pinshuo-wanxiang.service)" = active ]; then
+    out=$(backend_ok) || ok=0
+    printf 'wanxiang: %s\n' "$out"
+  fi
+  [ "$ok" = 1 ] || return 1
+}
+
+host_logs() {
+  local which="${1:-}"
+  case "$which" in
+    gateway) shift; journalctl --user -u pinshuo-gateway.service "$@" ;;
+    wanxiang|backend) shift; journalctl --user -u pinshuo-wanxiang.service "$@" ;;
+    *) journalctl --user -u pinshuo-gateway.service -u pinshuo-wanxiang.service "$@" ;;
+  esac
+}
+
+# The programs come from the package manager; this refreshes the data when this script wants another version, rewrites the config and restarts the units.
+host_update() {
+  need_host
+  host_need_package
+  if [ "$OPT_REFRESH_DATA" = 1 ] || { data_ours && [ "$(data_marker_version)" != "$WANXIANG_VERSION" ]; }; then
+    act systemctl --user stop pinshuo-wanxiang.service
+    cmd_data refresh
+  fi
+  host_restart
+  save_config
+  say "pinshuo-services and the frontend are not updated here: on Fedora use sudo dnf upgrade 'pinshuo-*', on Debian/Ubuntu use sudo apt install --only-upgrade 'pinshuo-*', then pinshuo-install restart."
+}
+
+host_install() {
+  need_host
+  [ "$DRY_RUN" = 1 ] && say "(--dry-run: the commands below are only printed, not run)"
+  step "Environment"
+  say "mode: host (systemd user services, no container runtime); distribution: $(os_field ID)"
+  install_self
+  stop_container_mode
+  cmd_data
+  setup_gateway_env
+  install_frontend "$SERVICES_PACKAGE"
+  host_need_data
+  step "Starting Gateway and the Wanxiang backend (systemd user services, enabled at login)"
+  act mkdir -p -m 0700 "$RUN_DIR"
+  write_host_gateway_config
+  act systemctl --user daemon-reload
+  act systemctl --user enable --now "${HOST_UNITS[@]}"
+  save_config
+  host_wait_ready
+  step "Done"
+  [ "$DRY_RUN" = 1 ] || say "Gateway and Wanxiang backend: $([ "$(host_state pinshuo-gateway.service)" = active ] && [ "$(host_state pinshuo-wanxiang.service)" = active ] && echo running || echo 'not running')"
+  [ -n "$FRONTEND_INSTALLED" ] && frontend_next_steps "$FRONTEND_INSTALLED"
+  say "Common commands: pinshuo-install status | doctor | logs wanxiang -f | down | update"
+  say "To switch to containers (keeps the Wanxiang data and the user lexicon): pinshuo-install install --mode container"
 }
 
 # ---------- frontend ----------
@@ -691,9 +960,12 @@ setup_gateway_env() {
   fi
 }
 
+# install_frontend [package...]: the frontend packages, plus the given packages (host mode passes pinshuo-services), in one package manager run.
+# Without extra packages an unsupported distribution or architecture only skips the frontend; with them it is an error (need_host checks this first).
 install_frontend() {
-  local fe family arch
+  local fe family arch extra=("$@")
   fe=$(choose_frontend)
+  PACKAGES=()
   if [ "$fe" = none ]; then
     if [ "$OPT_FRONTEND" = none ]; then
       say "--frontend none given, not installing the frontend."
@@ -701,13 +973,20 @@ install_frontend() {
       say "No frontend selected (neither fcitx5 nor IBus found on this machine). Only the backend was installed."
       say "To install a frontend: install fcitx5 (or IBus) first, then run pinshuo-install frontend --frontend fcitx5."
     fi
-    return 0
+    [ "${#extra[@]}" -gt 0 ] || return 0
+  else
+    frontend_packages "$fe"
   fi
+  PACKAGES+=(${extra[@]+"${extra[@]}"})
   family=$(os_family)
   arch=$(uname -m)
-  frontend_packages "$fe"
-  step "Installing frontend ${PACKAGES[*]} ($family)"
-  case "$arch" in x86_64|amd64) ;; *) warn "frontend packages are only built for x86_64. The current arch is $arch; skipping the frontend."; return 0 ;; esac
+  step "Installing ${PACKAGES[*]} ($family)"
+  case "$arch" in
+    x86_64|amd64) ;;
+    *)
+      [ "${#extra[@]}" = 0 ] || die "${extra[*]} is only built for x86_64 (this machine is $arch)."
+      warn "frontend packages are only built for x86_64. The current arch is $arch; skipping the frontend."; return 0 ;;
+  esac
   case "$family" in
     fedora)
       priv dnf -y copr enable "$COPR_PROJECT"
@@ -730,15 +1009,17 @@ install_frontend() {
       rm -rf "$tmp"
       ;;
     arch)
+      [ "${#extra[@]}" = 0 ] || die "${extra[*]} is not in the AUR yet. Use --mode container."
       warn "Arch/Manjaro packages are in the AUR (pinshuo-$fe$([ "$OPT_WITH_UI" = 1 ] && echo ', pinshuo-ui')). This script does not call an AUR helper, so the frontend is skipped. The backend is installed: use an AUR helper, e.g. yay -S pinshuo-$fe."
       return 0
       ;;
     *)
+      [ "${#extra[@]}" = 0 ] || die "unrecognized distribution ($(os_field ID)): ${extra[*]} is only packaged for Fedora, Debian and Ubuntu. Use --mode container."
       warn "unrecognized distribution ($(os_field ID)); skipping the frontend. The backend is installed. Supported: Fedora 44+, Debian 13+, Ubuntu 25.04+."
       return 0
       ;;
   esac
-  FRONTEND_INSTALLED=$fe
+  [ "$fe" = none ] || FRONTEND_INSTALLED=$fe
 }
 
 FRONTEND_INSTALLED=""
@@ -793,9 +1074,41 @@ installed_command() {
   fi
 }
 
+container_autostart_off() {
+  [ -f "$UNIT_FILE" ] || return 0
+  if [ "$DRY_RUN" = 1 ]; then say "[dry-run] systemctl --user disable $UNIT_NAME and delete $UNIT_FILE"; return 0; fi
+  systemctl --user disable "$UNIT_NAME" >/dev/null 2>&1 || true
+  rm -f "$UNIT_FILE"
+  systemctl --user daemon-reload 2>/dev/null || true
+}
+
+# In host mode the two units are the autostart: enabled means started at login (WantedBy=default.target).
+host_autostart() {
+  case "$1" in
+    on)
+      systemd_user_ok || die "this machine has no usable systemd user session, so autostart cannot be enabled."
+      act systemctl --user enable "${HOST_UNITS[@]}"
+      say "Enabled: the host-mode services start at login."
+      ;;
+    off)
+      systemd_user_ok || { say "Autostart disabled."; return 0; }
+      act systemctl --user disable "${HOST_UNITS[@]}"
+      say "Autostart disabled (running services keep running until pinshuo-install down or logout)."
+      ;;
+    status)
+      local u
+      for u in "${HOST_UNITS[@]}"; do
+        say "Autostart: $u $(systemctl --user is-enabled "$u" 2>/dev/null || echo 'not installed')"
+      done
+      ;;
+    *) die "autostart takes on, off or status" ;;
+  esac
+}
+
 cmd_autostart() {
   local action="${1:-status}"
   need_linux
+  [ "$MODE" = host ] && { host_autostart "$action"; return; }
   case "$action" in
     on)
       local cmd
@@ -823,12 +1136,7 @@ EOF
       say "Enabled: starts at login. To turn it off, use pinshuo-install autostart off."
       ;;
     off)
-      if [ -f "$UNIT_FILE" ]; then
-        if [ "$DRY_RUN" = 1 ]; then say "[dry-run] systemctl --user disable $UNIT_NAME and delete $UNIT_FILE"; return 0; fi
-        systemctl --user disable "$UNIT_NAME" >/dev/null 2>&1 || true
-        rm -f "$UNIT_FILE"
-        systemctl --user daemon-reload 2>/dev/null || true
-      fi
+      container_autostart_off
       say "Autostart disabled."
       ;;
     status)
@@ -849,6 +1157,7 @@ OPT_PURGE=0
 OPT_SAVE=0
 
 cmd_install() {
+  [ "$MODE" = host ] && { host_install; return; }
   need_runtime
   [ "$DRY_RUN" = 1 ] && say "(--dry-run: the commands below are only printed, not run)"
   step "Environment"
@@ -868,12 +1177,13 @@ cmd_install() {
   say "The speech recognition backends are not here; see the \"One-step install\" section of $REPO_URL/blob/main/deploy/README.md."
 }
 
+# Removes both modes: whichever is installed (the container mode needs its runtime, unless the mode is host and no runtime is installed).
 cmd_uninstall() {
-  need_runtime
+  need_linux
   step "Uninstalling"
-  stop_and_remove
+  if host_mode_present; then act systemctl --user disable --now "${HOST_UNITS[@]}"; fi
+  if [ "$MODE" = host ]; then stop_container_mode; else need_runtime; stop_and_remove; container_autostart_off; fi
   act rm -f "$RUN_DIR/gateway.sock" "$RUN_DIR/wanxiang.sock"
-  cmd_autostart off
   act rm -f "$BIN" "$ENV_FILE"
   act rm -rf "$CONFIG_DIR"
   if systemd_user_ok; then act systemctl --user unset-environment PINSHUO_GATEWAY_ADDR || true; fi
@@ -884,14 +1194,16 @@ cmd_uninstall() {
     elif [ -d "$WANXIANG_DIR" ]; then
       say "Did not delete $WANXIANG_DIR: the data in it was not downloaded by this script (no $DATA_MARKER); please handle it yourself."
     fi
-    act "$RT" rmi -f "$GATEWAY_IMAGE" "$BACKEND_IMAGE" >/dev/null 2>&1 || true
-    say "Deleted the images."
+    if [ -n "$RT" ]; then
+      act "$RT" rmi -f "$GATEWAY_IMAGE" "$BACKEND_IMAGE" >/dev/null 2>&1 || true
+      say "Deleted the images."
+    fi
   else
     say "Kept the Wanxiang data, the user lexicon in $WANXIANG_DIR, and the images. To delete them too: pinshuo-install uninstall --purge"
   fi
   case "$(os_family)" in
-    fedora) say "Remove the frontend yourself: sudo dnf remove 'pinshuo-*'" ;;
-    debian) say "Remove the frontend yourself: sudo apt remove 'pinshuo-*'" ;;
+    fedora) say "Remove the frontend (and $SERVICES_PACKAGE, if installed) yourself: sudo dnf remove 'pinshuo-*'" ;;
+    debian) say "Remove the frontend (and $SERVICES_PACKAGE, if installed) yourself: sudo apt remove 'pinshuo-*'" ;;
   esac
 }
 
@@ -907,6 +1219,11 @@ cmd_frontend() {
 
 cmd_version() {
   say "Default script version: $DEFAULT_VERSION"
+  if [ "$MODE" = host ]; then
+    say "Mode: host; $SERVICES_PACKAGE: $( { rpm -q "$SERVICES_PACKAGE" 2>/dev/null || dpkg-query -W -f '${Version}' "$SERVICES_PACKAGE" 2>/dev/null; } | head -n 1 || true)"
+    say "Wanxiang data: rime_wanxiang $WANXIANG_VERSION($WANXIANG_DIR)"
+    return 0
+  fi
   say "Backend image: $BACKEND_IMAGE"
   say "Gateway image: $GATEWAY_IMAGE"
   say "Wanxiang data: rime_wanxiang $WANXIANG_VERSION($WANXIANG_DIR)"
@@ -924,8 +1241,56 @@ pkg_installed() {
     || { command -v dpkg >/dev/null 2>&1 && dpkg -s "$1" >/dev/null 2>&1; }
 }
 
+doctor_host() {
+  echo "Environment (host mode)"
+  check "systemd user session (systemctl --user)" systemd_user_ok || hint "host mode needs a systemd user session; without one use --mode container"
+  check "not the root user" test "$(id -u)" != 0 || hint "run as a normal user"
+  check "$SERVICES_PACKAGE installed" pkg_installed "$SERVICES_PACKAGE" || hint "pinshuo-install install --mode host installs it with the frontend"
+  check "Gateway config present ($HOST_GATEWAY_CONFIG)" test -f "$HOST_GATEWAY_CONFIG" || hint "pinshuo-install up writes it; pinshuo-gateway.service is skipped without it (ConditionPathExists)"
+  check "Wanxiang data present ($WANXIANG_DIR/$SCHEMA.schema.yaml)" test -f "$WANXIANG_DIR/$SCHEMA.schema.yaml" || hint "pinshuo-install data downloads it; pinshuo-wanxiang.service is skipped without it"
+  check "socket directory exists ($RUN_DIR)" test -d "$RUN_DIR" || hint "the units create it when they start: pinshuo-install up"
+
+  echo "Services"
+  local u
+  for u in "${HOST_UNITS[@]}"; do
+    check "$u is running" test "$(host_state "$u")" = active || hint "pinshuo-install up; if it stops again, see the logs: pinshuo-install logs ${u%%.service}"
+    check "$u starts at login" host_enabled "$u" || hint "pinshuo-install autostart on"
+  done
+  if container_mode_running; then
+    echo "  [fail] containers of the container mode are also there"; DOCTOR_FAIL=1
+    hint "only one mode runs at a time: pinshuo-install up stops them (or run pinshuo-install down --mode container)"
+  fi
+  check "gateway.sock exists" test -S "$RUN_DIR/gateway.sock" || hint "Gateway is not up: pinshuo-install logs gateway"
+  if [ "$(host_state pinshuo-gateway.service)" = active ]; then
+    check "Gateway is reachable" gateway_ok || hint "pinshuo-install logs gateway"
+  fi
+  if [ "$(host_state pinshuo-wanxiang.service)" = active ]; then
+    check "Wanxiang backend is healthy" backend_ok || {
+      hint "if it just started, the first run deploys the Wanxiang scheme: wait a minute or two and try again"
+      hint "still failing: pinshuo-install logs wanxiang"
+    }
+  fi
+}
+
+# Is a container of this script's names present (for doctor in host mode; no runtime means none).
+container_mode_running() {
+  local rt c
+  for rt in podman docker; do
+    command -v "$rt" >/dev/null 2>&1 || continue
+    for c in "$GATEWAY_CONTAINER" "$BACKEND_CONTAINER"; do
+      [ "$("$rt" inspect -f '{{.State.Running}}' "$c" 2>/dev/null || true)" = true ] && return 0
+    done
+  done
+  return 1
+}
+
 cmd_doctor() {
   need_linux
+  if [ "$MODE" = host ]; then doctor_host; else doctor_containers; fi
+  doctor_frontend
+}
+
+doctor_containers() {
   echo "Environment"
   # detect_runtime exits when neither is installed; doctor must report that instead of exiting.
   if [ -n "$RUNTIME_SETTING" ] || command -v podman >/dev/null 2>&1 || command -v docker >/dev/null 2>&1; then detect_runtime; else RT=podman; fi
@@ -960,7 +1325,13 @@ cmd_doctor() {
       hint "still failing: pinshuo-install logs wanxiang"
     }
   fi
+  if host_mode_present; then
+    echo "  [fail] the host-mode services are also running or enabled"; DOCTOR_FAIL=1
+    hint "only one mode runs at a time: pinshuo-install up stops them (or run pinshuo-install down --mode host)"
+  fi
+}
 
+doctor_frontend() {
   echo "Frontend"
   local found=0 fe
   for fe in fcitx5 ibus; do
@@ -985,7 +1356,7 @@ cmd_doctor() {
 
 # ---------- arguments ----------
 
-OPT_RUNTIME="" OPT_VERSION="" OPT_WANXIANG_DIR="" OPT_GATEWAY_CONFIG="" OPT_SCHEMA="" OPT_LOCAL=""
+OPT_MODE="" OPT_RUNTIME="" OPT_VERSION="" OPT_WANXIANG_DIR="" OPT_GATEWAY_CONFIG="" OPT_SCHEMA="" OPT_LOCAL=""
 CMD="" ARGS=()
 
 usage() {
@@ -1003,6 +1374,8 @@ parse_args() {
     if [ "$CMD" = logs ]; then ARGS+=("$@"); break; fi
     case "$1" in
       -h|--help) usage; exit 0 ;;
+      --mode) [ "$#" -ge 2 ] || die "--mode needs an argument"; OPT_MODE="$2"; shift 2 ;;
+      --mode=*) OPT_MODE="${1#*=}"; shift ;;
       --runtime) [ "$#" -ge 2 ] || die "--runtime needs an argument"; OPT_RUNTIME="$2"; shift 2 ;;
       --runtime=*) OPT_RUNTIME="${1#*=}"; shift ;;
       --frontend) [ "$#" -ge 2 ] || die "--frontend needs an argument"; OPT_FRONTEND="$2"; shift 2 ;;

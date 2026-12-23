@@ -8,6 +8,8 @@
 #   - docker runtime arguments differ from podman (no --userns, no health check);
 #   - Wanxiang data: extracted when the checksum matches, refused when it does not, and never overwrites someone else's data;
 #   - refuses to touch a same-named container started by deploy/pinshuo.sh;
+#   - --mode host (decision 0076): packages, the generated Gateway config, the systemctl --user and journalctl calls, the paths it refuses,
+#     switching between the modes in both directions, and that the mode is saved;
 #   - the DEFAULT_VERSION line has the format that release stamp-version recognizes.
 
 set -euo pipefail
@@ -22,7 +24,8 @@ STUBS="$WORK/stubs"
 mkdir -p "$STUBS"
 LOG="$WORK/calls.log"
 
-# Fake container runtimes: record every call. FAKE_CONTAINER=foreign means a same-named container without this script's label already exists.
+# Fake container runtimes: record every call. FAKE_CONTAINER=foreign means a same-named container without this script's label already exists;
+# FAKE_CONTAINER=ours means this script's containers exist and run.
 for rt in podman docker; do
   cat >"$STUBS/$rt" <<'EOF'
 #!/usr/bin/env bash
@@ -37,11 +40,12 @@ case "$1" in
     ;;
   image) exit 1 ;;
   container)
-    if [ "${FAKE_CONTAINER:-}" = foreign ]; then exit 0; else exit 1; fi ;;
+    if [ -n "${FAKE_CONTAINER:-}" ]; then exit 0; else exit 1; fi ;;
   inspect)
-    # Same-named container exists but has no io.pinshuo.installer label
+    # foreign: the same-named container has no io.pinshuo.installer label
     case "$*" in
-      *"{{.State.Running}}"*) [ "${FAKE_CONTAINER:-}" = foreign ] && echo true || echo false ;;
+      *"{{.State.Running}}"*) [ -n "${FAKE_CONTAINER:-}" ] && echo true || echo false ;;
+      *io.pinshuo.installer*) [ "${FAKE_CONTAINER:-}" = ours ] && echo 1 || echo "" ;;
       *) echo "" ;;
     esac
     ;;
@@ -57,6 +61,32 @@ printf '#!/usr/bin/env bash\necho "curl $*" >>"$FAKE_LOG"\nexit 0\n' >"$STUBS/cu
 # shellcheck disable=SC2016
 printf '#!/usr/bin/env bash\ncase "${1:-}" in -m) echo x86_64 ;; *) echo Linux ;; esac\n' >"$STUBS/uname"
 chmod +x "$STUBS/sudo" "$STUBS/curl" "$STUBS/uname"
+# Fake systemd user manager: FAKE_HOST=active means the two host-mode units are running and enabled; FAKE_SYSTEMD=none means no user session.
+cat >"$STUBS/systemctl" <<'EOF'
+#!/usr/bin/env bash
+echo "systemctl $*" >>"$FAKE_LOG"
+[ "${FAKE_SYSTEMD:-}" = none ] && exit 1
+case "$*" in
+  "--user is-active "*) if [ "${FAKE_HOST:-}" = active ]; then echo active; else echo inactive; exit 3; fi ;;
+  "--user is-enabled --quiet "*) [ "${FAKE_HOST:-}" = active ] ;;
+  "--user is-enabled "*) if [ "${FAKE_HOST:-}" = active ]; then echo enabled; else echo disabled; exit 1; fi ;;
+esac
+EOF
+# shellcheck disable=SC2016
+printf '#!/usr/bin/env bash
+echo "journalctl $*" >>"$FAKE_LOG"
+' >"$STUBS/journalctl"
+# rpm -q succeeds for the packages listed in FAKE_PKGS.
+# shellcheck disable=SC2016
+printf '#!/usr/bin/env bash
+[ "$1" = -q ] && case " ${FAKE_PKGS:-} " in *" $2 "*) echo "$2-1.0"; exit 0 ;; esac
+exit 1
+' >"$STUBS/rpm"
+# The health check program of pinshuo-services (PINSHUO_HOST_LIBEXEC points here).
+printf '#!/usr/bin/env bash
+echo "healthy"
+' >"$STUBS/pinshuo-healthcheck"
+chmod +x "$STUBS/systemctl" "$STUBS/journalctl" "$STUBS/rpm" "$STUBS/pinshuo-healthcheck"
 
 export FAKE_LOG="$LOG"
 export HOME="$WORK/home"
@@ -64,7 +94,7 @@ export XDG_CONFIG_HOME="$WORK/home/.config"
 export XDG_DATA_HOME="$WORK/home/.local/share"
 export XDG_RUNTIME_DIR="$WORK/run"
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
-unset PINSHUO_RUN_DIR PINSHUO_VERSION PINSHUO_REGISTRY PINSHUO_RUNTIME PINSHUO_WANXIANG_DIR PINSHUO_GATEWAY_CONFIG
+unset PINSHUO_MODE PINSHUO_RUN_DIR PINSHUO_VERSION PINSHUO_REGISTRY PINSHUO_RUNTIME PINSHUO_WANXIANG_DIR PINSHUO_GATEWAY_CONFIG
 
 # Distro os-release files
 mkos() { printf 'ID=%s\nID_LIKE="%s"\n' "$1" "${2:-}" >"$WORK/os-$1"; }
@@ -167,6 +197,88 @@ expect_code "exit code 1" 1
 expect_contains "points to deploy/pinshuo.sh down" "deploy/pinshuo.sh down"
 run env FAKE_CONTAINER=foreign bash "$SCRIPT" down --dry-run
 expect_code "down also leaves it alone" 1
+
+echo "== host mode: install"
+UNITS="pinshuo-wanxiang.service pinshuo-gateway.service"
+run env PINSHUO_OS_RELEASE="$WORK/os-fedora" bash "$SCRIPT" install --dry-run --mode host --frontend fcitx5
+expect_code "exit code 0" 0
+expect_contains "frontend and pinshuo-services in one dnf run" "[dry-run] sudo dnf -y install pinshuo-fcitx5-pinyin pinshuo-services"
+expect_contains "enables and starts the two user units" "[dry-run] systemctl --user enable --now $UNITS"
+expect_contains "writes the host Gateway config" "[dry-run] write $HOME/.config/pinshuo-install/gateway-host.toml"
+expect_contains "same frontend address as the container mode" "PINSHUO_GATEWAY_ADDR=unix:$WORK/run/pinshuo/gateway.sock"
+expect_contains "downloads the Wanxiang data" "[dry-run] curl https://github.com/amzxyz/rime_wanxiang/releases/download/v18.3.0/rime-wanxiang-base.zip"
+expect_not_contains "pulls no image" "pull"
+if grep -qE '^(podman|docker) (run|pull|rm|stop) ' "$LOG"; then bad "starts or removes no container" "$(cat "$LOG")"; else ok "starts or removes no container"; fi
+if grep -qE '^sudo |^systemctl --user (enable|start|stop|disable|daemon-reload)' "$LOG"; then bad "dry-run ran no sudo and changed no unit" "$(cat "$LOG")"; else ok "dry-run ran no sudo and changed no unit"; fi
+if [ -e "$HOME/.config" ] || [ -e "$HOME/.local" ]; then bad "dry-run wrote no files" "$(find "$HOME" -type f)"; else ok "dry-run wrote no files"; fi
+run env PINSHUO_OS_RELEASE="$WORK/os-ubuntu" bash "$SCRIPT" install --dry-run --mode host --frontend none
+expect_code "Ubuntu without a frontend: exit code 0" 0
+expect_contains "installs only pinshuo-services from the APT source" "[dry-run] sudo apt-get install -y pinshuo-services"
+run env PINSHUO_OS_RELEASE="$WORK/os-arch" bash "$SCRIPT" install --dry-run --mode host
+expect_code "Arch is refused (not in the AUR yet)" 1
+expect_contains "says why" "not in the AUR"
+run env PINSHUO_OS_RELEASE="$WORK/os-gentoo" bash "$SCRIPT" install --dry-run --mode host
+expect_code "unrecognized distro is refused" 1
+run env PINSHUO_OS_RELEASE="$WORK/os-fedora" FAKE_SYSTEMD=none bash "$SCRIPT" install --dry-run --mode host
+expect_code "no systemd user session is refused" 1
+expect_contains "says to use the container mode" "Use --mode container"
+run bash "$SCRIPT" status --mode vm
+expect_code "unknown mode is an error" 1
+
+echo "== host mode: fixed paths"
+run env PINSHUO_OS_RELEASE="$WORK/os-fedora" bash "$SCRIPT" up --dry-run --mode host --no-data --wanxiang-dir "$WORK/elsewhere"
+expect_code "another data directory is refused" 1
+run env PINSHUO_OS_RELEASE="$WORK/os-fedora" bash "$SCRIPT" up --dry-run --mode host --no-data --schema rime_ice
+expect_code "another schema is refused" 1
+run env PINSHUO_OS_RELEASE="$WORK/os-fedora" bash "$SCRIPT" up --dry-run --mode host --no-data --gateway-config "$SCRIPT"
+expect_code "--gateway-config is refused" 1
+run env PINSHUO_OS_RELEASE="$WORK/os-fedora" PINSHUO_RUN_DIR="$WORK/other-run" bash "$SCRIPT" up --dry-run --mode host --no-data
+expect_code "another socket directory is refused" 1
+
+echo "== switching modes"
+run env PINSHUO_OS_RELEASE="$WORK/os-fedora" FAKE_CONTAINER=ours bash "$SCRIPT" install --dry-run --mode host --frontend none
+expect_code "container mode present: exit code 0" 0
+expect_contains "removes this script's containers first" "[dry-run] podman rm -f pinshuo-gateway"
+run env PINSHUO_OS_RELEASE="$WORK/os-fedora" FAKE_CONTAINER=foreign bash "$SCRIPT" up --dry-run --mode host --no-data
+expect_code "containers of deploy/pinshuo.sh are left alone" 1
+expect_contains "points to deploy/pinshuo.sh down" "deploy/pinshuo.sh down"
+run env FAKE_HOST=active bash "$SCRIPT" up --dry-run --no-data
+expect_code "host mode present: container up exit code 0" 0
+expect_contains "the container mode stops and disables the units first" "[dry-run] systemctl --user disable --now $UNITS"
+expect_contains "then starts the containers" "[dry-run] podman run"
+run bash "$SCRIPT" up --dry-run --no-data
+expect_not_contains "no host mode: the units are left alone" "systemctl --user disable"
+
+echo "== host mode: saved, and the other commands"
+host_env=(PINSHUO_OS_RELEASE="$WORK/os-fedora" FAKE_PKGS=pinshuo-services PINSHUO_HOST_LIBEXEC="$STUBS")
+run env "${host_env[@]}" bash "$SCRIPT" up --mode host --no-data --no-wait --save
+expect_code "up --mode host exit code 0" 0
+check_that "mode saved in the config" grep -qx 'MODE=host' "$HOME/.config/pinshuo-install/config"
+HOST_TOML="$HOME/.config/pinshuo-install/gateway-host.toml"
+check_that "config listens in the socket directory" grep -qxF "listen = \"unix:$WORK/run/pinshuo/gateway.sock\"" "$HOST_TOML"
+check_that "config discovers the socket directory" grep -qxF "discover = \"$WORK/run/pinshuo\"" "$HOST_TOML"
+check_that "config shows the backends as processes" grep -qx 'discover_hosting = "process"' "$HOST_TOML"
+check_that "starts the units" grep -qx "systemctl --user start $UNITS" "$LOG"
+if grep -qE '^systemctl --user enable' "$LOG"; then bad "up does not enable the units (that is install and autostart)"; else ok "up does not enable the units (that is install and autostart)"; fi
+run env "${host_env[@]}" FAKE_HOST=active bash "$SCRIPT" status
+expect_code "status uses the saved host mode and is healthy" 0
+expect_contains "status lists the units" "pinshuo-gateway.service"
+expect_contains "status asks the health check" "gateway: healthy"
+run env "${host_env[@]}" bash "$SCRIPT" status
+expect_code "status fails when the units are stopped" 1
+run env "${host_env[@]}" bash "$SCRIPT" logs gateway -n 5
+check_that "logs read the journal" grep -qx 'journalctl --user -u pinshuo-gateway.service -n 5' "$LOG"
+run env "${host_env[@]}" bash "$SCRIPT" down
+check_that "down stops the units" grep -qx "systemctl --user stop $UNITS" "$LOG"
+run env "${host_env[@]}" bash "$SCRIPT" autostart off
+check_that "autostart off disables the units" grep -qx "systemctl --user disable $UNITS" "$LOG"
+run env "${host_env[@]}" FAKE_HOST=active bash "$SCRIPT" doctor
+expect_contains "doctor checks the package" "[ok] pinshuo-services installed"
+expect_contains "doctor checks the units" "[ok] pinshuo-gateway.service is running"
+run env "${host_env[@]}" FAKE_HOST=active bash "$SCRIPT" uninstall --dry-run
+expect_code "uninstall without a container runtime in use: exit code 0" 0
+expect_contains "uninstall disables and stops the units" "[dry-run] systemctl --user disable --now $UNITS"
+rm -rf "$HOME/.config" "$WORK/run/pinshuo"
 
 echo "== Wanxiang data"
 DATA_SRC="$WORK/src"
