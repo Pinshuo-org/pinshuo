@@ -65,6 +65,7 @@ use crate::profiles;
 use crate::settings;
 use crate::sound;
 use crate::theme;
+use crate::theme_store_panel;
 use crate::toolbar;
 use crate::vocabulary_panel;
 
@@ -162,6 +163,26 @@ pub mod qobject {
         #[cxx_name = "galleryRemove"]
         fn gallery_remove(self: Pin<&mut SettingsBridge>, id: &QString);
 
+        /// Theme library (decision 0075): download the theme site's index (`PINSHUO_THEME_INDEX_URL` or the site), on a thread of its own.
+        #[qinvokable]
+        #[cxx_name = "themeStoreLoad"]
+        fn theme_store_load(self: Pin<&mut SettingsBridge>);
+
+        /// Theme library: filter the downloaded themes (words in the name, English name or colour family, such as 绿).
+        #[qinvokable]
+        #[cxx_name = "themeStoreSearch"]
+        fn theme_store_search(self: Pin<&mut SettingsBridge>, query: &QString);
+
+        /// Theme library: install a theme; with `use_it` also make it the candidate card's theme.
+        #[qinvokable]
+        #[cxx_name = "themeStoreInstall"]
+        fn theme_store_install(self: Pin<&mut SettingsBridge>, id: &QString, use_it: bool);
+
+        /// Theme library: delete an installed theme file.
+        #[qinvokable]
+        #[cxx_name = "themeStoreRemove"]
+        fn theme_store_remove(self: Pin<&mut SettingsBridge>, id: &QString);
+
         /// Snapshot mode: writes a file into the snapshot directory (the name must not contain a path).
         #[qinvokable]
         #[cxx_name = "writeSnapshotFile"]
@@ -193,6 +214,9 @@ pub enum Control {
     List,
     /// The picture gallery (the images page): a grid of thumbnails with an editor for the selected picture. The value is JSON text (`gallery_panel::gallery_json`).
     Gallery,
+    /// The theme library (decision 0075): a button that downloads the theme site's index, a search box and one tile per theme with install / use / remove.
+    /// The value is JSON text (`theme_store_panel::Store::json`).
+    ThemeStore,
 }
 
 impl Control {
@@ -208,6 +232,7 @@ impl Control {
             Control::Profiles => "profiles",
             Control::List => "list",
             Control::Gallery => "gallery",
+            Control::ThemeStore => "themeStore",
         }
     }
 }
@@ -711,6 +736,14 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
         "通用 外观 明暗 深色 浅色 暗色 亮色 夜间 跟随系统 设置面板 候选 候选卡片 工具栏 拼音 dark light auto scheme mode",
     );
     card_scheme.choices = choices(&CARD_SCHEME_CHOICES);
+    let theme_store = entry(
+        theme_store_panel::KEY,
+        "主题库",
+        Control::ThemeStore,
+        "",
+        "拼说主题站（rime-themes.hagicode.com）上的现成主题。点“浏览主题库”才联网下载一次列表，打开设置面板时不会联网；可以按名字、英文名或色系（如“绿”）搜索。安装就是把主题文件写进配置目录的 themes 文件夹，装好后出现在上面的配色主题里；“使用”装好后同时选中它。",
+        "主题库 主题站 在线 下载 安装 搜索 删除 更新 更多主题 皮肤 配色 rime-themes theme store gallery download install online",
+    );
 
     let images_switch = entry(
         "images",
@@ -1245,7 +1278,7 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
             title: "通用",
             summary: "不属于某一项功能的设置和信息。".into(),
             lifecycle: Value::Null,
-            groups: vec![group("配色", vec![card_theme, card_scheme]), group("文件", vec![config_dir]), group("环境变量", vec![overrides])],
+            groups: vec![group("配色", vec![card_theme, card_scheme]), group("主题库", vec![theme_store]), group("文件", vec![config_dir]), group("环境变量", vec![overrides])],
         },
     ]
 }
@@ -1439,6 +1472,8 @@ pub struct Model {
     pinyin_known: bool,
     /// Built-in themes plus the custom theme files in `base`'s `themes` folder (decision 0073); rescanned by `refresh_themes` each time the panel opens.
     themes: pinshuo_config::themes::Catalog,
+    /// The theme library row (decision 0075): download state, search text.
+    theme_store: theme_store_panel::Store,
     /// Latest Gateway-side lifecycle hook configuration/active state (`None` when Gateway is offline or older).
     hooks_status: Option<pinshuo_proto::client::LifecycleHooksStatus>,
     values: BTreeMap<String, String>,
@@ -1471,6 +1506,7 @@ impl Model {
             pinyin_engines: fallback_pinyin_engines(),
             pinyin_known: false,
             themes,
+            theme_store: theme_store_panel::Store::default(),
             hooks_status: None,
             values: BTreeMap::new(),
             overrides: BTreeMap::new(),
@@ -1734,6 +1770,7 @@ impl Model {
                 ((if key == vocabulary_panel::HOTWORDS { hotwords } else { terms }).to_string(), false)
             }
             "gallery" => (self.gallery_value().to_string(), false),
+            theme_store_panel::KEY => (self.theme_store_value().to_string(), false),
             key if shaping_setting(key).is_some() => {
                 let setting = shaping_setting(key).expect("checked");
                 let value = base.and_then(|dir| Store::new(dir).get(&setting).ok()).map(|v| v.value);
@@ -1846,7 +1883,12 @@ impl Model {
     }
 
     pub fn values_json(&self) -> Value {
-        json!(self.values)
+        let mut values = json!(self.values);
+        // the theme library's tiles mark the theme in use, which any change of `candidate_theme` moves
+        if self.values.contains_key(theme_store_panel::KEY) {
+            values[theme_store_panel::KEY] = json!(self.theme_store_value().to_string());
+        }
+        values
     }
 
     /// The panel's own colors (JSON, `theme::panel_palette`): the theme and light/dark word this panel is showing, so the panel changes color as soon as the choice is made.
@@ -2111,6 +2153,64 @@ impl Model {
     /// Gallery page: delete a picture.
     pub fn gallery_remove(&mut self, id: &str) -> Vec<Effect> {
         self.gallery_op(|g| gallery_panel::remove(g, id))
+    }
+
+    /// The theme library row's value (JSON, `theme_store_panel::Store::json`), marking the theme in use.
+    fn theme_store_value(&self) -> Value {
+        let current = self.values.get("candidate_theme").map(String::as_str).unwrap_or(theme::THEME_SYSTEM);
+        self.theme_store.json(&self.themes, current)
+    }
+
+    /// Theme library: the button was pressed. False while a download is already running (nothing to start).
+    pub fn theme_store_begin(&mut self) -> bool {
+        self.theme_store.begin()
+    }
+
+    /// Theme library: the download finished (on another thread; the bridge brings the result here).
+    pub fn theme_store_loaded(&mut self, result: Result<(pinshuo_config::theme_index::Index, String), String>) {
+        if let Err(why) = &result {
+            self.notice = format!("主题库下载失败：{why}");
+            self.failed = true;
+        }
+        self.theme_store.loaded(result);
+    }
+
+    /// Theme library: the search box changed.
+    pub fn theme_store_search(&mut self, query: &str) {
+        self.theme_store.search(query);
+    }
+
+    /// Theme library: install a theme of the downloaded index as `<config>/themes/<id>.json` (the site's file, byte for byte), and with `use_it` make it the candidate card's theme.
+    /// The theme row above picks it up at once (`refresh_themes`); the caller republishes the pages when that returns true.
+    pub fn theme_store_install(&mut self, id: &str, use_it: bool) -> (Vec<Effect>, bool) {
+        let Some(entry) = self.theme_store.index().and_then(|i| i.get(id)).cloned() else { return (self.refuse("主题库里没有这个主题，先点“浏览主题库”"), false) };
+        let Some(base) = self.base.clone() else { return (self.refuse("没有配置文件夹"), false) };
+        if let Err(why) = pinshuo_config::themes::install(&base, &entry.id, &entry.file_text()) {
+            return (self.refuse(&format!("安装失败：{why}")), false);
+        }
+        let changed = self.refresh_themes();
+        let mut effects = vec![Effect::Applied];
+        if use_it {
+            effects.extend(self.set_value("candidate_theme", &entry.id));
+        }
+        self.notice = if use_it { format!("已安装并使用「{}」", entry.name) } else { format!("已安装「{}」，在上面的配色主题里选用", entry.name) };
+        self.failed = false;
+        (effects, changed)
+    }
+
+    /// Theme library: delete an installed theme file (built-in themes cannot be deleted). The theme in use falls back to following the system.
+    pub fn theme_store_remove(&mut self, id: &str) -> (Vec<Effect>, bool) {
+        let Some(base) = self.base.clone() else { return (self.refuse("没有配置文件夹"), false) };
+        let name = self.themes.get(id).map(|t| t.name.clone()).unwrap_or_else(|| id.to_string());
+        match pinshuo_config::themes::remove(&base, id) {
+            Ok(true) => {}
+            Ok(false) => return (self.refuse("这个主题没有安装"), false),
+            Err(why) => return (self.refuse(&format!("删除失败：{why}")), false),
+        }
+        let changed = self.refresh_themes();
+        self.notice = format!("已删除「{name}」");
+        self.failed = false;
+        (vec![Effect::Applied], changed)
     }
 
     fn write_file(&self, name: &str, text: &str) -> Result<(), String> {
@@ -2650,6 +2750,48 @@ impl qobject::SettingsBridge {
     pub fn gallery_remove(mut self: Pin<&mut Self>, id: &QString) {
         let effects = self.as_mut().rust_mut().model.gallery_remove(&id.to_string());
         self.apply(effects);
+    }
+
+    pub fn theme_store_load(mut self: Pin<&mut Self>) {
+        if !self.as_mut().rust_mut().model.theme_store_begin() {
+            return;
+        }
+        self.as_mut().publish();
+        let url = pinshuo_config::theme_index::index_url();
+        std::thread::spawn(move || {
+            let result = pinshuo_config::theme_fetch::fetch_index(&url).map(|index| (index, url));
+            if let Some(handle) = HANDLE.get() {
+                let _ = handle.lock().unwrap().queue(move |mut obj| {
+                    obj.as_mut().rust_mut().model.theme_store_loaded(result);
+                    obj.publish();
+                });
+            }
+        });
+    }
+
+    pub fn theme_store_search(mut self: Pin<&mut Self>, query: &QString) {
+        self.as_mut().rust_mut().model.theme_store_search(&query.to_string());
+        self.publish();
+    }
+
+    pub fn theme_store_install(mut self: Pin<&mut Self>, id: &QString, use_it: bool) {
+        let (effects, themes_changed) = self.as_mut().rust_mut().model.theme_store_install(&id.to_string(), use_it);
+        self.as_mut().themes_changed(themes_changed);
+        self.apply(effects);
+    }
+
+    pub fn theme_store_remove(mut self: Pin<&mut Self>, id: &QString) {
+        let (effects, themes_changed) = self.as_mut().rust_mut().model.theme_store_remove(&id.to_string());
+        self.as_mut().themes_changed(themes_changed);
+        self.apply(effects);
+    }
+
+    /// A theme file came or went: the theme row's tiles are part of the pages, so they go out again.
+    fn themes_changed(mut self: Pin<&mut Self>, changed: bool) {
+        if changed {
+            let pages = QString::from(self.rust().model.pages_json().to_string().as_str());
+            self.as_mut().set_pages_json(pages);
+        }
     }
 
     pub fn write_snapshot_file(&self, name: &QString, text: &QString) {
@@ -4038,6 +4180,44 @@ mod tests {
     }
 
     #[test]
+    fn the_theme_library_installs_uses_and_removes_a_theme_of_the_site() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        let store = |m: &Model| serde_json::from_str::<Value>(m.values_json()[theme_store_panel::KEY].as_str().unwrap()).unwrap();
+        assert_eq!(store(&m)["phase"], "idle", "nothing is downloaded when the panel opens");
+        let (effects, changed) = m.theme_store_install("wechat", true);
+        assert!(effects.is_empty() && !changed && m.failed(), "nothing to install before the list is downloaded");
+
+        assert!(m.theme_store_begin());
+        let index = pinshuo_config::theme_index::parse(
+            r##"{"format": "pinshuo-theme-index", "version": 1, "themes": [
+                {"id": "wechat", "nameEn": "WeChat", "hue": "green", "theme": {"name": "微信", "dark": {"surface": "#191919", "text": "#e8eae8", "accent": "#2aae67"}, "light": {"surface": "#f5f7f5", "text": "#191919", "accent": "#07c160"}}}
+            ]}"##,
+        )
+        .unwrap();
+        let text = index.get("wechat").unwrap().file_text();
+        m.theme_store_loaded(Ok((index, "file:///index.json".into())));
+        assert_eq!(store(&m)["themes"][0]["status"], "available");
+
+        let (effects, changed) = m.theme_store_install("wechat", true);
+        assert!(changed, "the theme row gains a tile");
+        assert!(effects.contains(&Effect::Applied));
+        assert_eq!(std::fs::read_to_string(dir.path().join("themes/wechat.json")).unwrap(), text, "the site's file, byte for byte");
+        assert_eq!(m.value("candidate_theme"), Some("wechat"));
+        assert_eq!(file(dir.path(), "candidate-theme").as_deref(), Some("wechat\n"));
+        let tile = store(&m)["themes"][0].clone();
+        assert_eq!((tile["status"].as_str(), tile["current"].as_bool()), (Some("installed"), Some(true)));
+
+        let (_, changed) = m.theme_store_remove("wechat");
+        assert!(changed);
+        assert!(!dir.path().join("themes/wechat.json").exists());
+        assert_eq!(m.value("candidate_theme"), Some("system"), "the removed theme no longer colours the card");
+        assert_eq!(store(&m)["themes"][0]["status"], "available");
+        let (_, changed) = m.theme_store_remove("dai");
+        assert!(!changed && m.failed(), "built-in themes cannot be deleted");
+    }
+
+    #[test]
     fn candidate_ui_defaults_to_custom_and_writes_the_file_the_frontend_reads() {
         let dir = tempfile::tempdir().unwrap();
         let mut m = model_in(dir.path(), &[]);
@@ -4868,6 +5048,16 @@ mod snapshot_tests {
             std::fs::write(samples.join(format!("{name}.png")), data).unwrap();
         }
         let xdg = tmp.path().join("xdg"); // config directory read by the other parts of the helper process (toolbar), kept separate from the real one
+        // The theme library's index (decision 0075): two themes of the site, one green.
+        let theme_index = out.join("theme-index.json");
+        std::fs::write(
+            &theme_index,
+            r##"{"format": "pinshuo-theme-index", "version": 1, "site": "https://rime-themes.hagicode.com", "themes": [
+                {"id": "wechat", "nameEn": "WeChat", "hue": "green", "author": "Pinshuo", "license": "MIT", "theme": {"name": "微信", "dark": {"surface": "#191919", "text": "#e8eae8", "accent": "#2aae67"}, "light": {"surface": "#f5f7f5", "text": "#191919", "accent": "#07c160"}}},
+                {"id": "qq", "nameEn": "QQ", "hue": "blue", "author": "Pinshuo", "license": "MIT", "theme": {"name": "QQ", "dark": {"surface": "#141a22", "text": "#e6edf5", "accent": "#3aa0ff"}, "light": {"surface": "#f3f7fb", "text": "#141a22", "accent": "#0b7ad6"}}}
+            ]}"##,
+        )
+        .unwrap();
         let log = std::fs::File::create(out.join("stderr.log")).unwrap();
         let mut child = Command::new(app_binary())
             .arg("--listen")
@@ -4886,6 +5076,7 @@ mod snapshot_tests {
             .env_remove("PINSHUO_PINYIN_ENGINES")
             .env_remove("PINSHUO_VOCABULARY_DIR")
             .env_remove("PINSHUO_IMAGES_DIR")
+            .env(pinshuo_config::theme_index::INDEX_URL_ENV, &theme_index) // the theme library reads a local index: snapshots never touch the network
             .env("PINSHUO_UI_SAMPLE_PINYIN_BACKENDS", "doubao,wanxiang,rime-frost,libime") // the Gateway registers only these four engines; QQ拼音 is missing
             .stdin(Stdio::null())
             .stderr(log)
@@ -5054,7 +5245,19 @@ mod snapshot_tests {
         assert_eq!((edited["values"]["pinyin_tap_outcome_stats"].as_str(), edited["values"]["tap_outcome_stats"].as_str()), (Some("off"), Some("off")), "{edited}");
         assert_eq!(std::fs::read_to_string(cfg.join("tap-outcome-stats")).unwrap().trim(), "off");
         let general = state(&out, "settings-general");
-        assert_eq!(group_titles(&general), ["配色", "文件", "环境变量"]);
+        assert_eq!(group_titles(&general), ["配色", "主题库", "文件", "环境变量"]);
+        let store = |st: &Value| serde_json::from_str::<Value>(st["values"][theme_store_panel::KEY].as_str().unwrap()).unwrap();
+        assert_eq!(store(&general)["phase"], "idle", "opening the panel downloads nothing");
+        // The theme library: the button downloads the (local) index; a search by colour family and an install write the site's file and add a swatch.
+        let loaded = store(&state(&out, "settings-theme-store"));
+        assert_eq!((loaded["phase"].as_str(), loaded["total"].as_u64()), (Some("ready"), Some(2)), "{loaded}");
+        let installed = state(&out, "settings-theme-store-installed");
+        let after = store(&installed);
+        assert_eq!((after["query"].as_str(), after["matched"].as_u64()), (Some("绿"), Some(1)), "{after}");
+        assert_eq!((after["themes"][0]["id"].as_str(), after["themes"][0]["status"].as_str()), (Some("wechat"), Some("installed")), "{after}");
+        assert!(!installed["failed"].as_bool().unwrap(), "{}", installed["notice"]);
+        assert!(cfg.join("themes/wechat.json").exists(), "installed into the config folder's themes");
+        assert_eq!(installed["values"]["candidate_theme"].as_str(), Some(TEST_THEME.0), "installing alone does not switch the theme");
         assert_eq!(&rows(&general)[..2], ["candidate_theme", "candidate_scheme"]);
         assert_eq!((general["values"]["candidate_theme"].as_str(), general["values"]["candidate_scheme"].as_str()), (Some(TEST_THEME.0), Some(TEST_THEME.1)), "the panel shows what the files say");
         assert_eq!(rows(&pinyin)[0], "pinyin_profile");
@@ -5081,7 +5284,7 @@ mod snapshot_tests {
         assert_eq!(rows(&shortcuts).len(), 17);
         assert!(shortcuts["contentHeight"].as_f64().unwrap() <= shortcuts["viewHeight"].as_f64().unwrap() + 1.0, "the whole shortcuts page fits: {shortcuts}");
         let general = state(&out, "settings-general");
-        assert_eq!(rows(&general), ["candidate_theme", "candidate_scheme", "config_dir", "overrides"]);
+        assert_eq!(rows(&general), ["candidate_theme", "candidate_scheme", "theme_store", "config_dir", "overrides"]);
         assert_eq!(general["values"]["overrides"], "PINSHUO_VOICE_SIZE=medium");
         assert!(general["values"]["config_dir"].as_str().unwrap().replace('\\', "/").ends_with("/config"), "snapshot mode uses config in the snapshot directory: {}", general["values"]["config_dir"]);
 

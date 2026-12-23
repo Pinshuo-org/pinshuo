@@ -452,7 +452,7 @@ Window {
     function splitGroups(groups, n) {
         var cols = [], load = [];
         for (var c = 0; c < n; c++) { cols.push([]); load.push(0); }
-        var tall = { screens: 1, themes: 1, profiles: 1, list: 1 };
+        var tall = { screens: 1, themes: 1, themeStore: 1, profiles: 1, list: 1 };
         for (var i = 0; i < groups.length; i++) {
             var w = 1;
             for (var k = 0; k < groups[i].entries.length; k++)
@@ -1251,6 +1251,7 @@ Window {
                                                                  : rowBox.modelData.control === "profiles" ? profileRow
                                                                  : rowBox.modelData.control === "list" ? listRow
                                                                  : rowBox.modelData.control === "gallery" ? galleryRow
+                                                                 : rowBox.modelData.control === "themeStore" ? themeStoreRow
                                                                  : rowBox.modelData.control === "shortcut" ? shortcutRow : infoRow
                                             }
                                         }
@@ -2292,6 +2293,230 @@ Window {
     // The value is the list as JSON text, newest first (src/vocabulary_panel.rs); an add or a remove goes to the files at once and the
     // list comes back re-read. Batch add takes one entry per line and writes nothing when a line is bad. A box to filter shows up
     // once the list is long, and only the first batch is drawn until "show more".
+    // The theme library (decision 0075): the themes of the theme site, downloaded only when the button is pressed (the bridge fetches on a thread of its own and
+    // publishes the result). The search filters the downloaded list; each tile shows the theme's dark and light card and one or two actions:
+    // 安装 / 使用 (install, or install and use), 使用 / 删除 once installed, 更新 when a custom theme of that id has other colours, 使用中 for the one in use.
+    component StoreButton: Rectangle {
+        id: sb
+        property string text: ""
+        property string label: sb.text
+        property bool primary: false
+        property color ink: "#17191d"
+        property color paper: "#f2f0ea"
+        property color line: "#d9d5c9"
+        property color hover: "#e8e5dc"
+        signal clicked()
+        width: Math.max(sbText.implicitWidth + 18, 44)
+        height: 26
+        radius: 7
+        color: sb.primary ? sb.ink : (sbHit.containsMouse ? sb.hover : sb.paper)
+        border.width: sb.primary ? 0 : 1
+        border.color: sb.line
+        activeFocusOnTab: true
+        Accessible.role: Accessible.Button
+        Accessible.name: sb.label
+        Keys.onReturnPressed: sb.clicked()
+        Keys.onSpacePressed: sb.clicked()
+        Text { id: sbText; anchors.centerIn: parent; text: sb.text; color: sb.primary ? sb.paper : sb.ink; font.pixelSize: 12 }
+        MouseArea { id: sbHit; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: sb.clicked() }
+        Rectangle { anchors.fill: parent; anchors.margins: -3; radius: 9; color: "transparent"; border.width: 2; border.color: sb.ink; visible: sb.activeFocus }
+    }
+
+    Component {
+        id: themeStoreRow
+        Item {
+            id: ts
+            readonly property var entry: parent.entryData
+            readonly property var store: backend.parse(backend.values[ts.entry.key], ({ phase: "idle", error: "", url: "", query: "", total: 0, matched: 0, themes: [] }))
+            readonly property bool loading: ts.store.phase === "loading"
+            readonly property bool ready: ts.store.phase === "ready"
+            implicitHeight: sbody.implicitHeight + 32
+
+            Column {
+                id: sbody
+                x: 18
+                y: 16
+                width: parent.width - 36
+                spacing: 12
+
+                Column {
+                    width: sbody.width
+                    spacing: 3
+                    Row {
+                        spacing: 8
+                        Text { text: ts.entry.label; color: win.ink; font.pixelSize: 14; font.weight: Font.Medium }
+                        Text {
+                            visible: ts.ready
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: ts.store.query !== "" ? ts.store.matched + " / " + ts.store.total + " 套" : ts.store.total + " 套"
+                            color: win.mute
+                            font.pixelSize: 13
+                        }
+                    }
+                    Text { width: sbody.width; text: ts.entry.desc; color: win.mute; font.pixelSize: 13; wrapMode: Text.Wrap }
+                }
+
+                Row {
+                    id: storeBar
+                    width: sbody.width
+                    spacing: 8
+                    Rectangle {
+                        id: loadBtn
+                        width: loadText.implicitWidth + 28
+                        height: 34
+                        radius: 8
+                        color: ts.loading ? win.line : win.ink
+                        activeFocusOnTab: !ts.loading
+                        Accessible.role: Accessible.Button
+                        Accessible.name: loadText.text
+                        function go() { if (!ts.loading) panel.themeStoreLoad(); }
+                        Keys.onReturnPressed: loadBtn.go()
+                        Keys.onSpacePressed: loadBtn.go()
+                        Text {
+                            id: loadText
+                            anchors.centerIn: parent
+                            text: ts.loading ? "正在下载…" : ts.ready ? "刷新" : ts.store.phase === "failed" ? "重试" : "浏览主题库"
+                            color: ts.loading ? win.mute : win.paper
+                            font.pixelSize: 14
+                        }
+                        MouseArea { anchors.fill: parent; cursorShape: ts.loading ? Qt.ArrowCursor : Qt.PointingHandCursor; onClicked: loadBtn.go() }
+                        Rectangle { anchors.fill: parent; anchors.margins: -3; radius: 11; color: "transparent"; border.width: 2; border.color: win.ink; visible: loadBtn.activeFocus }
+                    }
+                    LineInput {
+                        id: storeSearch
+                        visible: ts.ready
+                        width: storeBar.width - loadBtn.width - storeBar.spacing
+                        hint: "搜索：名字、英文名或色系，如 微信、nord、绿"
+                        label: "搜索主题库"
+                        ink: win.ink; paper: win.paper; line: win.line; mute: win.mute
+                        onEdited: panel.themeStoreSearch(storeSearch.text)
+                        Component.onCompleted: storeSearch.text = ts.store.query
+                    }
+                }
+
+                Text {
+                    visible: ts.store.phase === "failed"
+                    width: sbody.width
+                    text: "下载失败：" + ts.store.error
+                    color: win.bad
+                    font.pixelSize: 13
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    visible: ts.ready && ts.store.matched === 0
+                    width: sbody.width
+                    text: "没有符合的主题"
+                    color: win.mute
+                    font.pixelSize: 13
+                }
+
+                Flow {
+                    visible: ts.ready
+                    width: sbody.width
+                    spacing: 10
+                    Repeater {
+                        model: ts.ready ? ts.store.themes : []
+                        delegate: Rectangle {
+                            id: st
+                            required property var modelData
+                            readonly property string status: st.modelData.status
+                            readonly property bool inUse: st.status === "installed" && st.modelData.current
+                            width: 146
+                            height: 138
+                            radius: 12
+                            color: win.paper
+                            border.width: st.inUse ? 2 : 1
+                            border.color: st.inUse ? win.ink : win.line
+                            Accessible.role: Accessible.ListItem
+                            Accessible.name: st.modelData.name + "，" + st.modelData.hueLabel + "色系，"
+                                             + (st.inUse ? "使用中" : st.status === "installed" ? "已安装" : st.status === "differs" ? "已有同名主题，颜色不同" : "未安装")
+
+                            Row {
+                                x: (st.width - width) / 2
+                                y: 10
+                                spacing: 6
+                                MiniCard { sw: st.modelData.dark }
+                                MiniCard { sw: st.modelData.light }
+                            }
+                            Row {
+                                x: 10
+                                y: 70
+                                width: st.width - 20
+                                spacing: 6
+                                Text {
+                                    width: Math.min(implicitWidth, st.width - 20 - hueTag.width - 6)
+                                    elide: Text.ElideRight
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: st.modelData.name
+                                    color: win.ink
+                                    font.pixelSize: 13
+                                    font.weight: st.inUse ? Font.Medium : Font.Normal
+                                }
+                                Rectangle {
+                                    id: hueTag
+                                    visible: st.modelData.hueLabel !== ""
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: hueText.implicitWidth + 10
+                                    height: 16
+                                    radius: 8
+                                    color: "transparent"
+                                    border.width: 1
+                                    border.color: win.line
+                                    Text { id: hueText; anchors.centerIn: parent; text: st.modelData.hueLabel; color: win.mute; font.pixelSize: 10 }
+                                }
+                            }
+                            Row {
+                                x: 10
+                                y: 100
+                                spacing: 6
+                                StoreButton {
+                                    visible: st.status === "available"
+                                    text: "安装"; label: "安装" + st.modelData.name
+                                    ink: win.ink; paper: win.paper; line: win.line; hover: win.hover
+                                    onClicked: panel.themeStoreInstall(st.modelData.id, false)
+                                }
+                                StoreButton {
+                                    visible: st.status === "differs"
+                                    text: "更新"; label: "用主题库的版本更新" + st.modelData.name
+                                    ink: win.ink; paper: win.paper; line: win.line; hover: win.hover
+                                    onClicked: panel.themeStoreInstall(st.modelData.id, false)
+                                }
+                                StoreButton {
+                                    visible: !st.inUse && st.status !== "differs"
+                                    primary: true
+                                    text: "使用"; label: "使用" + st.modelData.name
+                                    ink: win.ink; paper: win.paper; line: win.line; hover: win.hover
+                                    onClicked: panel.themeStoreInstall(st.modelData.id, true)
+                                }
+                                Text {
+                                    visible: st.inUse
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: "使用中"
+                                    color: win.ink
+                                    font.pixelSize: 12
+                                    font.weight: Font.Medium
+                                }
+                                StoreButton {
+                                    visible: st.status === "installed"
+                                    text: "删除"; label: "删除" + st.modelData.name
+                                    ink: win.ink; paper: win.paper; line: win.line; hover: win.hover
+                                    onClicked: panel.themeStoreRemove(st.modelData.id)
+                                }
+                            }
+                        }
+                    }
+                }
+                Text {
+                    visible: ts.ready && ts.store.matched > ts.store.themes.length
+                    width: sbody.width
+                    text: "只列出前 " + ts.store.themes.length + " 套，输入名字或色系缩小范围"
+                    color: win.mute
+                    font.pixelSize: 12
+                }
+            }
+        }
+    }
+
     // The picture gallery (the images page): the editor is GalleryEditor.qml; this row only connects it to the bridge. The bridge calls are synchronous, so each one answers on return:
     // whether it was applied (appliedCount went up) and the sentence it left in the status bar.
     Component {
@@ -2982,6 +3207,13 @@ Window {
             out.push({ name: "settings-wide-images", page: "images", stage: "overview", query: "", scroll: 0, width: 1400, height: 1500 });
             out.push({ name: "settings-compact-images", page: "images", stage: "overview", query: "", scroll: 0, width: 560, height: 2600 });
             out.push({ name: "settings-compact-search", page: "", stage: "overview", query: "屏幕", scroll: 0, width: 560, height: 800 });
+            // the theme library (decision 0075) through the real invocables: the test points PINSHUO_THEME_INDEX_URL at a local index, so nothing goes to the network.
+            // The download runs on a thread of its own; a local file is back long before the step settles. Then a search by colour family and an install (not used,
+            // so the steps below still see the configured theme).
+            out.push({ name: "settings-theme-store", page: "general", stage: "overview", query: "", scroll: 0, width: 1000, height: 1400,
+                       act: function () { panel.themeStoreLoad(); } });
+            out.push({ name: "settings-theme-store-installed", page: "general", stage: "overview", query: "", scroll: 0, width: 1000, height: 1600,
+                       act: function () { panel.themeStoreSearch("绿"); panel.themeStoreInstall("wechat", false); } });
             // the panel follows the theme system: a dark variant of another theme, picked on the general page, recolours the whole window at once.
             // Last on purpose: the choice stays, and every step above is measured against the one theme the test configured.
             out.push({ name: "settings-themed", page: "general", stage: "overview", query: "", scroll: 0, width: 1000, height: 800,

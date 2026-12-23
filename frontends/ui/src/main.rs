@@ -22,6 +22,7 @@ mod sound;
 #[cfg(test)]
 mod session_tests;
 mod theme;
+mod theme_store_panel;
 mod toolbar;
 mod tray;
 #[cfg(all(test, unix))]
