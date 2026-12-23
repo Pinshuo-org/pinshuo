@@ -51,7 +51,7 @@ The binary also takes `--register [path]` (register and enable the input sources
 | `PINSHUO_MACOS_INSTALLER_IDENTITY` | `build-pkg.sh` | `Developer ID Installer: …`: sign the package. Unset: unsigned. |
 | `PINSHUO_MACOS_NOTARY_PROFILE`, or `APPLE_ID` + `APPLE_TEAM_ID` + `APPLE_APP_PASSWORD` | `build-pkg.sh` | Notarize and staple a signed package. |
 
-Log: `~/Library/Logs/Pinshuo/pinshuo-macos.log` (rotated to `.log.1` at 1 MiB). Each line also goes to stderr, so `log stream` and Console show it.
+Log: `~/Library/Logs/Pinshuo/pinshuo-macos.log` (rotated to `.log.1` at 1 MiB). Console.app lists the file under Log Reports. Each line also goes to stderr, which you only see when you run the binary from a terminal.
 
 ## Install for users
 
@@ -59,7 +59,7 @@ Log: `~/Library/Logs/Pinshuo/pinshuo-macos.log` (rotated to `.log.1` at 1 MiB). 
 2. Open `pinshuo-<version>-macos-universal.pkg`. It installs `Pinshuo.app` to `/Library/Input Methods` and registers it for the signed-in user.
 3. In System Settings → Keyboard → Input Sources, add 拼说拼音 under Simplified Chinese if it is not listed. After the first install you may need to log out and back in.
 
-Release builds are unsigned until the macOS signing secrets are set (see the `macos` job in `.github/workflows/release.yml`). Until then Gatekeeper blocks the package: open it from Finder with Control-click → Open, or allow it in System Settings → Privacy & Security.
+Release builds are unsigned until the macOS signing secrets are set (see the `macos` job in `.github/workflows/release.yml`). Until then Gatekeeper blocks the package: after the first blocked attempt, click Open Anyway in System Settings → Privacy & Security (on macOS 15 the Finder Control-click → Open bypass no longer works), then open the package again.
 
 ## How it works
 
