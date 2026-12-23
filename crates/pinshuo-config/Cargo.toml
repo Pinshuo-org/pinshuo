@@ -18,6 +18,8 @@ thiserror.workspace = true
 pinyin = { version = "0.11", default-features = false, features = ["plain", "heteronym"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"], optional = true }
 sha2 = { version = "0.10", optional = true }
+# `theme-fetch` (decision 0075): download the theme index of the theme site; only the command line and the UI helper ask for it.
+ureq = { version = "3", default-features = false, features = ["rustls"], optional = true }
 
 [features]
 default = []
@@ -25,9 +27,10 @@ default = []
 gallery-read = []
 gallery = ["gallery-read", "dep:pinyin"]
 gallery-import = ["gallery", "dep:image", "dep:sha2"]
+theme-fetch = ["dep:ureq"]
 
 [dev-dependencies]
 # the tests of the gallery need its import side too
-pinshuo-config = { path = ".", features = ["gallery-import"] }
+pinshuo-config = { path = ".", features = ["gallery-import", "theme-fetch"] }
 pinshuo-symbols = { path = "../pinshuo-symbols" }
 tempfile.workspace = true

@@ -11,7 +11,7 @@ name = "pinshuo"
 path = "src/main.rs"
 
 [dependencies]
-pinshuo-config = { path = "../../crates/pinshuo-config", features = ["gallery-import"] }
+pinshuo-config = { path = "../../crates/pinshuo-config", features = ["gallery-import", "theme-fetch"] }
 pinshuo-proto = { path = "../../crates/pinshuo-proto" }
 clap.workspace = true
 hyper-util.workspace = true
