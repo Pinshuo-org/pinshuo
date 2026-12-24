@@ -88,6 +88,11 @@ backends/wanxiang/scripts/disable-auto-phrase.sh --restore  # restore
 Rime patches cannot remove one item from a list, so the script reads `wanxiang.schema.yaml` in the user directory and writes the whole `engine/filters` without `auto_phrase` into `wanxiang.custom.yaml` (marked; can be run repeatedly). After upgrading Wanxiang, just run it again.
 Cost: Wanxiang's built-in English phrase creation (input ending in `\` and committed is recorded in the English dictionary) no longer works; Chinese phrase creation was already off. It affects only the `wanxiang` scheme, not rime-ice or rime-frost.
 
+## Sessions
+
+The protocol has no call that closes a session, so the backend keeps at most 8 IME sessions. When a ninth is needed, the least recently used one
+that is not composing is destroyed; its next key starts a new session, without the earlier context. The same applies to Rime Ice and Rime Frost.
+
 ## Running and parameters
 
 The container's default entry point is `pinshuo-backend-wanxiang`; the main command-line arguments are:

@@ -33,8 +33,10 @@ use crate::keymap;
 
 /// Default candidate page size (protocol: 0 means the default, 5).
 pub const DEFAULT_PAGE_SIZE: u32 = 5;
-/// Upper bound on IME sessions kept at once. When exceeded, sessions that are not composing are evicted first.
-const MAX_SESSIONS: usize = 32;
+/// Upper bound on IME sessions kept at once. When it is reached, the least recently used session that is not composing is evicted.
+/// The protocol has no call that closes a session, so idle ones stay until this bound; every live session makes each key slower
+/// (the Lua scripts keep state per session).
+const MAX_SESSIONS: usize = 8;
 
 /// A business rejection: an error code plus fixed explanatory text. The text never contains user input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,6 +124,8 @@ struct Sess {
     /// Number of candidates in that snapshot.
     candidates: usize,
     composing: bool,
+    /// `State::clock` at the last key this session received.
+    used: u64,
     /// Preedit (as-is), candidates and page size most recently returned to the caller; when reading deep, checks that it is "the same table, only appended to".
     /// `candidates` is still the full-table count in the engine; selection indices are counted against the full table.
     preedit: String,
@@ -131,6 +135,8 @@ struct Sess {
 
 struct State {
     sessions: HashMap<String, Sess>,
+    /// Counts key presses, to order sessions by last use.
+    clock: u64,
 }
 
 pub struct Engine {
@@ -155,6 +161,7 @@ impl Engine {
             software: Mutex::new(crate::software::SoftwareInfo::default()),
             state: Mutex::new(State {
                 sessions: HashMap::new(),
+                clock: 0,
             }),
             next_snapshot: AtomicU64::new(1),
             resources: pinshuo_resources::ResourceReader::from_env(),
@@ -403,27 +410,28 @@ impl Engine {
         Ok(())
     }
 
-    /// Fetches (or creates) the IME session for this `session_id`. When there are too many sessions, those not composing are evicted first.
+    /// Fetches (or creates) the IME session for this `session_id`, evicting one idle session when `MAX_SESSIONS` is reached.
     fn ensure_session(
         &self,
         st: &mut MutexGuard<'_, State>,
         ime: &dyn Ime,
         session_id: &str,
     ) -> Result<u64, Rejection> {
-        if let Some(s) = st.sessions.get(session_id) {
+        st.clock += 1;
+        let now = st.clock;
+        if let Some(s) = st.sessions.get_mut(session_id) {
+            s.used = now;
             return Ok(s.ime_id);
         }
         if st.sessions.len() >= MAX_SESSIONS {
-            let idle: Vec<String> = st
+            let oldest = st
                 .sessions
                 .iter()
                 .filter(|(_, s)| !s.composing)
-                .map(|(k, _)| k.clone())
-                .collect();
-            for key in idle {
-                if let Some(s) = st.sessions.remove(&key) {
-                    ime.destroy_session(s.ime_id);
-                }
+                .min_by_key(|(_, s)| s.used)
+                .map(|(k, _)| k.clone());
+            if let Some(s) = oldest.and_then(|key| st.sessions.remove(&key)) {
+                ime.destroy_session(s.ime_id);
             }
         }
         let ime_id = ime.create_session().ok_or(Rejection::new(
@@ -437,6 +445,7 @@ impl Engine {
                 snapshot: 0,
                 candidates: 0,
                 composing: false,
+                used: now,
                 preedit: String::new(),
                 sent: Vec::new(),
                 page_size: DEFAULT_PAGE_SIZE,
@@ -753,6 +762,7 @@ mod tests {
             snapshot: 0,
             candidates: 0,
             composing: false,
+            used: 0,
             preedit: String::new(),
             sent: Vec::new(),
             page_size: DEFAULT_PAGE_SIZE,
@@ -835,6 +845,31 @@ mod tests {
         engine
             .pinyin_select("s", candidates.snapshot, index, SelectKey::Digit as i32)
             .expect("partial selection")
+    }
+
+    #[test]
+    fn at_the_session_limit_only_the_least_recently_used_idle_session_is_evicted() {
+        let engine = Engine::new(EngineConfig::default());
+        engine.attach(Arc::new(crate::mock::MockIme::new()));
+        let key = KeyEvent { virtual_key: u32::from(b'N'), modifiers: None };
+        let press = |id: &str| {
+            engine.pinyin_key(id, Some(&key), 0).expect("key");
+        };
+        // "0" stays composing; the others are reset, so they are idle.
+        press("0");
+        for n in 1..MAX_SESSIONS {
+            press(&n.to_string());
+            engine.pinyin_reset(&n.to_string()).expect("reset");
+        }
+        // Using "1" again makes "2" the oldest idle one.
+        press("1");
+        engine.pinyin_reset("1").expect("reset");
+        press("new");
+
+        let st = lock(&engine.state);
+        assert_eq!(st.sessions.len(), MAX_SESSIONS);
+        assert!(!st.sessions.contains_key("2"));
+        assert!(["0", "1", "3", "new"].iter().all(|id| st.sessions.contains_key(*id)));
     }
 
     /// A stand-in for flypy's double-letter syllable: the keys `aa` show as one `a`, so the single key `a` shows the same letters.
