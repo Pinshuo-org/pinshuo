@@ -14,7 +14,7 @@ struct Backup {
     previous: Option<String>,
 }
 
-fn read_optional(path: &Path) -> Result<Option<String>, String> {
+pub(super) fn read_optional(path: &Path) -> Result<Option<String>, String> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -22,7 +22,7 @@ fn read_optional(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
-fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+pub(super) fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     let result = (|| -> io::Result<()> {
         let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
         match fs::metadata(path) {
@@ -38,8 +38,16 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     result.map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn parse(text: &str) -> Result<Value, String> {
+pub(super) fn parse(text: &str) -> Result<Value, String> {
     serde_yaml_ng::from_str(text).map_err(|e| format!("invalid YAML: {e}"))
+}
+
+pub(super) fn read_schema(options: &RimeOptions) -> Result<String, String> {
+    match read_optional(&options.user_data_dir.join("wanxiang.schema.yaml"))? {
+        Some(text) => Ok(text),
+        None => fs::read_to_string(options.shared_data_dir.join("wanxiang.schema.yaml"))
+            .map_err(|e| format!("cannot read wanxiang.schema.yaml: {e}")),
+    }
 }
 
 fn filtered_custom(schema: &str, original: Option<&str>) -> Result<Option<String>, String> {
@@ -89,7 +97,8 @@ pub(super) fn configure(options: &RimeOptions, enabled: bool) -> Result<(), Stri
     let backup = options
         .user_data_dir
         .join(".pinshuo-auto-phrase-backup.json");
-    let current = read_optional(&custom)?;
+    // The `super_symbols` block is added after this step and is not part of what the backup tracks.
+    let current = read_optional(&custom)?.and_then(crate::super_symbols::without_block);
     let mut original = current.clone();
     if let Some(text) = read_optional(&backup)? {
         let state: Backup =
@@ -117,12 +126,7 @@ pub(super) fn configure(options: &RimeOptions, enabled: bool) -> Result<(), Stri
     if enabled {
         return Ok(());
     }
-    let schema = options.user_data_dir.join("wanxiang.schema.yaml");
-    let schema = match read_optional(&schema)? {
-        Some(text) => text,
-        None => fs::read_to_string(options.shared_data_dir.join("wanxiang.schema.yaml"))
-            .map_err(|e| format!("cannot read wanxiang.schema.yaml: {e}"))?,
-    };
+    let schema = read_schema(options)?;
     let Some(applied) = filtered_custom(&schema, original.as_deref())? else {
         if backup.exists() {
             return configure(options, true);

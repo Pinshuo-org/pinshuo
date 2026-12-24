@@ -18,6 +18,7 @@ use pinshuo_backend_wanxiang::rime::{Canary, RimeIme, RimeOptions, RimeStartErro
 use pinshuo_backend_wanxiang::{start, ListenAddr};
 
 mod auto_phrase;
+mod super_symbols;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -151,6 +152,10 @@ fn bring_up(engine: &Engine, options: &RimeOptions, auto_phrase: bool) {
         eprintln!("pinshuo-backend-wanxiang: auto_phrase configuration failed: {e}");
         engine.set_health(Health::Failed(format!("auto_phrase configuration failed: {e}")));
         return;
+    }
+    // Only saves memory and time, so a custom file it cannot edit does not stop the engine.
+    if let Err(e) = super_symbols::configure(options) {
+        eprintln!("pinshuo-backend-wanxiang: super_symbols kept: {e}");
     }
         eprintln!("pinshuo-backend-wanxiang: starting librime (the first run deploys the scheme, which can take over ten seconds)");
     match RimeIme::start(options) {

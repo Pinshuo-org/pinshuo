@@ -88,6 +88,16 @@ backends/wanxiang/scripts/disable-auto-phrase.sh --restore  # restore
 Rime patches cannot remove one item from a list, so the script reads `wanxiang.schema.yaml` in the user directory and writes the whole `engine/filters` without `auto_phrase` into `wanxiang.custom.yaml` (marked; can be run repeatedly). After upgrading Wanxiang, just run it again.
 Cost: Wanxiang's built-in English phrase creation (input ending in `\` and committed is recorded in the English dictionary) no longer works; Chinese phrase creation was already off. It affects only the `wanxiang` scheme, not rime-ice or rime-frost.
 
+## `super_symbols` is always removed
+
+At startup the backend also takes `lua_translator@*wanxiang.super_symbols` out of Wanxiang's `engine/translators`. That translator only answers
+`/sym` and `/emoji`, and a composition here can only start with a letter, so it could not be reached; it still loaded about 2600 symbol entries
+into every IME session, and each key got slower as sessions accumulated.
+
+The list is written as a marked block (`# >>> pinshuo: super_symbols` … `# <<< pinshuo: super_symbols`) under `patch:` in `wanxiang.custom.yaml`.
+The rest of the file, comments included, is left as it is and can still be edited; the block is regenerated from the scheme at each start.
+If your file already patches `engine/translators` (or `engine`), it is left alone.
+
 ## Sessions
 
 The protocol has no call that closes a session, so the backend keeps at most 8 IME sessions. When a ninth is needed, the least recently used one
