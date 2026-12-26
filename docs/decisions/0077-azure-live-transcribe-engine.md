@@ -6,7 +6,7 @@ Status: Accepted (2026-12-25). From the owner's request to use `gpt-live-transcr
 
 The `azure` engine uses the Azure Speech SDK with `AZURE_SPEECH_KEY` and `AZURE_SPEECH_REGION`. `gpt-live-transcribe` is not reachable that way: it is a model deployed on a Microsoft Foundry (Azure OpenAI) resource and spoken to over `wss://<resource>.openai.azure.com/openai/v1/realtime?intent=transcription`, with the deployment name in the session configuration. Its input is 24 kHz PCM16; the Gateway and the recorders produce 16 kHz. It takes language hints and a list of keywords, and has no server voice detection, so the client commits the input buffer when the key is released.
 
-The deployment reports a limit of 10 requests per minute. Measured on 2026-12-25, 25 utterances on one connection within 43 seconds and 20 new connections within 8 seconds were all accepted, so the figure does not count commits or connections as observed. Under a bulk replay the service processed about three seconds of audio per second in total, whatever the number of connections.
+The deployment reports a limit of 10 requests per minute. Measured on 2026-12-25, 25 utterances on one connection within 43 seconds and 20 new connections within 8 seconds were all accepted, so the figure does not count commits or connections as observed.
 
 ## Decision
 
@@ -54,4 +54,6 @@ Token error is the edit distance over Chinese characters, English words and numb
 On these recordings `azurelive` recalls more English words than SenseVoice on the same audio and makes more errors overall. The difference is largest on utterances under 5 seconds. Silence before and after the audio and `delay: xhigh` did not clearly change that. Because compression hurts this model more than SenseVoice, a fair comparison with the other engines needs live use with original audio.
 
 **Latency**, 12 retained utterances sent one at a time at real-time speed: release to final text 1.1 s median (0.4 to 3.0 s), first draft about 2.2 s after speech starts. No run of these measurements was refused for rate.
+
+**Upload bandwidth decides the latency.** The session sends base64 PCM, about 64 KB/s of upload while speaking, and audio that cannot be sent in time delays the result. With the test machine's uplink busy with other traffic, six alternating runs each of one 9 s sentence gave release to final text of 3.2 to 12.2 s with `audio/pcm` and 0.4 to 0.7 s with `audio/pcmu` (G.711, a sixth of the size). G.711 misread the end of that sentence in 4 of 6 runs and PCM in none, so it is not used; its accuracy has not been evaluated. The bulk replay's ceiling of about three seconds of audio per second is consistent with the same limit.
 
