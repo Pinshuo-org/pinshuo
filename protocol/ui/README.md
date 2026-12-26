@@ -65,6 +65,10 @@ Multi-engine speech draws the lane view (`VoicePanel.lanes`) before the choice c
 - The frontend only accepts clicks from the `Scene` that is drawing the lane view; clicks with an expired `scene_seq` are discarded; after the choice card appears, clicks go through `ChoicePicked`.
 - A helper process with `mouse_pick` false cannot be clicked for lanes, and frontend behavior is unchanged.
 
+## Silence countdown (`VoicePanel.idle_left_ms`, `idle_total_ms`)
+
+While continuous recording stands by, the frontend says how long it has before it ends by itself (decision 0079). The helper counts down on its own from `idle_left_ms`, against `idle_total_ms`, until the next Scene; no further messages are needed. Both are 0 when there is no countdown.
+
 ## Selection rate bar (`VoicePanel.record`)
 
 `VoicePanel.record` (field 8, optional) is how often each engine was picked by a person over the last 90 days; its type is `EngineRecord` from `client.proto` (`engine_id`, `picks`, `won`).

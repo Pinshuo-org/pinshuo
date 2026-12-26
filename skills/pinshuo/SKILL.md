@@ -71,6 +71,8 @@ pinshuo config set voice-suffix-enabled on    # set to off to disable it and kee
 pinshuo config set voice-suffix-blacklist qq,telegram   # no suffix in these programs (only fcitx5 can get the program identifier)
 pinshuo config set speech-engines doubao sensevoice   # preferred speech engines (the list can be written as separate values)
 pinshuo config unset speech-engines           # back to the default: all engines in the Gateway config
+pinshuo config set speech-engines-continuous sensevoice   # only for continuous (tap to record) dictation
+pinshuo config unset speech-engines-continuous            # continuous follows speech-engines again
 
 # Voice hotwords (words speech recognition favours)
 pinshuo voice-hotword list
