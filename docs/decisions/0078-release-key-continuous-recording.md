@@ -1,6 +1,6 @@
 # 0078 Release-key continuous recording: tap to start, pauses split sentences, each one is committed at once, tap to end
 
-Status: Accepted (2026-12-26). From the owner's request to dictate without holding a key. Extends ADR 0004 and 0045; hold to speak stays the default and is unchanged. Linux frontends only (fcitx5 and IBus).
+Status: Accepted (2026-12-26). Item 4 is superseded by ADR 0079 (a silence timeout also ends it). From the owner's request to dictate without holding a key. Extends ADR 0004 and 0045; hold to speak stays the default and is unchanged. Linux frontends only (fcitx5 and IBus).
 
 ## Context
 
