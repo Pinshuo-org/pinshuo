@@ -1,6 +1,6 @@
 # Recognition services (backends/asr/services)
 
-Containerized speech engines. One `Containerfile` with the build argument `ENGINE` builds the images for `sensevoice`, `funasr`, `qwen` and `azure`. Each image contains both the recognition service and the adapter backend (`backends/asr`), so one container is a complete speech backend.
+Containerized speech engines. One `Containerfile` with the build argument `ENGINE` builds the images for `sensevoice`, `funasr`, `qwen`, `azure` and `azurelive`. Each image contains both the recognition service and the adapter backend (`backends/asr`), so one container is a complete speech backend.
 
 ```text
 services/
@@ -11,6 +11,7 @@ services/
   funasr/            funasr_asr_service.py, requirements.txt
   qwen/              qwen_asr_service.py, requirements.txt
   azure/             azure_service.py, requirements.txt (does not use the shared base class)
+  azurelive/         azurelive_service.py (reuses azure_service.py's session protocol and vocabulary reading), requirements.txt, test_azurelive.py
 ```
 
 | Engine | Recognition | Status |
@@ -19,6 +20,7 @@ services/
 | `funasr` | Fun-ASR-Nano int8 (sherpa-onnx, CPU) | containerized |
 | `qwen` | Qwen3-ASR-0.6B (ONNX Runtime, CPU) | containerized |
 | `azure` | Azure Speech SDK (cloud service, audio is uploaded) | containerized |
+| `azurelive` | `gpt-live-transcribe` over the Azure realtime WebSocket (cloud service, audio is uploaded) | containerized |
 
 ## Origins
 
@@ -30,6 +32,8 @@ The scripts are copied from taijie-ime's recognition services (installed under `
 | `funasr/funasr_asr_service.py` | `funasr-asr-service/funasr_asr_service.py` | None |
 | `qwen/qwen_asr_service.py` | `qwen-asr-service/qwen_asr_service.py` | None |
 | `azure/azure_service.py` | `azure-speech-service/azure_service.py` | None |
+
+`azurelive/azurelive_service.py` was written in this repository (decision 0077). Its tests need no network or key: `python3 -B azurelive/test_azurelive.py`, run from this directory.
 
 The socket, model directory and draft interval are given by environment variables (`LOCAL_ASR_*`, `FUNASR_ASR_*`, `QWEN_ASR_*`, `AZURE_SPEECH_SOCKET`), set by the entrypoint script. For azure, the key and vocabulary locations are passed to the script as `XDG_CONFIG_HOME=/config` and `TAIJIE_VOCABULARY_DIR=/vocabulary` (mounts are in `deploy/pinshuo.sh`). The draft interval defaults to 2 seconds, the same as taijie-ime's systemd units.
 The recognition service may additionally support one socket method, `vocabulary.set` (`params.phrases`, replaces the whole table, an empty table clears it, returns `accepted`). Only azure implements it so far. The adapter backend passes the Gateway-pushed vocabulary to it only when started with `--vocabulary` (decision 0008).
