@@ -36,6 +36,7 @@ const DISPLAY_NAMES: &[(&str, &str)] = &[
     ("xunfei", "讯飞"),
     ("sensevoice", "SenseVoice"),
     ("azure", "Azure"),
+    ("azurelive", "Azure Live"),
     ("qwen", "Qwen3"),
     ("funasr", "Fun-ASR"),
     ("sogou", "搜狗"),
@@ -45,10 +46,16 @@ const DISPLAY_NAMES: &[(&str, &str)] = &[
     ("wetype", "微信"),
 ];
 
+/// Engines whose hashed color another known engine already has get one set here (changing the hash would recolor every engine).
+const COLOR_OVERRIDES: &[(&str, &str)] = &[("azurelive", "#ff7f4b")];
+
 /// Deterministically hashes an input method or engine identifier to a fixed color in the 20-color preset palette; an empty identifier returns neutral gray.
 pub fn color_for(id: &str) -> &'static str {
     if id.is_empty() {
         return NEUTRAL;
+    }
+    if let Some((_, color)) = COLOR_OVERRIDES.iter().find(|(known, _)| *known == id) {
+        return color;
     }
     const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325 ^ 45657;
     const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -99,6 +106,7 @@ mod tests {
             ("xunfei", "讯飞"),
             ("sensevoice", "SenseVoice"),
             ("azure", "Azure"),
+            ("azurelive", "Azure Live"),
             ("qwen", "Qwen3"),
             ("funasr", "Fun-ASR"),
             ("sogou", "搜狗"),

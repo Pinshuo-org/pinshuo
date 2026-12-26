@@ -439,11 +439,12 @@ fn entry(key: &str, label: &str, control: Control, env: &'static str, desc: &str
 
 /// Switch text for known speech engines: (id, name, search terms, description). Every id in the fixed list (`settings::SPEECH_ENGINE_IDS`) is here;
 /// other engines recognized among the Gateway's backends (e.g. sogou) may also have text here; those without fall back to `engine_copy`.
-const ENGINE_SWITCHES: [(&str, &str, &str, &str); 7] = [
+const ENGINE_SWITCHES: [(&str, &str, &str, &str); 8] = [
     ("doubao", "豆包识别", "豆包 doubao", "语音识别用豆包。"),
     ("xunfei", "讯飞识别", "讯飞 xunfei", "语音识别用讯飞。"),
     ("sensevoice", "SenseVoice 识别", "本地 离线 local sensevoice cpu", "语音识别用本机 CPU 运行的 SenseVoice。"),
     ("azure", "Azure 识别", "azure 微软 云端 流式 microsoft", "语音识别用 Azure Speech 的流式识别。"),
+    ("azurelive", "Azure Live 识别", "azurelive azure 微软 云端 流式 microsoft gpt transcribe", "语音识别用部署在 Azure 上的 gpt-live-transcribe。"),
     ("qwen", "Qwen3 识别", "qwen qwen3 千问 通义 本地 离线", "语音识别用 Qwen3-ASR。"),
     ("funasr", "Fun-ASR 识别", "funasr fun-asr 阿里 通义 本地 离线 cpu", "语音识别用阿里的 Fun-ASR-Nano，本机 CPU 运行。"),
     ("sogou", "搜狗识别", "搜狗 sogou 语音助手 云端 联网", "语音识别用搜狗语音助手，要联网做云端识别。"),
