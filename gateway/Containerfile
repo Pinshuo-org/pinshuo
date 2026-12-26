@@ -36,7 +36,8 @@ RUN if [ "$FEDORA_CACHE" = on ] || { [ "$FEDORA_CACHE" = auto ] && curl -fsS -o 
     fi
 # pulseaudio-utils is only for parec: when a backend declaring audio-input is present, the Gateway uses it to capture the microphone (decision 0045, speech_audio_command in gateway.toml).
 # Capture also requires mounting the host's PulseAudio/PipeWire socket and setting PULSE_SERVER (deploy/pinshuo.sh does this when PINSHUO_AUDIO_INPUT=1).
-# The Gateway itself only uses glibc and libgcc_s. The Rust program needs no iconv, locale sources, glibc's bundled command-line tools or libmvec (the Gateway does not link it), so they are removed.
+# The Gateway itself only uses glibc and libgcc_s. The Rust program needs no iconv, locale sources or glibc's bundled command-line tools, so they are removed.
+# libmvec stays: the Gateway does not link it, but parec's libraries can. The build fails if parec cannot run from /rootfs.
 # libnss_files and libnss_dns, used for host name resolution, are kept. The package database (rpmdb) is also removed; the cost is that image scanners cannot identify the Fedora package versions inside.
 # zchunk=False: the mirror's zchunk metadata occasionally fails to read (Checksum error ... Unable to read zchunk lead); with it off, full metadata is used instead.
 # releasever is taken from the base image, so it still matches when --build-arg RUNTIME_IMAGE is switched to another Fedora version.
@@ -47,8 +48,9 @@ RUN dnf -y --installroot=/rootfs --use-host-config --releasever="$(. /etc/os-rel
     && rm -rf /rootfs/var/cache /rootfs/var/log/* /rootfs/var/lib/dnf /rootfs/usr/share/locale \
     && rm -rf /rootfs/usr/lib64/gconv /rootfs/usr/share/i18n /rootfs/usr/lib/locale /rootfs/usr/share/zoneinfo \
     && for f in iconv iconvconfig localedef locale getent getconf ldd pldd sprof tzselect zdump gencat makedb pcprofiledump; do rm -f /rootfs/usr/bin/$f /rootfs/usr/sbin/$f; done \
-    && rm -rf /rootfs/usr/bin/bash /rootfs/usr/bin/ldconfig /rootfs/usr/lib64/libncurses* /rootfs/usr/lib64/libtinfo* /rootfs/usr/lib64/libmvec.so* \
+    && rm -rf /rootfs/usr/bin/bash /rootfs/usr/bin/ldconfig /rootfs/usr/lib64/libncurses* /rootfs/usr/lib64/libtinfo* \
     && rm -rf /rootfs/usr/lib/sysimage /rootfs/var/lib/rpm \
+    && chroot /rootfs /usr/bin/parec --version >/dev/null \
     && echo 'pinshuo:x:1000:1000::/home/pinshuo:/usr/sbin/nologin' >> /rootfs/etc/passwd \
     && echo 'pinshuo:x:1000:' >> /rootfs/etc/group \
     && install -d -o 1000 -g 1000 -m 0755 /rootfs/home/pinshuo \
