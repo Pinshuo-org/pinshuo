@@ -1,6 +1,6 @@
 #!/bin/bash
 # Container entrypoint: starts the recognition service first, then the adapter backend; if either exits, the whole container exits and the orchestration restarts it.
-# The engine is set by ASR_ENGINE in the image (sensevoice, funasr, qwen, azure, xunfei).
+# The engine is set by ASR_ENGINE in the image (sensevoice, funasr, qwen, azure, azurelive, xunfei).
 # The recognition service's socket is in the container's private directory /tmp/asr and is not mounted to the host: the adapter backend and the recognition service always restart together,
 # so the "adapter container holds a stale socket directory after the recognition service restarts" problem no longer happens.
 # The adapter backend's arguments (--listen, --engine-id, --level-command, etc.) come as-is from the `podman run` command line;
@@ -43,6 +43,13 @@ case "${ASR_ENGINE:?image does not set ASR_ENGINE}" in
     # and the vocabulary (phrase hints) directory at /vocabulary; without a mount there is no phrase list.
     export XDG_CONFIG_HOME=/config TAIJIE_VOCABULARY_DIR=/vocabulary
     # The Gateway-pushed vocabulary (hotwords and terms) is given to it as phrase hints; the adapter backend uses this to declare feature.pinshuo.dev/vocabulary.
+    ADAPTER_ARGS=(--vocabulary)
+    ;;
+  azurelive)
+    SCRIPT=azurelive_service.py
+    export AZURELIVE_SOCKET="$SOCKET"
+    # Same mounts as azure: the key directory at $XDG_CONFIG_HOME/azure-live-transcribe and the vocabulary (sent as keywords) at /vocabulary.
+    export XDG_CONFIG_HOME=/config TAIJIE_VOCABULARY_DIR=/vocabulary
     ADAPTER_ARGS=(--vocabulary)
     ;;
   xunfei)

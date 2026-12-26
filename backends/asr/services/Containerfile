@@ -1,4 +1,4 @@
-# Speech backend for Pinshuo: the recognition service and the adapter backend run in the same container. One Containerfile; ENGINE selects the engine (sensevoice, funasr, qwen, azure).
+# Speech backend for Pinshuo: the recognition service and the adapter backend run in the same container. One Containerfile; ENGINE selects the engine (sensevoice, funasr, qwen, azure, azurelive).
 #
 # Build (context is the repository root repos/pinshuo, rootless podman):
 #   podman build -f backends/asr/services/Containerfile --build-arg ENGINE=sensevoice -t pinshuo-backend-asr-sensevoice:local .
@@ -45,6 +45,8 @@ COPY --from=build /out/pinshuo-healthcheck /usr/local/bin/pinshuo-healthcheck
 COPY --from=build /out/pinshuo-init /usr/local/bin/pinshuo-init
 # Shared base class first, then the engine's own scripts (the engine's win on a name clash). They go in the same directory: engine scripts import the base class from the same directory.
 COPY backends/asr/services/common/ /opt/asr/
+# azurelive reuses the session protocol and vocabulary reading of the Azure Speech script (standard library only at import).
+COPY backends/asr/services/azure/azure_service.py /opt/asr/
 COPY backends/asr/services/${ENGINE}/ /opt/asr/
 COPY backends/asr/services/entrypoint.sh /usr/local/bin/pinshuo-asr-entrypoint
 
