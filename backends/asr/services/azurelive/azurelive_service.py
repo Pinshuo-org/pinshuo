@@ -111,7 +111,7 @@ TAPS = 16
 
 
 class Upsampler:
-    """16 kHz to 24 kHz s16le by band-limited interpolation, fed piece by piece. (Linear interpolation measurably lost English words, decision 0077.)"""
+    """16 kHz to 24 kHz s16le by band-limited interpolation, fed piece by piece. (Linear interpolation lost English words in a comparison, decision 0077.)"""
 
     FILTERS = (None, _taps(1 / 3), _taps(2 / 3))  # by the position in thirds; on an input sample it is copied
 
