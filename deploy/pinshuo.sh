@@ -241,6 +241,7 @@ Commands:
   status                       show container state and socket paths
   restart-records              restart only the records center (after rebuilding its image; Gateway and backends are not touched)
   restart-asr <engine...>      restart only the given speech engine containers (use with PINSHUO_AUDIO_INPUT=1 to switch to Gateway pushing audio; upgrade Gateway first)
+  restart-doubao               restart only the Doubao container (use with PINSHUO_AUDIO_INPUT=1 to switch to Gateway pushing audio)
   logs <gateway|collector|records|doubao|wanxiang|rime-ice|rime-frost|qingjian|libime|engine id>  show container logs
   probe [backend id ...] [-- probe options]  validate the backends registered in the Gateway config with tools/pinshuo-probe (all if no id is given; skips sockets that do not exist).
                                Required features are set per backend type (e.g. xunfei requires exclusive). The speech check presses and releases the record key,
@@ -252,7 +253,7 @@ Common environment variables:
   PINSHUO_PREFIX          local runtime data directory for the Doubao backend (default $XDG_DATA_HOME/pinshuo/prefix)
   PINSHUO_BRIDGE          local helper program path for the Doubao backend (default $XDG_DATA_HOME/pinshuo/bridge.exe)
   PINSHUO_PULSE_SOCKET    PulseAudio/PipeWire socket (default $XDG_RUNTIME_DIR/pulse/native)
-  PINSHUO_AUDIO_INPUT     set to 1: speech recognition containers (sensevoice, funasr, qwen, azure, azurelive, xunfei) no longer mount the audio socket; Gateway pushes the audio instead (decision 0045; Gateway must be upgraded first).
+  PINSHUO_AUDIO_INPUT     set to 1: speech recognition containers (doubao, sensevoice, funasr, qwen, azure, azurelive, xunfei) no longer mount the audio socket; Gateway pushes the audio instead (decision 0045; Gateway must be upgraded first).
                           Gateway itself: by default it mounts the host audio socket if one exists (decision 0048); 0 explicitly does not mount it; 1 is an error if the socket is missing
   PINSHUO_HISTORY_DIR     multi-engine selection record directory (default $XDG_DATA_HOME/pinshuo/history)
   PINSHUO_AUDIO_DIR       retained speech audio directory (default $PINSHUO_HISTORY_DIR/audio); the records center mounts it read-only for the utterances page when it exists
@@ -755,6 +756,65 @@ cmd_build() {
   esac
 }
 
+# Start the Doubao container. With PINSHUO_AUDIO_INPUT=1 the Gateway captures the microphone and pushes it to a virtual microphone inside the
+# container (decision 0045); the host audio socket is not mounted then. Only engines that take pushed audio join continuous recording (decision 0078).
+start_doubao() {
+  local db_sock="$RUN_DIR/doubao.sock"
+  if container_running "$DOUBAO_CONTAINER"; then
+    die_usage "container already running: $DOUBAO_CONTAINER (to restart, first run bash deploy/pinshuo.sh down)"
+  fi
+  remove_stopped_container "$DOUBAO_CONTAINER"
+
+  if [ -e "$db_sock" ] || [ -L "$db_sock" ]; then
+    die_usage "found a leftover socket path: $db_sock (first run bash deploy/pinshuo.sh down, or clean it up manually)"
+  fi
+
+  [ -f "$PREFIX_DIR/$ENGINE_REL" ] || die_usage "missing the Pinshuo-dedicated Doubao prefix ($PREFIX_DIR/$ENGINE_REL); can be set with PINSHUO_PREFIX, or use --gateway-only to start only Gateway"
+  [ -f "$BRIDGE_EXE" ] || die_usage "missing Doubao helper program: $BRIDGE_EXE; can be set with PINSHUO_BRIDGE, or use --gateway-only to start only Gateway"
+
+  local audio=() cmd=()
+  if [ "${PINSHUO_AUDIO_INPUT:-0}" = 1 ]; then
+    audio=(-e PINSHUO_DOUBAO_VIRTUAL_MIC=1)
+    # The image's default command reads the input level from the host microphone; --audio-input excludes that option (the Gateway computes the level).
+    local arg skip=0
+    while IFS= read -r arg; do
+      [ -n "$arg" ] || continue
+      if [ "$skip" -eq 1 ]; then skip=0; continue; fi
+      if [ "$arg" = --level-command ]; then skip=1; continue; fi
+      cmd+=("$arg")
+    done < <(podman image inspect -f '{{range .Config.Cmd}}{{println .}}{{end}}' "$DOUBAO_IMAGE")
+    [ "${#cmd[@]}" -gt 0 ] || die "cannot read the default command of $DOUBAO_IMAGE"
+    cmd+=(--audio-input)
+  else
+    [ -S "$PULSE_SOCKET" ] || die_usage "missing audio socket: $PULSE_SOCKET (can be set with PINSHUO_PULSE_SOCKET)"
+    audio=(-v "$PULSE_SOCKET:/tmp/pulse-native" -e PULSE_SERVER=unix:/tmp/pulse-native)
+  fi
+
+  runtime_opts doubao "$DOUBAO_IMAGE"
+  podman run -d --name "$DOUBAO_CONTAINER" --init \
+    "${RUNTIME_OPTS[@]}" \
+    --stop-signal SIGINT \
+    --userns=keep-id:uid=1000,gid=1000 --security-opt label=disable \
+    -v "$RUN_DIR:/run/pinshuo" \
+    -v "$PREFIX_DIR:/var/lib/pinshuo/prefix" \
+    -v "$BRIDGE_EXE:/opt/pinshuo/bridge/bridge.exe:ro" \
+    "${audio[@]}" \
+    -e PINSHUO_RESOURCE_DISK_DIRS=/var/lib/pinshuo/prefix \
+    "$DOUBAO_IMAGE" "${cmd[@]}" >/dev/null
+}
+
+# Restart only Doubao (Gateway and other backends are untouched). Used to switch it after changing PINSHUO_AUDIO_INPUT.
+cmd_restart_doubao() {
+  require_podman
+  [ "$#" -eq 0 ] || die_usage "restart-doubao takes no arguments"
+  podman image exists "$DOUBAO_IMAGE" || die "image not found $DOUBAO_IMAGE (first run bash deploy/pinshuo.sh build doubao)"
+  stop_and_remove_container "$DOUBAO_CONTAINER"
+  rm -f -- "$RUN_DIR/doubao.sock"
+  start_doubao
+  printf 'restarted doubao\n'
+  warn_audio_input_mismatch
+}
+
 cmd_up() {
   require_podman
   local gateway_only=0
@@ -794,31 +854,7 @@ cmd_up() {
       # A missing image (cleaned up, or retagged) must not take down the whole stack: skip Doubao; pinyin and the other speech engines start as usual.
       printf 'skipping doubao: image not found %s (first run bash deploy/pinshuo.sh build doubao, or set PINSHUO_DOUBAO_IMAGE)\n' "$DOUBAO_IMAGE" >&2
     elif have_source "$DOUBAO_SRC"; then
-      if container_running "$DOUBAO_CONTAINER"; then
-        die_usage "container already running: $DOUBAO_CONTAINER (to restart, first run bash deploy/pinshuo.sh down)"
-      fi
-      remove_stopped_container "$DOUBAO_CONTAINER"
-
-      if [ -e "$db_sock" ] || [ -L "$db_sock" ]; then
-        die_usage "found a leftover socket path: $db_sock (first run bash deploy/pinshuo.sh down, or clean it up manually)"
-      fi
-
-      [ -f "$PREFIX_DIR/$ENGINE_REL" ] || die_usage "missing the Pinshuo-dedicated Doubao prefix ($PREFIX_DIR/$ENGINE_REL); can be set with PINSHUO_PREFIX, or use --gateway-only to start only Gateway"
-      [ -f "$BRIDGE_EXE" ] || die_usage "missing Doubao helper program: $BRIDGE_EXE; can be set with PINSHUO_BRIDGE, or use --gateway-only to start only Gateway"
-      [ -S "$PULSE_SOCKET" ] || die_usage "missing audio socket: $PULSE_SOCKET (can be set with PINSHUO_PULSE_SOCKET)"
-
-      runtime_opts doubao "$DOUBAO_IMAGE"
-      podman run -d --name "$DOUBAO_CONTAINER" --init \
-        "${RUNTIME_OPTS[@]}" \
-        --stop-signal SIGINT \
-        --userns=keep-id:uid=1000,gid=1000 --security-opt label=disable \
-        -v "$RUN_DIR:/run/pinshuo" \
-        -v "$PREFIX_DIR:/var/lib/pinshuo/prefix" \
-        -v "$BRIDGE_EXE:/opt/pinshuo/bridge/bridge.exe:ro" \
-        -v "$PULSE_SOCKET:/tmp/pulse-native" \
-        -e PULSE_SERVER=unix:/tmp/pulse-native \
-        -e PINSHUO_RESOURCE_DISK_DIRS=/var/lib/pinshuo/prefix \
-        "$DOUBAO_IMAGE" >/dev/null
+      start_doubao
     else
       printf 'skipping doubao: the Doubao backend in pinshuo-ime-adapters was not found (commercial license, private repo)\n' >&2
     fi
@@ -924,7 +960,7 @@ asr_containers_with_audio_input() {
     if podman inspect -f '{{.Config.Cmd}} {{.Config.Entrypoint}}' "$name" 2>/dev/null | grep -q -- '--audio-input'; then
       printf '%s\n' "$name"
     fi
-  done < <(podman ps --filter 'name=^pinshuo-asr-' --format '{{.Names}}')
+  done < <(podman ps --filter 'name=^pinshuo-asr-' --format '{{.Names}}'; podman ps --filter "name=^${DOUBAO_CONTAINER}\$" --format '{{.Names}}')
 }
 
 # Whether the Gateway container has the audio socket mounted.
@@ -1167,6 +1203,10 @@ case "${1:-}" in
   restart-asr)
     shift
     cmd_restart_asr "$@"
+    ;;
+  restart-doubao)
+    shift
+    cmd_restart_doubao "$@"
     ;;
   restart-records)
     shift
