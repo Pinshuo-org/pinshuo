@@ -25,13 +25,13 @@ RECORDS_PROXY_BIND=${PINSHUO_RECORDS_PROXY_BIND:-auto}
 # Wanxiang Pinyin backend (librime + Wanxiang scheme, decision 0010): an optional second pinyin provider, enabled in gateway.toml with pinyin_engines.
 WANXIANG_IMAGE=${PINSHUO_WANXIANG_IMAGE:-pinshuo-backend-wanxiang:local}
 WANXIANG_CONTAINER=${PINSHUO_WANXIANG_CONTAINER:-pinshuo-wanxiang}
-# Speech engines: sensevoice funasr qwen azure xunfei. One container per engine; the recognition service and the adapter backend share the same container
+# Speech engines: sensevoice funasr qwen azure azurelive xunfei. One container per engine; the recognition service and the adapter backend share the same container
 # (backends/asr/services/; xunfei uses its own Containerfile, the others choose the engine with the ENGINE build argument). No recognition service is needed on the host.
 # One image per engine, pinshuo-backend-asr-<engine>:local, which can be overridden with PINSHUO_ASR_<ENGINE>_IMAGE.
 # The container is named pinshuo-asr-<engine id>; the backend id in the Gateway config is the same as the engine id.
-ASR_ENGINES="sensevoice funasr qwen azure xunfei"
+ASR_ENGINES="sensevoice funasr qwen azure azurelive xunfei"
 # Default start order (Gateway's priority comes from speech_engines in gateway.toml, not from this).
-ASR_ENGINES_DEFAULT="sensevoice funasr azure xunfei qwen"
+ASR_ENGINES_DEFAULT="sensevoice funasr azure azurelive xunfei qwen"
 
 UID_NUM=$(id -u)
 DEFAULT_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$UID_NUM}
@@ -55,6 +55,8 @@ QWEN_MODEL_DIR=${PINSHUO_QWEN_MODEL_DIR:-$DEFAULT_DATA_DIR/qwen-asr-service/mode
 # azure has no model; it needs a key and a vocabulary. The key directory must contain credentials.env (mounted read-only at $XDG_CONFIG_HOME/azure-speech-service in the container;
 # keys are not in the image). The vocabulary directory (phrase hints, with voice-terms/ and hotwords/) is optional: if it does not exist it is not mounted, and recognition works without a phrase list.
 AZURE_CONFIG_DIR=${PINSHUO_AZURE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/azure-speech-service}
+# azurelive (decision 0077): the same, for a gpt-live-transcribe deployment; credentials.env holds AZURE_OPENAI_ENDPOINT, AZURE_OPENAI_API_KEY and AZURE_OPENAI_DEPLOYMENT.
+AZURELIVE_CONFIG_DIR=${PINSHUO_AZURELIVE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/azure-live-transcribe}
 # Vocabulary directory (hot words hotwords/, voice terms voice-terms/, decision 0008): Gateway uses it for local replacement and passes it to backends that declare vocabulary support;
 # azure also reads it before it receives the vocabulary from Gateway. The default is Pinshuo's own directory; if that does not exist yet and the Taijie IME's vocabulary directory does, the Taijie one is shared.
 if [ -n "${PINSHUO_VOCABULARY_DIR:-}" ]; then
@@ -155,7 +157,7 @@ mem_limit_for() {
 # A container created before the host has a default route (right after boot, before DHCP finishes) never gets one; Doubao then
 # refuses to start recording ("network precheck connected=0") until the container is restarted. Roles whose speech or translation needs the
 # internet therefore also fail the health check when the container has no IPv4 default route, so the restart policy recreates their network.
-NETWORK_ROLES=" doubao azure xunfei "
+NETWORK_ROLES=" doubao azure azurelive xunfei "
 ROUTE_CHECK_RE='^[^[:space:]]+[[:space:]]+00000000[[:space:]]'
 
 # host_has_default_route: whether the host has an IPv4 default route.
@@ -185,7 +187,7 @@ health_start_period() {
   case "$1" in
     gateway) printf '20s\n' ;;
     qingjian|libime) printf '30s\n' ;;
-    wanxiang|rime-ice|rime-frost|azure) printf '60s\n' ;;
+    wanxiang|rime-ice|rime-frost|azure|azurelive) printf '60s\n' ;;
     *) printf '120s\n' ;;
   esac
 }
@@ -233,7 +235,7 @@ usage() {
 Usage: bash deploy/pinshuo.sh <command> [arguments]
 
 Commands:
-  build [all|gateway|collector|records|doubao|wanxiang|qingjian|libime|asr|asr-<engine>]   build images (default all; excludes the qingjian and libime prototypes, the collector service and the records center; asr builds all speech images, while asr-sensevoice, asr-funasr, asr-qwen, asr-azure and asr-xunfei build just one)
+  build [all|gateway|collector|records|doubao|wanxiang|qingjian|libime|asr|asr-<engine>]   build images (default all; excludes the qingjian and libime prototypes, the collector service and the records center; asr builds all speech images, while asr-sensevoice, asr-funasr, asr-qwen, asr-azure, asr-azurelive and asr-xunfei build just one)
   up [--gateway-only]          start the container set (--gateway-only starts only Gateway, no backends)
   down                         stop and remove the containers, and any leftover Unix sockets
   status                       show container state and socket paths
@@ -250,7 +252,7 @@ Common environment variables:
   PINSHUO_PREFIX          local runtime data directory for the Doubao backend (default $XDG_DATA_HOME/pinshuo/prefix)
   PINSHUO_BRIDGE          local helper program path for the Doubao backend (default $XDG_DATA_HOME/pinshuo/bridge.exe)
   PINSHUO_PULSE_SOCKET    PulseAudio/PipeWire socket (default $XDG_RUNTIME_DIR/pulse/native)
-  PINSHUO_AUDIO_INPUT     set to 1: speech recognition containers (sensevoice, funasr, qwen, azure, xunfei) no longer mount the audio socket; Gateway pushes the audio instead (decision 0045; Gateway must be upgraded first).
+  PINSHUO_AUDIO_INPUT     set to 1: speech recognition containers (sensevoice, funasr, qwen, azure, azurelive, xunfei) no longer mount the audio socket; Gateway pushes the audio instead (decision 0045; Gateway must be upgraded first).
                           Gateway itself: by default it mounts the host audio socket if one exists (decision 0048); 0 explicitly does not mount it; 1 is an error if the socket is missing
   PINSHUO_HISTORY_DIR     multi-engine selection record directory (default $XDG_DATA_HOME/pinshuo/history)
   PINSHUO_AUDIO_DIR       retained speech audio directory (default $PINSHUO_HISTORY_DIR/audio); the records center mounts it read-only for the utterances page when it exists
@@ -271,18 +273,19 @@ Common environment variables:
   PINSHUO_QINGJIAN_IMAGE  Qingjian prototype image (default pinshuo-backend-qingjian:local); starts only if the image exists. PINSHUO_LIBIME_IMAGE
                           is the libime prototype image (default pinshuo-backend-libime:local). Build them with build qingjian and build libime
   PINSHUO_QINGJIAN_DICT_DIR Qingjian real lexicon directory (default $XDG_DATA_HOME/pinshuo/qingjian); if it contains dict.qj, it is mounted read-only into the container and used; otherwise the sample lexicon in the image is used
-  PINSHUO_ASR_<engine>_IMAGE  image for a speech engine (SENSEVOICE, FUNASR, QWEN, AZURE, XUNFEI), including the recognition service and adapter backend (default pinshuo-backend-asr-<engine>:local)
+  PINSHUO_ASR_<engine>_IMAGE  image for a speech engine (SENSEVOICE, FUNASR, QWEN, AZURE, AZURELIVE, XUNFEI), including the recognition service and adapter backend (default pinshuo-backend-asr-<engine>:local)
   PINSHUO_<engine>_MODEL_DIR  model directory for SENSEVOICE, FUNASR, QWEN (default $XDG_DATA_HOME/<service name>/models/<model name>, see backends/asr/services/README.md)
   PINSHUO_XUNFEI_RUNTIME_IMAGE  base image for xunfei, i.e. the built Xunfei runtime (default localhost/taijie-xunfei-runtime:2.0.51)
   PINSHUO_ADAPTERS_DIR    checkout directory of the commercial input method adapter repo pinshuo-ime-adapters (default ../pinshuo-ime-adapters)
   PINSHUO_AZURE_CONFIG_DIR azure key directory; it must contain credentials.env (default $XDG_CONFIG_HOME/azure-speech-service)
+  PINSHUO_AZURELIVE_CONFIG_DIR azurelive key directory; it must contain credentials.env (default $XDG_CONFIG_HOME/azure-live-transcribe)
   PINSHUO_VOCABULARY_DIR  vocabulary directory, optional (default $XDG_DATA_HOME/pinshuo/vocabulary; if that does not exist and the Taijie IME's
-                          $XDG_DATA_HOME/taijie-ime/vocabulary exists, the Taijie one is used). Gateway and azure mount it read-only
+                          $XDG_DATA_HOME/taijie-ime/vocabulary exists, the Taijie one is used). Gateway, azure and azurelive mount it read-only
   PINSHUO_SETTINGS_DIR    settings directory, optional (default $XDG_CONFIG_HOME/pinshuo). Gateway mounts it read-only to read the scheduled restart times (decision 0051)
   PINSHUO_TRANSLATE_KEY_DIR  voice translation key directory, optional (default $XDG_CONFIG_HOME/pinshuo-translate); the file azure.key in it is the Azure Translator key. Gateway mounts it read-only (decision 0068)
   PINSHUO_LOG_MAX_SIZE    per-container log size limit (default 10mb; old content is truncated when it is exceeded; each container also has a memory limit and restart on failure, see the start of the script)
   PINSHUO_PROBE_BIN       path to the probe program (default: the one already built in target/release or target/debug; if neither exists, cargo run)
-  PINSHUO_ASR_ENGINES     speech engines to start, space-separated (sensevoice funasr azure xunfei qwen); none starts none;
+  PINSHUO_ASR_ENGINES     speech engines to start, space-separated (sensevoice funasr azure azurelive xunfei qwen); none starts none;
                           if unset, start those whose model (azure: key; xunfei: image) is complete
 USAGE
 }
@@ -365,6 +368,7 @@ asr_model_dir() {
     funasr) printf '%s' "$FUNASR_MODEL_DIR" ;;
     qwen) printf '%s' "$QWEN_MODEL_DIR" ;;
     azure) printf '%s' "$AZURE_CONFIG_DIR" ;;
+    azurelive) printf '%s' "$AZURELIVE_CONFIG_DIR" ;;
     xunfei) printf '' ;;
   esac
 }
@@ -385,8 +389,8 @@ asr_engine_image() {
 
 # Whether what the engine needs is present: azure checks the key file, the others check the model file.
 asr_model_present() {
-  if [ "$1" = "azure" ]; then
-    [ -f "$AZURE_CONFIG_DIR/credentials.env" ]
+  if [ "$1" = "azure" ] || [ "$1" = "azurelive" ]; then
+    [ -f "$(asr_model_dir "$1")/credentials.env" ]
   elif [ "$1" = "xunfei" ]; then
     # Xunfei has no model file; it needs the built image (its base image must be on this machine first, see build asr-xunfei).
     podman image exists "$(asr_engine_image xunfei)"
@@ -398,6 +402,8 @@ asr_model_present() {
 asr_missing_message() {
   if [ "$1" = "xunfei" ]; then
     printf 'image not found: %s (first run bash deploy/pinshuo.sh build asr-xunfei; its base image %s must be on this machine first, see backends/asr/README.md)' "$(asr_engine_image xunfei)" "$XUNFEI_RUNTIME_IMAGE"
+  elif [ "$1" = "azurelive" ]; then
+    printf 'azurelive key not found: %s/credentials.env (can be set with PINSHUO_AZURELIVE_CONFIG_DIR; it must contain AZURE_OPENAI_ENDPOINT, AZURE_OPENAI_API_KEY and AZURE_OPENAI_DEPLOYMENT)' "$AZURELIVE_CONFIG_DIR"
   elif [ "$1" = "azure" ]; then
     printf 'azure key not found: %s/credentials.env (can be set with PINSHUO_AZURE_CONFIG_DIR; it must contain AZURE_SPEECH_KEY and AZURE_SPEECH_REGION)' "$AZURE_CONFIG_DIR"
   else
@@ -432,9 +438,10 @@ start_asr_engine() {
   local cmd=(--listen "unix:/run/pinshuo/$id.sock" --engine-id "$id")
   # Speech priority (decisions 0029, 0035): when Gateway auto-registers, it sorts the speech engine list by this; lower numbers win.
   # One adapter program runs several engines, so it is set here. Xunfei is its own program with the priority in its own declaration, so the argument is not passed.
-  # Priorities for all backends: network recognizers first (Doubao 10, Sogou 20, azure 30, Xunfei 40), local models after (sensevoice 50, funasr 60, qwen 70).
+  # Priorities for all backends: network recognizers first (Doubao 10, Sogou 20, azure 30, azurelive 31, Xunfei 40), local models after (sensevoice 50, funasr 60, qwen 70).
   case "$id" in
     azure) cmd+=(--speech-priority 30) ;;
+    azurelive) cmd+=(--speech-priority 31) ;;
     sensevoice) cmd+=(--speech-priority 50) ;;
     funasr) cmd+=(--speech-priority 60) ;;
     qwen) cmd+=(--speech-priority 70) ;;
@@ -448,6 +455,11 @@ start_asr_engine() {
   # Mount only the model or key (read-only); Xunfei mounts nothing.
   if [ "$id" = "azure" ]; then
     mounts+=(-v "$AZURE_CONFIG_DIR:/config/azure-speech-service:ro")
+    if [ -d "$VOCABULARY_DIR" ]; then
+      mounts+=(-v "$VOCABULARY_DIR:/vocabulary:ro")
+    fi
+  elif [ "$id" = "azurelive" ]; then
+    mounts+=(-v "$AZURELIVE_CONFIG_DIR:/config/azure-live-transcribe:ro")
     if [ -d "$VOCABULARY_DIR" ]; then
       mounts+=(-v "$VOCABULARY_DIR:/vocabulary:ro")
     fi
@@ -734,11 +746,11 @@ cmd_build() {
     asr)
       build_asr_engines
       ;;
-    asr-sensevoice|asr-funasr|asr-qwen|asr-azure|asr-xunfei)
+    asr-sensevoice|asr-funasr|asr-qwen|asr-azure|asr-azurelive|asr-xunfei)
       build_asr_engine "${target#asr-}"
       ;;
     *)
-      die_usage "unknown build target: $target (choose from all|gateway|collector|records|doubao|wanxiang|qingjian|libime|asr|asr-sensevoice|asr-funasr|asr-qwen|asr-azure|asr-xunfei)"
+      die_usage "unknown build target: $target (choose from all|gateway|collector|records|doubao|wanxiang|qingjian|libime|asr|asr-sensevoice|asr-funasr|asr-qwen|asr-azure|asr-azurelive|asr-xunfei)"
       ;;
   esac
 }
@@ -950,7 +962,7 @@ cmd_down() {
   for id in $ASR_ENGINES_DEFAULT; do
     stop_and_remove_container "$(asr_container "$id")"
   done
-  for sock in "$RUN_DIR/gateway.sock" "$RUN_DIR/export.sock" "$RUN_DIR/doubao.sock" "$RUN_DIR/wanxiang.sock" "$RUN_DIR/rime-ice.sock" "$RUN_DIR/rime-frost.sock" "$RUN_DIR/qingjian.sock" "$RUN_DIR/libime.sock" "$RUN_DIR"/{sensevoice,funasr,azure,xunfei,qwen}.sock; do
+  for sock in "$RUN_DIR/gateway.sock" "$RUN_DIR/export.sock" "$RUN_DIR/doubao.sock" "$RUN_DIR/wanxiang.sock" "$RUN_DIR/rime-ice.sock" "$RUN_DIR/rime-frost.sock" "$RUN_DIR/qingjian.sock" "$RUN_DIR/libime.sock" "$RUN_DIR"/{sensevoice,funasr,azure,azurelive,xunfei,qwen}.sock; do
     if [ -S "$sock" ]; then
       rm -f -- "$sock"
     fi
@@ -990,7 +1002,7 @@ cmd_status() {
   podman ps -a --filter "name=^(${GATEWAY_CONTAINER}|${COLLECTOR_CONTAINER}|${RECORDS_CONTAINER}|${DOUBAO_CONTAINER}|${WANXIANG_CONTAINER}|pinshuo-rime-.*|pinshuo-qingjian|pinshuo-libime|pinshuo-asr-.*)$" \
     --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'
   printf '\nRun dir: %s\n' "$RUN_DIR"
-  for sock in gateway.sock export.sock doubao.sock wanxiang.sock rime-ice.sock rime-frost.sock qingjian.sock libime.sock sensevoice.sock funasr.sock azure.sock xunfei.sock qwen.sock; do
+  for sock in gateway.sock export.sock doubao.sock wanxiang.sock rime-ice.sock rime-frost.sock qingjian.sock libime.sock sensevoice.sock funasr.sock azure.sock azurelive.sock xunfei.sock qwen.sock; do
     if [ -S "$RUN_DIR/$sock" ]; then
       printf '  %s: present (%s)\n' "$sock" "$(stat -c '%a %U:%G' "$RUN_DIR/$sock")"
     else
@@ -1025,11 +1037,11 @@ cmd_logs() {
     qingjian|libime)
       podman logs "$(prototype_container "$target")"
       ;;
-    sensevoice|funasr|azure|xunfei|qwen)
+    sensevoice|funasr|azure|azurelive|xunfei|qwen)
       podman logs "$(asr_container "$target")"
       ;;
     *)
-      die_usage "specify a logs target: gateway, collector, records, doubao, wanxiang, rime-ice, rime-frost, qingjian, libime, or a speech engine (sensevoice funasr azure xunfei qwen)"
+      die_usage "specify a logs target: gateway, collector, records, doubao, wanxiang, rime-ice, rime-frost, qingjian, libime, or a speech engine (sensevoice funasr azure azurelive xunfei qwen)"
       ;;
   esac
 }
@@ -1067,7 +1079,7 @@ probe_requires() {
     doubao|xunfei) printf '%s\n' --require "$f/pinyin=1" --require "$f/speech=1" --require "$f/exclusive=1" ;;
     wanxiang|rime-ice|rime-frost|qingjian|libime|sogou) printf '%s\n' --require "$f/pinyin=1" ;;
     sensevoice|funasr|qwen) printf '%s\n' --require "$f/speech=1" ;;
-    azure) printf '%s\n' --require "$f/speech=1" --require "$f/vocabulary=1" ;;
+    azure|azurelive) printf '%s\n' --require "$f/speech=1" --require "$f/vocabulary=1" ;;
   esac
 }
 
