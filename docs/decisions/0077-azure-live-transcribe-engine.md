@@ -6,16 +6,17 @@ Status: Accepted (2026-12-25). From the owner's request to use `gpt-live-transcr
 
 The `azure` engine uses the Azure Speech SDK with `AZURE_SPEECH_KEY` and `AZURE_SPEECH_REGION`. `gpt-live-transcribe` is not reachable that way: it is a model deployed on a Microsoft Foundry (Azure OpenAI) resource and spoken to over `wss://<resource>.openai.azure.com/openai/v1/realtime?intent=transcription`, with the deployment name in the session configuration. Its input is 24 kHz PCM16; the Gateway and the recorders produce 16 kHz. It takes language hints and a list of keywords, and has no server voice detection, so the client commits the input buffer when the key is released.
 
-The Azure catalogue lists a request quota of 10 per minute for this deployment. Measured on 2026-12-25, 25 utterances on one connection within 43 seconds and 20 new connections within 8 seconds were all accepted, so the figure does not count commits or connections as observed. Under a bulk replay the service processed about three seconds of audio per second in total, whatever the number of connections.
+The deployment reports a limit of 10 requests per minute. Measured on 2026-12-25, 25 utterances on one connection within 43 seconds and 20 new connections within 8 seconds were all accepted, so the figure does not count commits or connections as observed. Under a bulk replay the service processed about three seconds of audio per second in total, whatever the number of connections.
 
 ## Decision
 
 1. **A separate engine, not a model setting of `azure`.** Id `azurelive` (no hyphen: the deploy script builds variable names from engine ids). Both can run at once.
 2. **Its own configuration**, `~/.config/azure-live-transcribe/credentials.env`: `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_DEPLOYMENT`. It is mounted read-only into the container, as the other key directory is.
 3. **Only recognition is new.** `azurelive_service.py` takes the session protocol, the recorders and the vocabulary reading from `azure_service.py`; `backends/asr` is unchanged.
-4. **One connection, reused.** It is opened when the service starts, kept after each utterance and replaced after 50 minutes. If it breaks during an utterance, the whole utterance is sent again on a new one, once. A refusal (rate limit, rejected key) is not retried and fails the utterance as `rate_limited` or `credentials_rejected`.
-5. **The vocabulary goes as `keywords`**, at most 1000 words, leaving out words the service would reject (`<`, `>`, line breaks).
-6. **Speech priority 31**, just after `azure`. It takes part only where the speech engine preference includes it.
+4. **The audio is resampled to 24 kHz by a 16-tap windowed sinc**, in the service, with no added dependency. Linear interpolation was tried first: on 20 utterances it recalled 67% of the English words against 81% for ffmpeg's resampler, with the same audio and settings.
+5. **One connection, reused.** It is opened when the service starts, kept after each utterance and replaced after 50 minutes. If it breaks during an utterance, the whole utterance is sent again on a new one, once. A refusal (rate limit, rejected key) is not retried and fails the utterance as `rate_limited` or `credentials_rejected`.
+6. **The vocabulary goes as `keywords`**, at most 1000 words, leaving out words the service would reject (`<`, `>`, line breaks).
+7. **Speech priority 31**, just after `azure`. It takes part only where the speech engine preference includes it.
 
 ## Consequences
 
@@ -27,3 +28,30 @@ The Azure catalogue lists a request quota of 10 per minute for this deployment. 
 
 - `python3 -B azurelive/test_azurelive.py` (from `backends/asr/services`): fake WebSocket, no network.
 - The container started on the test machine, registered with the Gateway, took the pushed vocabulary, transcribed a synthesized sentence and passed `bash deploy/pinshuo.sh probe azurelive`.
+
+## Measurements (2026-12-25)
+
+Token error is the edit distance over Chinese characters, English words and numbers, ignoring punctuation.
+
+**Synthesized speech with known text**, 45 clips from `tools/vocab-corpus` (edge-tts voices, sentences built around hotwords), as is and after the 8 kbit/s Opus encoding that retained audio goes through. 4 of the 270 runs ended in an error and count as empty text.
+
+| Engine | Token error, clean / Opus | Hotword found, clean / Opus |
+| --- | --- | --- |
+| `azurelive` with keywords | 7.5% / 9.7% | 69% / 65% |
+| `azurelive` without keywords | 11.6% / 12.3% | 56% / 48% |
+| `sensevoice` | 9.5% / 10.1% | 48% / 40% |
+
+**Retained utterances** (ADR 0056), 186 whose stored audio is complete (SenseVoice reads about as much from it as it did live). The reference is the text committed at the time, which is mostly one of the older engines' output, so it favours them.
+
+| Engine and audio | Token error | English words recalled |
+| --- | --- | --- |
+| `azurelive`, retained (Opus) | 16.9% | 57% |
+| `sensevoice`, retained (Opus) | 12.0% | 34% |
+| `sensevoice`, original | 6.3% | 48% |
+| `doubao`, original | 11.2% | 91% |
+| `sogou`, original | 5.6% | 71% |
+
+On these recordings `azurelive` recalls more English words than SenseVoice on the same audio and makes more errors overall. The difference is largest on utterances under 5 seconds. Silence before and after the audio and `delay: xhigh` did not clearly change that. Because compression hurts this model more than SenseVoice, a fair comparison with the other engines needs live use with original audio.
+
+**Latency**, 12 retained utterances sent one at a time at real-time speed: release to final text 1.1 s median (0.4 to 3.0 s), first draft about 2.2 s after speech starts. No run of these measurements was refused for rate.
+
