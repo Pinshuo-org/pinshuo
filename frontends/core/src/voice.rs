@@ -66,7 +66,7 @@ const HINT_NO_SPEECH: &str = "没听清";
 /// The suffix is read only when the final result is committed. If the file is missing or unreadable, the recognition result is still committed as usual.
 /// The switch first looks at the temporary override written by the "tail" button of the toolbar (runtime directory, cleared at logout), and if there is none, at `voice-suffix-enabled` in the settings.
 /// If the current program (`program`, `None` when the framework cannot get it) is in `voice-suffix-blacklist`, no suffix is appended, overriding the switch and override above.
-fn voice_suffix(program: Option<&str>) -> Option<String> {
+pub(crate) fn voice_suffix(program: Option<&str>) -> Option<String> {
     let store = Store::from_env().ok()?;
     if let Ok(list) = store.get(&VOICE_SUFFIX_BLACKLIST) {
         if suffix_override::blacklisted(&list.value, program) {
@@ -1072,6 +1072,7 @@ impl Inner {
                 }
             }
             Event::SpeechLanes(lanes) => self.handle_lanes(lanes),
+            Event::Dictation(_) => {} // continuous recording has its own session (`crate::dictation`)
             Event::SpeechChoice(choice) => {
                 self.stop_awaiting_reopen();
                 self.handle_choice(choice);

@@ -372,7 +372,9 @@ impl ClientService for Svc {
         request: Request<pb::SpeechPressRequest>,
     ) -> R<pb::SpeechPressResponse> {
         use pb::speech_press_response::Outcome as O;
-        let id = request.into_inner().session_id;
+        let request = request.into_inner();
+        let continuous = request.continuous;
+        let id = request.session_id;
         self.0.rec(format!("SpeechPress {id}"));
         {
             let mut sessions = lock(&self.0.sessions);
@@ -399,6 +401,18 @@ impl ClientService for Svc {
                 &draft_id,
                 pb::session_event::Event::Draft(pb::SpeechDraft { text: "你".into() }),
             );
+            // Continuous recording (decision 0078): a first sentence arrives while it is still going on.
+            if continuous {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                me.push_session_event(
+                    &draft_id,
+                    pb::session_event::Event::FinalResult(pb::SpeechFinal {
+                        decision_seq: 0,
+                        text: "你好".into(),
+                        translation: 0,
+                    }),
+                );
+            }
         });
         Ok(Response::new(pb::SpeechPressResponse {
             outcome: Some(O::Result(())),

@@ -30,6 +30,7 @@ pub trait IBusEngineImpl: ObjectImpl {
     fn disable(&self) {}
     fn set_cursor_location(&self, _x: i32, _y: i32, _width: i32, _height: i32) {}
     fn property_activate(&self, _name: &str, _state: u32) {}
+    fn set_content_type(&self, _purpose: u32, _hints: u32) {}
     fn candidate_clicked(&self, _index: u32, _button: u32, _state: u32) {}
 }
 
@@ -46,6 +47,7 @@ unsafe impl<T: IBusEngineImpl> IsSubclassable<T> for IBusEngine {
         k.set_cursor_location = Some(set_cursor_location::<T>);
         k.property_activate = Some(property_activate::<T>);
         k.candidate_clicked = Some(candidate_clicked::<T>);
+        k.set_content_type = Some(set_content_type::<T>);
     }
 }
 
@@ -85,6 +87,10 @@ unsafe extern "C" fn property_activate<T: IBusEngineImpl>(p: *mut ffi::IBusEngin
 }
 unsafe extern "C" fn candidate_clicked<T: IBusEngineImpl>(p: *mut ffi::IBusEngine, index: c_uint, button: c_uint, state: c_uint) {
     let _ = catch_unwind(AssertUnwindSafe(|| imp::<T>(p).candidate_clicked(index, button, state)));
+}
+
+unsafe extern "C" fn set_content_type<T: IBusEngineImpl>(p: *mut ffi::IBusEngine, purpose: c_uint, hints: c_uint) {
+    let _ = catch_unwind(AssertUnwindSafe(|| imp::<T>(p).set_content_type(purpose, hints)));
 }
 
 /// A NUL in the text cannot be represented in a C string, so it is stripped (it should not appear in recognized text or pinyin; this is defensive and must not panic).

@@ -34,6 +34,7 @@ const fn with_helper(name: &'static str, run: fn(&Ctx)) -> Scenario {
 pub const ALL: &[Scenario] = &[
     s("voice-hold-release", voice_hold_release),
     s("voice-pass-through", voice_pass_through),
+    s("voice-continuous", voice_continuous),
     s("voice-tap", voice_tap),
     s("voice-cancel", voice_cancel),
     s("pinyin-compose", pinyin_compose),
@@ -113,9 +114,33 @@ fn voice_pass_through(c: &Ctx) {
     check(!c.app.press(KEY_SPACE, 0), "space is not consumed");
     check(!c.app.press(KEY_RETURN, 0), "Return is not consumed");
     check(!c.app.release(KEY_A, 0), "a key release is not consumed");
-    check(!c.app.press(IBUS_KEY_ALT_R, IBUS_CONTROL_MASK), "the voice key with Ctrl held is not consumed");
+    check(!c.app.press(IBUS_KEY_ALT_R, IBUS_SHIFT_MASK), "the voice key with Shift held is not consumed");
     check(c.gw.count("PinyinKey") == 0 && c.gw.count("PinyinSelect") == 0, "no pinyin request reaches the Gateway");
     check(commits(c).is_empty() && preedit(c).is_empty(), "nothing is committed or drawn");
+}
+
+// Continuous recording (decision 0078): a tap with Ctrl starts it, sentences are committed while it runs, the next tap ends it.
+fn voice_continuous(c: &Ctx) {
+    open_session(&c.gw, "ib-cont");
+    speech_ok(&c.gw);
+    close_session(&c.gw);
+    c.app.set_engine("pinshuo-voice");
+    check(c.app.press(IBUS_KEY_ALT_R, IBUS_CONTROL_MASK), "Ctrl with the voice key is consumed");
+    check(c.gw.count("SpeechPress") == 0, "nothing starts before the release");
+    check(c.app.release(IBUS_KEY_ALT_R, IBUS_CONTROL_MASK), "and its release");
+    check(c.gw.count("SpeechPress") == 1, "the release starts the recording");
+    c.gw.push_event(ev_final("第一句"));
+    c.app.pump(500);
+    check(commits(c) == strings(&["第一句"]), "a sentence is committed while recording goes on");
+    check(c.gw.count("SpeechRelease") == 0, "and does not end it");
+    check(!c.app.press(IBUS_KEY_ESCAPE, 0), "Esc goes to the application");
+    check(c.app.press(IBUS_KEY_ALT_R, 0) && c.app.release(IBUS_KEY_ALT_R, 0), "a plain tap ends it");
+    check(c.gw.count("SpeechRelease") == 1, "SpeechRelease reached the Gateway");
+    c.gw.push_event(ev_final("第二句"));
+    c.gw.push_event(ev_phase(pb::SpeechPhase::Ended));
+    c.app.pump(500);
+    check(commits(c) == strings(&["第一句", "第二句"]), "the last sentence is committed too");
+    check(preedit(c).is_empty(), "the preedit is cleared");
 }
 
 // Tap: the recording request is still sent, but not a single character may flash.

@@ -152,6 +152,9 @@ pub struct GatewaySection {
     /// is not recognised or retained. Offsets and timing are unchanged; only the samples are zeroed. Default 300, range 0 to 1000; 0 turns it off (needed when the start sound is off and the first words must be kept).
     #[serde(default = "default_speech_audio_lead_in_ms")]
     pub speech_audio_lead_in_ms: u32,
+    /// Continuous dictation (decision 0078): a sentence ends after this many milliseconds of quiet. Default 900, range 300 to 5000. A shorter pause gives text sooner and cuts sentences apart more often.
+    #[serde(default = "default_speech_dictation_pause_ms")]
+    pub speech_dictation_pause_ms: u64,
     /// Audio retention directory (decision 0056), **off by default**: not written, an empty string or `"off"` all keep nothing. When a directory is written, the audio the Gateway itself captured for each released
     /// utterance (only for engines that declare `audio-input`, see `speech_audio_command`) is encoded with `speech_audio_retain_command` and stored as `<dir>/<yyyy-mm-dd>/<utterance_id>.opus`
     /// (directory 0700, files 0600, local only, never sent out, never logged). Writing it is the user's consent to keep their own voice on this machine. To clear it, delete the directory.
@@ -736,6 +739,10 @@ fn default_speech_audio_lead_in_ms() -> u32 {
     DEFAULT_SPEECH_AUDIO_LEAD_IN_MS
 }
 
+fn default_speech_dictation_pause_ms() -> u64 {
+    900
+}
+
 fn default_speech_straggler_wait_ms() -> u64 {
     DEFAULT_SPEECH_STRAGGLER_WAIT_MS
 }
@@ -1090,6 +1097,12 @@ impl GatewayConfig {
                     "must be between 0 and {MAX_SPEECH_AUDIO_LEAD_IN_MS}, got {}",
                     self.gateway.speech_audio_lead_in_ms
                 ),
+            ));
+        }
+        if !(300..=5000).contains(&self.gateway.speech_dictation_pause_ms) {
+            return Err(invalid(
+                "gateway.speech_dictation_pause_ms".to_string(),
+                format!("must be between 300 and 5000, got {}", self.gateway.speech_dictation_pause_ms),
             ));
         }
         if self.gateway.speech_audio_command.first().map_or(true, |program| program.is_empty()) {

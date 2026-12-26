@@ -71,6 +71,7 @@ pub mod qobject {
         #[qproperty(i32, voice_outcome, cxx_name = "voiceOutcome")]
         #[qproperty(QString, voice_final, cxx_name = "voiceFinal")]
         #[qproperty(QString, voice_verify, cxx_name = "voiceVerify")]
+        #[qproperty(i32, voice_dictation, cxx_name = "voiceDictation")]
         #[qproperty(QString, voice_lanes, cxx_name = "voiceLanes")]
         #[qproperty(QString, voice_choice, cxx_name = "voiceChoice")]
         #[qproperty(QString, voice_record, cxx_name = "voiceRecord")]
@@ -155,6 +156,7 @@ pub struct UiBridgeRust {
     voice_outcome: i32,
     voice_final: QString,
     voice_verify: QString,
+    voice_dictation: i32,
     voice_lanes: QString,
     voice_choice: QString,
     voice_record: QString,
@@ -209,6 +211,7 @@ impl qobject::UiBridge {
         self.as_mut().set_voice_outcome(v.voice_outcome);
         self.as_mut().set_voice_final(QString::from(v.voice_final.as_str()));
         self.as_mut().set_voice_verify(QString::from(v.voice_verify.as_str()));
+        self.as_mut().set_voice_dictation(v.voice_dictation);
         self.as_mut().set_voice_lanes(QString::from(v.lanes.as_str()));
         self.as_mut().set_voice_choice(QString::from(v.choice.as_str()));
         self.as_mut().set_voice_record(QString::from(v.record.as_str()));
@@ -365,7 +368,8 @@ impl Sink for QtSink {
                 view.mark_voice_done();
             }
             let next = view.voice_visible.then_some((view.voice_phase, view.voice_outcome));
-            if let Some(kind) = sound::cue(*prev, next) {
+            // Continuous recording moves between listening and recognizing with every sentence: the start sound is for the panel appearing only.
+            if let Some(kind) = sound::cue(*prev, next).filter(|_| view.voice_dictation == 0 || prev.is_none()) {
                 self.sound.play(kind);
             }
             *prev = next;

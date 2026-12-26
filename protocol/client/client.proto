@@ -507,6 +507,11 @@ message SpeechPressRequest {
   // A string and not an enum because the list of directions is a setting and open. An unknown or malformed direction is treated as off, and so is any value when the Gateway has translation off.
   // The Gateway keeps it with the utterance, so a reopened choice card uses the direction of its own utterance. New field; field number 4 is newly assigned and does not reuse an old number.
   string translate = 4;
+  // Continuous dictation (decision 0078). True: this press starts a dictation instead of one utterance. The Gateway keeps capturing, splits the audio into sentences at pauses and pushes one `SpeechFinal`
+  // per sentence, in the order spoken, until the frontend calls SpeechRelease (stop: finish what was said, then ENDED) or SpeechCancel (stop and drop what is not yet out). `speech_phase` is
+  // LISTENING once at the start and ENDED once at the end; no `no_speech`, `speech_error` for a single sentence or choice card is pushed, `dictation` reports the state instead, and a choice among engines
+  // is made at once. Only engines that declare audio-input take part. New field; field number 5 is newly assigned.
+  bool continuous = 5;
 }
 
 message SpeechPressResponse {
@@ -597,6 +602,14 @@ enum TranslationStatus {
 }
 
 message SpeechNoSpeech {} // no speech: this segment ends with no text to commit
+
+// State of a continuous dictation (decision 0078). Numbers only, no text.
+message SpeechDictation {
+  bool hearing = 1;   // somebody is speaking right now; false means standing by
+  uint32 pending = 2; // sentences heard and not yet given back as text (the one being spoken not included)
+  uint32 lost = 3;    // sentences since the start that could not be turned into text (every engine failed, or the backlog was too long)
+  bool stopping = 4;  // SpeechRelease was accepted: capture is off and what is left is being recognised
+}
 
 // Input level during recording, roughly one event every 100 milliseconds, pushed only when the value changes noticeably. Present only when the backend can provide it;
 // the absence of such events is not an error, and the frontend simply does not draw a volume bar. It is only a number and contains no audio content.
@@ -758,5 +771,6 @@ message SessionEvent {
     SpeechLevel speech_level = 9;     // input level during recording (optional; absent when the backend cannot provide it)
     SpeechLanes speech_lanes = 10;    // multi-engine: full status of each lane (appears only when multiple voice engines are configured)
     SpeechChoice speech_choice = 11;  // multi-engine: results disagree, waiting for the user to choose; pushed again when highlight or countdown changes
+    SpeechDictation dictation = 12;   // continuous dictation (decision 0078): its state, pushed when it changes
   }
 }

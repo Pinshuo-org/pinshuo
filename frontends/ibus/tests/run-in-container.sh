@@ -18,7 +18,7 @@ IMAGE=$PREFIX-test
 VOLUMES=(-v "$PREFIX-cargo:/cargo" -v "$PREFIX-target:/target" -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=/target)
 
 # Scenario names; must match ALL in tests/harness/scenarios.rs.
-SCENARIOS="voice-hold-release voice-pass-through voice-tap voice-cancel pinyin-compose pinyin-blocks-voice focus-out shared-session pinyin-during-voice-stream voice-ui-panel voice-choice-keys voice-choice-esc voice-choice-ui toolbar-engine toolbar-voice-engine toolbar-disable toolbar-unsupported"
+SCENARIOS="voice-hold-release voice-pass-through voice-continuous voice-tap voice-cancel pinyin-compose pinyin-blocks-voice focus-out shared-session pinyin-during-voice-stream voice-ui-panel voice-choice-keys voice-choice-esc voice-choice-ui toolbar-engine toolbar-voice-engine toolbar-disable toolbar-unsupported"
 
 if [ "${1:-engine}" = package-deb ]; then
     exec bash "$FRONTEND/tests/package-deb.sh"

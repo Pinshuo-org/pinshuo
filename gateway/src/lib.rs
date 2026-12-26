@@ -29,6 +29,7 @@ mod restart;
 mod route;
 mod status;
 mod traffic;
+mod vad;
 mod translate;
 mod translate_online;
 mod vocabulary;

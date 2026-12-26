@@ -537,6 +537,9 @@ const VOICE_KEY_CHOICES: [(&str, &str); 8] = [
     ("F13", "F13"),
 ];
 
+/// Choices of the voice key mode (decision 0078), as written to the `voice-key-mode` file.
+const KEY_MODE_CHOICES: [(&str, &str); 2] = [("hold", "按住录制"), ("toggle", "松键录制")];
+
 /// Shortcuts page: (group name, [(key id, key-cap text, name, description)]). In key-cap text `+` joins a key combination, and ` / ` separates interchangeable keys.
 /// Content is taken from the actual key handling in `frontends/core` (`voice.rs`, `pinyin.rs`).
 type ShortcutRow = (&'static str, &'static str, &'static str, &'static str);
@@ -545,7 +548,8 @@ const SHORTCUTS: &[(&str, &[ShortcutRow])] = &[
         "语音输入",
         &[
             ("voice_key", "右 Alt", "按住说话", "按住开始录音，松开后识别并上屏；很快点一下不算说话。默认是右 Alt，可以在「语音输入 · 采集」里换成别的键；换了以后下一次按键就生效，不用重启。环境变量 PINSHUO_VOICE_KEY 优先于这里的选择（它要重启输入法才变），键名写得不对就回到右 Alt。拼音组合中这个键不起作用。"),
-            ("voice_cancel", "Esc", "取消这次语音输入", "录音或识别中按下，放弃这一次，什么也不输入。"),
+            ("voice_toggle", "Ctrl + 右 Alt", "松键录制", "点一下开始持续录音，停顿处自动上屏，再点一下结束。密码框里暂停。"),
+            ("voice_cancel", "Esc", "取消这次语音输入", "按住录制时按下，放弃这一次，什么也不输入。"),
         ],
     ),
     (
@@ -853,6 +857,15 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
     }
 
     let sc_voice_key = voice_key_entry("sc_voice_key");
+    let mut key_mode = entry(
+        "key_mode",
+        "语音键模式",
+        Control::Choice,
+        "",
+        "按住录制：按住语音键说话，松开后识别并上屏。松键录制：点一下开始持续录音，停顿处切句并自动选结果上屏，再点一下结束。两种模式下，Ctrl + 语音键都进入松键录制。下一次按键就生效。",
+        "语音 模式 按住 松键 持续 连续 录音 切换 听写 hold toggle release continuous dictation mode",
+    );
+    key_mode.choices = choices(&KEY_MODE_CHOICES);
 
     let hook_meta = |kind: &str, stage: &str, deadline: &str, egress: &str, text_kept: bool, resource: &str| {
         json!({ "hook": true, "kind": kind, "stage": stage, "deadline": deadline, "egress": egress, "textKept": text_kept, "resource": resource })
@@ -1247,7 +1260,7 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
             summary: "围绕同一条语音话语生命周期，查看 6 个阶段、6 个终态、各路钩子时限与是否离机，并直接调整设置。".into(),
             lifecycle: lifecycle_metadata(),
             groups: vec![
-                stage_group("captured", "采集 · Captured", vec![sc_voice_key, sound_start]),
+                stage_group("captured", "采集 · Captured", vec![sc_voice_key, key_mode, sound_start]),
                 node_group("captured", "audio-retention", "音频留存", vec![tap_audio_retention]),
                 engines_group,
                 stage_group("merging", "归并投票 · Merging", vec![merging_info]),
@@ -1718,6 +1731,7 @@ impl Model {
                 let index = settings::voice_size(self.env_var("PINSHUO_VOICE_SIZE"), base) as usize;
                 (SIZE_CHOICES[index.min(2)].0.to_owned(), from_env)
             }
+            "key_mode" => (settings::choice_word(base, "voice-key-mode", &["hold", "toggle"], "hold"), false),
             "position" => {
                 let env = self.env_var("PINSHUO_VOICE_POSITION");
                 let from_env = env.and_then(settings::position_index).is_some();
@@ -2395,6 +2409,7 @@ impl Model {
             }
             "size" => self.write_file("voice-size", &format!("{value}\n")),
             "position" => self.write_file("voice-position", &format!("{value}\n")),
+            "key_mode" => self.write_file("voice-key-mode", &format!("{value}\n")),
             "suffix_enabled" | "suffix_text" | "suffix_blacklist" => {
                 let Some(base) = &self.base else { return self.fail(key, "没有配置文件夹") };
                 let store = Store::new(base);
@@ -3516,6 +3531,7 @@ mod tests {
         for (panel_key, setting_key) in [
             ("size", "voice-size"),
             ("position", "voice-position"),
+            ("key_mode", "voice-key-mode"),
             ("sound_style", "voice-sound-style"),
             ("sound_volume", "voice-sound-volume"),
             ("candidate_ui", "candidate-ui"),
@@ -3543,6 +3559,7 @@ mod tests {
         for (panel_key, setting_key) in [
             ("size", "voice-size"),
             ("position", "voice-position"),
+            ("key_mode", "voice-key-mode"),
             ("sound_style", "voice-sound-style"),
             ("sound_volume", "voice-sound-volume"),
             ("candidate_ui", "candidate-ui"),
@@ -5460,7 +5477,7 @@ mod snapshot_tests {
         assert_eq!(toolbar["values"]["toolbar"], "on");
         let shortcuts = state(&out, "settings-shortcuts-full");
         assert_eq!(group_titles(&shortcuts), ["语音输入", "多路识别的选择卡", "拼音输入", "悬浮工具栏", "设置窗口"]);
-        assert_eq!(rows(&shortcuts).len(), 17);
+        assert_eq!(rows(&shortcuts).len(), 18);
         assert!(shortcuts["contentHeight"].as_f64().unwrap() <= shortcuts["viewHeight"].as_f64().unwrap() + 1.0, "the whole shortcuts page fits: {shortcuts}");
         let general = state(&out, "settings-general");
         assert_eq!(rows(&general), ["candidate_theme", "candidate_scheme", "theme_store", "config_dir", "overrides"]);

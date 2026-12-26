@@ -230,7 +230,7 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[St
     }
     // `live` cancels pending speech sessions before returning.
     let mut st = pinyin::live(core, session).await?;
-    if st.speech.is_some() {
+    if st.speech.is_some() || st.dictation.is_some() {
         return Err(Failure::speech_in_progress());
     }
     if !has_open_stream(&st) {
@@ -247,14 +247,22 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[St
     // A press reads the engine list only once: it decides between the single-engine and multi-engine paths, and for multi-engine it also decides the engines.
     let engines = core.gateway.engine_list(crate::status::Capability::Speech);
     if engines.len() >= 2 {
-        return super::speech_multi::press(core, session, &mut st, prefer, engines, direction_code(translate)).await;
+        return super::speech_multi::press(core, session, &mut st, prefer, engines, direction_code(translate), None).await;
     }
+    begin_single(core, session, &mut st, translate, None).await
+}
+
+/// Starts a segment on the single speech engine. `fed` is audio the caller supplies (a dictation sentence, decision 0078); without it the Gateway captures, or the engine reads its own microphone.
+/// The caller has made the checks of [`press`].
+pub(crate) async fn begin_single(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionState, translate: &str, fed: Option<SegmentAudio>) -> Result<(), Failure> {
     let handle = speech_handle(core)?;
     let link = handle.link();
     let mut client = handle.client();
     // Engines that declare audio-input use only the audio the Gateway pushes (decision 0045): capture starts before the press, so offset 0 is not later than the press.
     // If capture cannot start, this segment is unavailable; the engine is not allowed to read another microphone.
-    let mut audio = if core.gateway.audio_input_declared() {
+    let mut audio = if fed.is_some() {
+        fed
+    } else if core.gateway.audio_input_declared() {
         match start_audio(core) {
             Some(audio) => Some(audio),
             None => return Err(Failure::speech_unavailable()),
@@ -300,13 +308,15 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[St
                 audio,
                 engine_utterance,
             });
-            if !emit_phase(&st, SpeechPhase::Listening) {
-                end_segment(core, session, &mut st, gen, None).await;
+            if !emit_phase(st, SpeechPhase::Listening) {
+                end_segment(core, session, st, gen, None).await;
                 return Err(Failure::speech_needs_event_stream());
             }
             // When the Gateway captures audio itself, the level is computed directly from the capture (the backend is not asked); otherwise, if the backend declares an input level, it is fetched from the backend in the background.
             // Failure to get it does not affect the speech itself.
-            if has_audio {
+            if st.dictation.is_some() {
+                // The dictation pushes the level of its own capture.
+            } else if has_audio {
                 tokio::spawn(audio_level_task(session.clone(), gen));
             } else if core.gateway.speech_level_declared() {
                 tokio::spawn(level_task(core.clone(), session.clone(), gen, link));
@@ -329,6 +339,21 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[St
 
 /// Releases speech (SpeechRelease): starts recognition and polls the backend in the background until it ends.
 pub(crate) async fn release(core: &Arc<Core>, session: &Arc<Session>) -> Result<(), Failure> {
+    {
+        let mut st = session.state.lock().await;
+        if !st.closed {
+            if let Some(dictation) = st.dictation.as_mut() {
+                // Switching a dictation off (decision 0078): its task stops capturing, recognises what is left and then ends it.
+                dictation.stopping = true;
+                return Ok(());
+            }
+        }
+    }
+    release_segment(core, session).await
+}
+
+/// Ends the recording of the current segment and starts recognition.
+pub(crate) async fn release_segment(core: &Arc<Core>, session: &Arc<Session>) -> Result<(), Failure> {
     // `live` cancels pending speech sessions before returning.
     let mut st = pinyin::live(core, session).await?;
     let (gen, expected, multi) = match &st.speech {
@@ -424,12 +449,15 @@ pub(crate) async fn cancel(core: &Arc<Core>, session: &Arc<Session>) -> Result<(
     let mut st = pinyin::live(core, session).await?;
     st.reopened = None; // Esc pressed on the reopened choice card
     st.reopen_emit = None; // ... also while its confirmed text is being finalized: that text is dropped
+    let dictating = st.dictation.take().is_some(); // what was heard and not yet out is dropped with it
     if let Some(gen) = st.speech.as_ref().map(|seg| seg.gen) {
         record_cancelled(core, &st);
         if let Some(seg) = st.speech.as_mut() {
             seg.cancel_by_person();
         }
         end_segment(core, session, &mut st, gen, None).await;
+    } else if dictating {
+        emit_phase(&st, SpeechPhase::Ended);
     }
     Ok(())
 }
@@ -512,6 +540,7 @@ pub(crate) async fn stream_closed(core: &Core, session: &Session) {
     if st.closed || has_open_stream(&st) {
         return;
     }
+    st.dictation = None;
     if let Some(gen) = st.speech.as_ref().map(|seg| seg.gen) {
         end_segment(core, session, &mut st, gen, None).await;
     }
@@ -1005,6 +1034,17 @@ pub(crate) fn has_open_stream(st: &SessionState) -> bool {
 }
 
 pub(crate) fn send_event(st: &SessionState, event: session_event::Event) -> bool {
+    // A dictation (decision 0078) is one long utterance to the frontend: the phases, misses and cards of its sentences stay inside, and a sentence that failed is only counted.
+    if let Some(dictation) = &st.dictation {
+        match &event {
+            session_event::Event::SpeechError(_) => {
+                dictation.note_lost();
+                return has_open_stream(st);
+            }
+            session_event::Event::SpeechPhase(_) | session_event::Event::NoSpeech(_) | session_event::Event::SpeechChoice(_) => return has_open_stream(st),
+            _ => {}
+        }
+    }
     match &st.events {
         Some(tx) => tx.send(event).is_ok(),
         None => false,

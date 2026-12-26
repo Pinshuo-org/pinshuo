@@ -14,6 +14,7 @@
 
 mod admin;
 mod context;
+mod dictation;
 mod decision_log;
 mod error;
 mod finalize;

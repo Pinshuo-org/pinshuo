@@ -425,8 +425,8 @@ Window {
     readonly property real headH: 52
     readonly property real cardFoot: 22
     readonly property real vpad: 24             // Margin around the voice window reserved for the shadow
-    readonly property bool recording: vPhase === "listen"
-    readonly property bool working: vPhase === "release"
+    readonly property bool recording: vPhase === "listen" && !standby && !paused
+    readonly property bool working: vPhase === "release" && !paused
     readonly property bool finished: vPhase === "done"
     // Verification: the draft spoken is compared with the engine's final text. segs: [["eq"|"chg", draft part, final part], ...]. vp goes from 0 to 1:
     //   0 to sweepEnd  a beam of light sweeps over the draft (fills the whole run when nothing changed)
@@ -443,7 +443,11 @@ Window {
     readonly property bool swapped: changes > 0 && vp >= 0.62
     readonly property string verdict: changes > 0 ? "已校正 " + changes + " 处" : "已校验"
     readonly property int vdur: calm ? (changes > 0 ? 900 : 300) : dur(changes > 0 ? 1100 : 420)
-    readonly property string stateLabel: vPhase === "listen" ? "聆听中" : vPhase === "release" ? "识别中"
+    // Continuous recording (decision 0078): standing by and paused draw their own picture instead of the recording dot and bars.
+    readonly property int dictation: ui.voiceDictation
+    readonly property bool standby: dictation === 1 && vPhase === "listen"
+    readonly property bool paused: dictation === 4 && (vPhase === "listen" || vPhase === "release")
+    readonly property string stateLabel: paused ? "密码框，已暂停" : standby ? "待命中" : vPhase === "listen" ? "聆听中" : vPhase === "release" ? "识别中"
                                          : vPhase === "verify" ? (swapped ? verdict : "校验中")
                                          : vPhase === "done" ? (verified ? verdict : "已输入") : vPhase === "fail" ? failLabel : ""
     // The card is still open when the result is announced, so people can read the corrected text; the small capsule returns to its label
@@ -1252,11 +1256,40 @@ Window {
                 id: core
                 anchors.centerIn: parent
                 width: 10; height: 10; radius: 5
+                visible: !root.standby && !root.paused
                 color: root.recording ? root.live : root.vPhase === "fail" ? root.vmute : root.paper
                 opacity: root.finished ? 0 : (root.working || root.verifying ? 0.55 + 0.25 * Math.sin(root.t * (root.verifying ? 7 : 3.2)) : 1)
                 scale: root.finished ? 0.2 : (root.recording ? 1 + 0.12 * Math.max(root.energy, ui.voiceLevel) : 1)
                 Behavior on color { ColorAnimation { duration: root.dur(200) } }
                 Behavior on scale { NumberAnimation { duration: root.dur(220); easing.type: Easing.OutBack } }
+            }
+            // Continuous recording: a thin ring stays around the dot for as long as it lasts
+            Rectangle {
+                anchors.centerIn: parent
+                width: 24; height: 24; radius: 12
+                color: "transparent"; border.width: 1; border.color: root.paper
+                visible: root.dictation !== 0 && !root.finished
+                opacity: root.standby ? 0.2 + (root.calm ? 0.2 : 0.2 * (1 + Math.sin(root.t * 2))) : 0.35
+            }
+            // Standing by: a microphone, waiting
+            Item {
+                objectName: "standby"
+                anchors.fill: parent
+                visible: root.standby
+                Rectangle { x: 7; y: 2; width: 6; height: 11; radius: 3; color: root.paper }
+                Item {   // The holder: the lower half of a ring under the capsule
+                    x: 4; y: 9; width: 12; height: 7; clip: true
+                    Rectangle { y: -5; width: 12; height: 12; radius: 6; color: "transparent"; border.width: 1.5; border.color: root.paper }
+                }
+                Rectangle { x: 9.25; y: 15; width: 1.5; height: 3; color: root.paper }
+                Rectangle { x: 7; y: 17.5; width: 6; height: 1.5; radius: 0.75; color: root.paper }
+            }
+            // Paused (a password field has focus): two bars
+            Item {
+                anchors.fill: parent
+                visible: root.paused
+                Rectangle { x: 6; y: 5; width: 3; height: 10; radius: 1; color: root.vmute }
+                Rectangle { x: 11; y: 5; width: 3; height: 10; radius: 1; color: root.vmute }
             }
             // Done: a check mark drawn as a stroke, plus a ring leaving the dot
             Canvas {

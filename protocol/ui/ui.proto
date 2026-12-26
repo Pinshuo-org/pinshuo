@@ -126,6 +126,17 @@ message VoicePanel {
   // Selection-rate bar (Taijie's "selection rate, last 90 days"): one item per engine, see EngineRecord in client.proto. Empty means this bar is not drawn.
   // Both the lane view and the choice card carry it; for a single engine it is empty.
   repeated pinshuo.client.v1.EngineRecord record = 8;
+  // Continuous dictation (decision 0078): the panel stays up for the whole dictation and shows whether it stands by or hears somebody. UNSPECIFIED (hold to speak) draws as before.
+  DictationState dictation = 9;
+}
+
+enum DictationState {
+  DICTATION_STATE_UNSPECIFIED = 0; // not a dictation
+  DICTATION_STATE_STANDBY = 1;     // the microphone is on, nobody is speaking
+  DICTATION_STATE_HEARING = 2;     // somebody is speaking
+  DICTATION_STATE_STOPPING = 3;    // switched off, the last sentences are being recognised
+  // A password or other sensitive field has focus: nothing is recorded until another field gets it.
+  DICTATION_STATE_PAUSED = 4;
 }
 
 message VoiceLane {

@@ -57,7 +57,7 @@ const FROZEN_MESSAGES: &[(&str, &[(&str, i32, &str)])] = &[
     ("LanePicked", &[("scene_seq", 1, "uint64"), ("index", 2, "uint32")]),
     (
         "VoicePanel",
-        &[("phase", 1, "SpeechPhase"), ("level", 2, "float"), ("draft", 3, "string"), ("outcome", 4, "VoiceOutcome"), ("final_text", 5, "string"), ("record", 8, "repeated EngineRecord")],
+        &[("phase", 1, "SpeechPhase"), ("level", 2, "float"), ("draft", 3, "string"), ("outcome", 4, "VoiceOutcome"), ("final_text", 5, "string"), ("record", 8, "repeated EngineRecord"), ("dictation", 9, "DictationState")],
     ),
     ("Notice", &[("status", 1, "CapabilityStatus")]),
     ("Rect", &[("x", 1, "float"), ("y", 2, "float"), ("width", 3, "float"), ("height", 4, "float")]),
@@ -114,6 +114,10 @@ const FROZEN_ENUMS: &[(&str, &[(&str, i32)])] = &[
     (
         "VoiceOutcome",
         &[("VOICE_OUTCOME_UNSPECIFIED", 0), ("VOICE_OUTCOME_FINAL", 1), ("VOICE_OUTCOME_NO_SPEECH", 2), ("VOICE_OUTCOME_CANCELLED", 3), ("VOICE_OUTCOME_FAILED", 4)],
+    ),
+    (
+        "DictationState",
+        &[("DICTATION_STATE_UNSPECIFIED", 0), ("DICTATION_STATE_STANDBY", 1), ("DICTATION_STATE_HEARING", 2), ("DICTATION_STATE_STOPPING", 3), ("DICTATION_STATE_PAUSED", 4)],
     ),
     (
         "PanelPosition",
@@ -337,6 +341,7 @@ async fn scene_roundtrip_over_loopback() {
         lanes: Vec::new(),
         choice: None,
         record: Vec::new(),
+        dictation: 0,
     };
     let scene = Scene { seq: 1, card: Some(card), voice: Some(voice), notice: None, exit: ExitStyle::Linger as i32 };
     tx.send(FrontendMessage { message: Some(frontend_message::Message::Scene(scene)) }).await.unwrap();

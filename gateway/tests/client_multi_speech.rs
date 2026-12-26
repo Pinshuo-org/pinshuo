@@ -295,6 +295,7 @@ async fn press_translating(
             speech_engines: engines.iter().map(|id| id.to_string()).collect(),
             field_kind: 0,
             translate: translate.to_string(),
+            continuous: false,
         }),
     )
     .await

@@ -219,6 +219,7 @@ pub(crate) async fn press(
     prefer: &[String],
     configured: Vec<String>,
     translate: String,
+    fed: Option<crate::audio::SegmentAudio>,
 ) -> Result<(), Failure> {
     let (ids, fell_back) = select(&configured, prefer);
     if fell_back {
@@ -236,7 +237,9 @@ pub(crate) async fn press(
         .iter()
         .map(|id| core.gateway.audio_input_declared_by(id))
         .collect();
-    let mut audio = if audio_lanes.iter().any(|wants| *wants) {
+    let mut audio = if fed.is_some() {
+        fed
+    } else if audio_lanes.iter().any(|wants| *wants) {
         super::speech::start_audio(core)
     } else {
         None
@@ -346,7 +349,9 @@ pub(crate) async fn press(
         return Err(Failure::speech_needs_event_stream());
     }
     emit_lanes(st);
-    if has_audio {
+    if st.dictation.is_some() {
+        // The dictation pushes the level of its own capture.
+    } else if has_audio {
         // The Gateway captured the audio itself: the level is computed directly from the capture, and the backends are no longer asked.
         tokio::spawn(super::speech::audio_level_task(session.clone(), gen));
     } else if let Some((_, id, link)) = running
@@ -932,6 +937,14 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
             let lanes = || results.iter().map(|(id, lane_text, _)| (id.clone(), lane_text.clone())).collect();
             let decision_seq = taps::emit_selected(core, selection, &text, &items[0].engine_ids, None, &timing, &lanes);
             emit_and_end(core, session, st, gen, text, decision_seq).await;
+        }
+        _ if st.dictation.is_some() => {
+            // Continuous dictation (decision 0078): there is no card and no countdown; what the countdown would have picked is taken at once.
+            let picked = &items[speech_merge::auto_index_weighted(&items, &order, &weights)];
+            let lanes = || last_choice_lanes(core);
+            let decision_seq = taps::emit_selected(core, SpeechSelection::AutoCountdown, &picked.text, &picked.engine_ids, None, &timing, &lanes);
+            *core.last_choice() = None; // nothing to reopen: the sentence is already in the text
+            emit_and_end(core, session, st, gen, picked.text.clone(), decision_seq).await;
         }
         _ => {
             let (chars, spots) = speech_merge::differences(&items);

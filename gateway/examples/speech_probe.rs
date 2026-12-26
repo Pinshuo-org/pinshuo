@@ -32,6 +32,9 @@ struct Cli {
     /// How long to hold the key before releasing (milliseconds)
     #[arg(long, default_value_t = 3000)]
     hold_ms: u64,
+    /// Continuous recording (decision 0078): `--hold-ms` is then the time until recording is ended; every sentence gets its own final result
+    #[arg(long)]
+    continuous: bool,
     /// Confirm this item right after the choice card appears (0-based); if not given, wait for the countdown to auto-select
     #[arg(long)]
     choose: Option<u32>,
@@ -104,6 +107,7 @@ async fn run(cli: &Cli, path: PathBuf) -> Result<(), String> {
             speech_engines: Vec::new(),
             field_kind: 0,
             translate: String::new(),
+            continuous: cli.continuous,
         })
         .await
         .map_err(|e| e.to_string())?;
@@ -212,6 +216,9 @@ async fn run(cli: &Cli, path: PathBuf) -> Result<(), String> {
             }
             Some(session_event::Event::FinalResult(fin)) => {
                 println!("{} final “{}”", stamp(), fin.text)
+            }
+            Some(session_event::Event::Dictation(d)) => {
+                println!("{} dictation hearing={} pending={} lost={} stopping={}", stamp(), d.hearing, d.pending, d.lost, d.stopping)
             }
             Some(session_event::Event::NoSpeech(_)) => println!("{} no speech", stamp()),
             Some(session_event::Event::SpeechError(error)) => {

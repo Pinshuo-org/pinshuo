@@ -27,6 +27,7 @@ pub mod commit_ledger;
 pub mod commit_watch;
 pub mod config_files;
 pub mod connection;
+pub mod dictation;
 pub mod host;
 pub mod image_paste;
 pub mod input_context;

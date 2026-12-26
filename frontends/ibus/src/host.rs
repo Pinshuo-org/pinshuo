@@ -12,6 +12,7 @@ use pinshuo_frontend_core::pinyin::PinyinHost;
 use pinshuo_frontend_core::session::GatewaySession;
 use pinshuo_frontend_core::types::{CaretRect, PinyinView};
 use pinshuo_frontend_core::voice::VoiceHost;
+use pinshuo_proto::client::InputFieldKind;
 
 use crate::engine_base::IBusEngine;
 
@@ -50,11 +51,13 @@ pub struct IbusHost {
     /// Weak reference: the engine owns the state and the state owns the adapter, so a strong reference would form a cycle.
     engine: glib::WeakRef<IBusEngine>,
     caret: Cell<Option<CaretRect>>,
+    /// The focused field is a password or private one (`set_content_type`).
+    sensitive: Cell<bool>,
 }
 
 impl IbusHost {
     pub fn new(engine: &IBusEngine) -> Self {
-        Self { engine: engine.downgrade(), caret: Cell::new(None) }
+        Self { engine: engine.downgrade(), caret: Cell::new(None), sensitive: Cell::new(false) }
     }
 
     /// Rectangle given by IBus's `set_cursor_location`. All four values being 0 means unknown (on X11 these are screen coordinates; whether they are global coordinates is decided per platform by `CardView`).
@@ -64,6 +67,10 @@ impl IbusHost {
             return;
         }
         self.caret.set(Some(CaretRect { x: x as f32, y: y as f32, width: width as f32, height: height as f32 }));
+    }
+
+    pub fn set_sensitive(&self, sensitive: bool) {
+        self.sensitive.set(sensitive);
     }
 
     pub fn engine(&self) -> Option<IBusEngine> {
@@ -177,5 +184,35 @@ impl VoiceHost for IbusVoiceHost {
         if let Some(engine) = self.base.engine() {
             engine.commit_text(text);
         }
+    }
+
+    /// Decision 0037 addendum: voice stays out of password and private fields.
+    fn field_kind(&self) -> InputFieldKind {
+        if self.base.sensitive.get() {
+            InputFieldKind::Sensitive
+        } else {
+            InputFieldKind::Unspecified
+        }
+    }
+}
+
+/// Timers, the way back to the main thread and logging for what is not tied to one engine instance (continuous recording, decision 0078).
+pub struct GlibHost;
+
+impl UiHost for GlibHost {
+    fn start_timer(&self, delay: Duration, f: Box<dyn FnOnce()>) -> TimerHandle {
+        glib_start_timer(delay, f)
+    }
+
+    fn main_thread_poster(&self) -> MainPoster {
+        glib_main_poster()
+    }
+
+    fn log_info(&self, message: &str) {
+        log_info(message);
+    }
+
+    fn log_warn(&self, message: &str) {
+        log_warn(message);
     }
 }

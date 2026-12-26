@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pinshuo_frontend_core::client::Client;
+use pinshuo_frontend_core::dictation::{toggle_mode, DictationController, KeyRoute, ToggleKey};
 use pinshuo_frontend_core::host::{MainPoster, TimerHandle, UiHost};
 use pinshuo_frontend_core::session::{GatewaySession, SessionTable, WarnFn};
 use pinshuo_frontend_core::ui_client::UiClient;
@@ -28,6 +29,7 @@ use crate::FRONTEND_ID;
 pub const WIRED: bool = true;
 
 const KEY_ESCAPE: u32 = 0xff1b;
+const KEY_BACKSPACE: u32 = 0xff08;
 const KEY_SHIFT_L: u32 = 0xffe1;
 const KEY_SHIFT_R: u32 = 0xffe2;
 const KEY_CONTROL_L: u32 = 0xffe3;
@@ -45,8 +47,61 @@ struct HotKey {
     read_once: bool,
 }
 
+/// What continuous recording (decision 0078) is created from: a shell object bound to no input context, for timers and the way back to the main thread.
+struct DictationSeat {
+    plugin: Arc<PluginShared>,
+    client: Rc<Client>,
+    ic_user: *mut c_void,
+}
+
 thread_local! {
+    static TOGGLE: RefCell<ToggleKey> = RefCell::new(ToggleKey::default());
+    static SEAT: RefCell<Option<DictationSeat>> = const { RefCell::new(None) };
+    /// Created by the first tap; one per process, so it outlives focus changes.
+    static DICTATION: RefCell<Option<Rc<DictationController>>> = const { RefCell::new(None) };
     static HOTKEY: RefCell<HotKey> = RefCell::new(HotKey { watcher: VoiceKeyWatcher::new(), sym: KEY_ALT_R, held: false, read_once: false });
+}
+
+pub fn open_dictation(plugin: Arc<PluginShared>, client: &Rc<Client>, ic_user: *mut c_void) {
+    close_dictation();
+    SEAT.with(|seat| {
+        *seat.borrow_mut() = Some(DictationSeat {
+            plugin,
+            client: client.clone(),
+            ic_user,
+        })
+    });
+}
+
+/// Before the shell drops the seat's object: cancels a dictation in progress.
+pub fn close_dictation() {
+    let old = DICTATION.with(|d| d.borrow_mut().take());
+    if let Some(old) = old {
+        old.shutdown();
+    }
+    SEAT.with(|seat| seat.borrow_mut().take());
+}
+
+/// The controller, if there is one. No borrow is held while the caller uses it (commits can re-enter).
+fn dictation() -> Option<Rc<DictationController>> {
+    DICTATION.with(|d| d.borrow().clone())
+}
+
+fn dictation_or_new() -> Option<Rc<DictationController>> {
+    if let Some(existing) = dictation() {
+        return Some(existing);
+    }
+    let created = SEAT.with(|seat| {
+        seat.borrow().as_ref().map(|seat| {
+            Rc::new(DictationController::new(
+                seat.client.clone(),
+                ShellHost::new(seat.plugin.clone(), seat.ic_user),
+                UiClient::shared(FRONTEND_ID),
+            ))
+        })
+    })?;
+    DICTATION.with(|d| *d.borrow_mut() = Some(created.clone()));
+    Some(created)
 }
 
 /// Parses a hotkey name into a keysym. An empty name means the default, right Alt; a name the shell does not recognize warns once and falls back to right Alt.
@@ -79,6 +134,10 @@ fn disallowed_modifiers(sym: u32) -> u32 {
         disallowed |= MOD_SUPER;
     }
     disallowed
+}
+
+fn is_modifier(sym: u32) -> bool {
+    choice_key_from_keysym(sym, false, false).kind == ChoiceKeyKind::Modifier
 }
 
 /// `VoiceHost`: the preedit and commit go through the shell; "is a pinyin composition in progress" is read from the shared session.
@@ -126,6 +185,8 @@ impl VoiceHost for Adapter {
 pub struct Voice {
     // Field order is the drop order: the controller is dropped before the session and adapters it uses.
     controller: VoiceController,
+    adapter: Rc<dyn VoiceHost>,
+    ic_key: usize,
     plugin: Arc<PluginShared>,
     _session: Rc<GatewaySession>,
 }
@@ -145,10 +206,15 @@ impl Voice {
             host,
             session: session.clone(),
         });
-        let controller =
-            VoiceController::new(session.clone(), adapter, UiClient::shared(FRONTEND_ID));
+        let controller = VoiceController::new(
+            session.clone(),
+            adapter.clone(),
+            UiClient::shared(FRONTEND_ID),
+        );
         Self {
             controller,
+            adapter,
+            ic_key,
             plugin,
             _session: session,
         }
@@ -157,7 +223,8 @@ impl Voice {
     /// Where a key goes:
     /// - While the choice card is open, the keyboard belongs to voice (whichever input method is active): a lone modifier is handed back to the application, other keys are handled on press and swallowed on release;
     /// - The voice hotkey (default right Alt): `pressed` on press, `released` on release; does not count when unrelated modifiers are held;
-    /// - Esc while voice is in progress: cancel.
+    /// - A tap of the voice key with Ctrl (or a plain tap when `voice-key-mode` is `toggle`, or while already dictating): continuous recording on or off (decision 0078);
+    /// - Esc while voice is in progress: cancel. While dictating, Esc goes to the application.
     pub fn key(&self, sym: u32, raw_sym: u32, raw_states: u32, is_release: bool) -> bool {
         let hotkey = self.refresh_hotkey();
         if self.controller.choice_active() {
@@ -174,7 +241,41 @@ impl Voice {
             }
             return true;
         }
-        if raw_sym == hotkey {
+        let dictation = dictation();
+        if let Some(dictation) = &dictation {
+            dictation.focus(self.ic_key, &self.adapter);
+        }
+        let voice_key = raw_sym == hotkey;
+        // A key being held to speak keeps its own release: it is not a tap.
+        if !(voice_key && HOTKEY.with(|h| h.borrow().held)) {
+            let wanted = dictation.as_ref().is_some_and(|d| d.wanted());
+            let route = TOGGLE.with(|t| {
+                t.borrow_mut().key(
+                    voice_key,
+                    is_release,
+                    raw_states & MOD_CTRL != 0,
+                    raw_states & disallowed_modifiers(hotkey) & !MOD_CTRL != 0,
+                    || wanted || toggle_mode(),
+                )
+            });
+            match route {
+                KeyRoute::NotMine => {}
+                KeyRoute::Swallow => return true,
+                KeyRoute::Toggle => {
+                    if let Some(dictation) = dictation_or_new() {
+                        dictation.focus(self.ic_key, &self.adapter);
+                        dictation.toggle();
+                    }
+                    return true;
+                }
+            }
+        }
+        if let Some(dictation) = &dictation {
+            if !voice_key && !is_release && !is_modifier(raw_sym) {
+                dictation.note_key(raw_sym == KEY_BACKSPACE);
+            }
+        }
+        if voice_key {
             if is_release {
                 HOTKEY.with(|h| h.borrow_mut().held = false);
                 return self.controller.released();
@@ -215,7 +316,17 @@ impl Voice {
         HOTKEY.with(|h| h.borrow().sym)
     }
 
+    pub fn focus_in(&self) {
+        if let Some(dictation) = dictation() {
+            dictation.focus(self.ic_key, &self.adapter);
+        }
+    }
+
     pub fn focus_out(&self) {
+        TOGGLE.with(|t| t.borrow_mut().reset());
+        if let Some(dictation) = dictation() {
+            dictation.blur(self.ic_key);
+        }
         self.controller.shutdown();
     }
 

@@ -297,11 +297,21 @@ impl Client {
     /// `field_kind` is the kind of the focused input field; `Sensitive` makes the Gateway refuse with `SpeechNotAllowed` (decision 0037 addendum).
     /// `translate` is the translation direction for this utterance (`zh-en`, ...); empty is off (decision 0066).
     pub fn speech_press(&self, session_id: &str, engines: &[String], field_kind: pb::InputFieldKind, translate: &str) -> Result<(), CallResult> {
+        self.press(session_id, engines, field_kind, translate, false)
+    }
+
+    /// Starts continuous recording (decision 0078): sentences are cut at pauses until [`Client::speech_release`].
+    pub fn speech_press_continuous(&self, session_id: &str, engines: &[String], field_kind: pb::InputFieldKind, translate: &str) -> Result<(), CallResult> {
+        self.press(session_id, engines, field_kind, translate, true)
+    }
+
+    fn press(&self, session_id: &str, engines: &[String], field_kind: pb::InputFieldKind, translate: &str, continuous: bool) -> Result<(), CallResult> {
         let message = pb::SpeechPressRequest {
             session_id: session_id.to_string(),
             speech_engines: engines.to_vec(),
             field_kind: field_kind as i32,
             translate: translate.to_string(),
+            continuous,
         };
         let response = call_with_deadline(
             self.speech_timeout,

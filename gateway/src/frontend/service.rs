@@ -223,6 +223,7 @@ impl ClientService for ClientServiceImpl {
     ) -> Result<Response<pb::SpeechPressResponse>, Status> {
         let req = request.into_inner();
         let outcome = match self.session(&req.session_id) {
+            Ok(session) if req.continuous => super::dictation::start(&self.core, &session, &req.speech_engines, req.field_kind, &req.translate).await,
             Ok(session) => speech::press(&self.core, &session, &req.speech_engines, req.field_kind, &req.translate).await,
             Err(failure) => Err(failure),
         };

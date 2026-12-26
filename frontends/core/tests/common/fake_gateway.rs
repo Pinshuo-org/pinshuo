@@ -111,6 +111,8 @@ pub struct Call {
     pub field_kind: i32,
     /// `SpeechPress`: the translation direction the press carried (decision 0066); empty is off.
     pub translate: String,
+    /// `SpeechPress`: continuous recording (decision 0078).
+    pub continuous: bool,
     /// Arrival sequence number, starting from 1, across all methods; used to assert ordering.
     pub seq: u64,
     /// `PinyinKey`: the input context carried in the request (decision 0022).
@@ -446,6 +448,7 @@ impl ClientService for Service {
             speech_engines: request.speech_engines,
             field_kind: request.field_kind,
             translate: request.translate,
+            continuous: request.continuous,
             ..Default::default()
         });
         self.0.answer("SpeechPress", &self.0.speech_press).await

@@ -98,6 +98,9 @@ speech_final_timeout_ms = 10000
 # Milliseconds at the start of each captured speech segment that are replaced by silence (default 300, range 0 to 1000; 0 = off), so the "start recording" prompt sound (the UI helper plays it, at most 200 ms) is not
 # recognised or retained. Timing and offsets are unchanged; words spoken in these first milliseconds are lost, so set 0 if the start sound is turned off in the settings panel.
 # speech_audio_lead_in_ms = 300
+# Continuous dictation (decision 0078, switched on in the frontend): a sentence ends after this many milliseconds of quiet (300 to 5000, default 900).
+# Only engines that declare audio-input take part.
+# speech_dictation_pause_ms = 900
 # Audio retention (decision 0056), off by default. Writing a directory keeps the audio the Gateway captured (engines that declare audio-input) of each released utterance, as <dir>/<yyyy-mm-dd>/<utterance_id>.opus,
 # for later speech quality evaluation and spoken-language coaching. Writing it is consent to keep your own voice on this machine: files are 0600, directories 0700, there is no encryption at rest, nothing is sent out or logged.
 # The decision events (export_listen) of that utterance carry the same utterance_id. To clear it, delete the directory. Needs opusenc (the Gateway image has it).

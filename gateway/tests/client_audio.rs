@@ -64,6 +64,8 @@ struct Stub {
     content_ok: AtomicBool,
     held: Mutex<Option<String>>,
     released: AtomicBool,
+    /// The final text, when it is not [`FINAL_TEXT`].
+    text: Mutex<Option<String>>,
 }
 
 impl Stub {
@@ -172,7 +174,7 @@ impl EngineService for AudioStub {
     ) -> Result<Response<eng::SpeechPollResponse>, Status> {
         let state = if self.0.released.load(Ordering::SeqCst) {
             speech_poll_result::State::FinalResult(eng::SpeechFinal {
-                text: FINAL_TEXT.to_string(),
+                text: self.0.text.lock().unwrap().clone().unwrap_or_else(|| FINAL_TEXT.to_string()),
             })
         } else {
             speech_poll_result::State::Pending(eng::SpeechPending {})
@@ -441,6 +443,7 @@ async fn press(client: &mut Client, session_id: &str) -> Result<(), pb::ClientEr
             speech_engines: Vec::new(),
             field_kind: 0,
             translate: String::new(),
+            continuous: false,
         }),
     )
     .await
@@ -804,6 +807,171 @@ mod retention {
         };
         assert!(decision.utterance_id.is_empty());
         assert!(stored(dir.path()).is_empty());
+        rig.finish().await;
+    }
+}
+
+/// Continuous dictation (decision 0078): one press with `continuous`, one final per sentence, until the release switches it off.
+mod dictation {
+    use super::*;
+
+    /// A square wave (`true`) or silence, per piece of the given length in milliseconds, as 16 kHz s16le in a file; the capture command prints it at once and keeps the pipe open.
+    struct Speech(std::path::PathBuf);
+
+    impl Speech {
+        fn new(name: &str, pieces: &[(bool, u64)]) -> Self {
+            let mut pcm = Vec::new();
+            for (loud, ms) in pieces {
+                for i in 0..ms * 16 {
+                    let sample: i16 = if !loud { 0 } else if (i / 20) % 2 == 0 { 8000 } else { -8000 };
+                    pcm.extend_from_slice(&sample.to_le_bytes());
+                }
+            }
+            let path = std::env::temp_dir().join(format!("pinshuo-dictation-{}-{name}.pcm", std::process::id()));
+            std::fs::write(&path, pcm).expect("write the synthetic audio");
+            Self(path)
+        }
+
+        fn command(&self) -> String {
+            format!(r#""sh", "-c", 'cat "$0"; exec sleep 30', "{}""#, self.0.display())
+        }
+    }
+
+    impl Drop for Speech {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    const TWO_SENTENCES: &[(bool, u64)] = &[(false, 500), (true, 1000), (false, 1500), (true, 800), (false, 1500)];
+
+    async fn start(client: &mut Client, session_id: &str) -> Result<(), pb::ClientError> {
+        let request = SpeechPressRequest { session_id: session_id.to_string(), continuous: true, ..Default::default() };
+        let reply = bounded("SpeechPress", client.speech_press(request)).await.expect("SpeechPress transport").into_inner();
+        match reply.outcome.expect("outcome") {
+            speech_press_response::Outcome::Result(()) => Ok(()),
+            speech_press_response::Outcome::Error(e) => Err(e),
+        }
+    }
+
+    fn finals(events: &[session_event::Event]) -> Vec<String> {
+        events.iter().filter_map(|e| match e { session_event::Event::FinalResult(f) => Some(f.text.clone()), _ => None }).collect()
+    }
+
+    /// Reads until `count` finals have arrived.
+    async fn until_finals(events: &mut Streaming<pb::SessionEvent>, count: usize) -> Vec<session_event::Event> {
+        let mut seen = Vec::new();
+        while finals(&seen).len() < count {
+            seen.extend(events_until(events, "a final result", |e| matches!(e, session_event::Event::FinalResult(_))).await);
+        }
+        seen
+    }
+
+    /// Nothing that would end or interrupt a dictation in the frontend.
+    fn assert_uninterrupted(events: &[session_event::Event]) {
+        assert!(
+            !events.iter().any(|e| is_ended(e) || matches!(e, session_event::Event::NoSpeech(_) | session_event::Event::SpeechError(_) | session_event::Event::SpeechChoice(_))),
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn each_sentence_is_recognised_in_turn_and_recording_goes_on_until_switched_off() {
+        let speech = Speech::new("two", TWO_SENTENCES);
+        let mut rig = rig(Stub::new(true), &speech.command()).await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+
+        start(&mut rig.client, &session).await.expect("dictation starts");
+        let during = until_finals(&mut events, 2).await;
+        assert_eq!(finals(&during), [FINAL_TEXT, FINAL_TEXT]);
+        assert_uninterrupted(&during);
+        assert!(matches!(during.first(), Some(session_event::Event::SpeechPhase(p)) if *p == SpeechPhase::Listening as i32), "{during:?}");
+
+        // A second press of either kind is refused while it runs.
+        assert_eq!(press(&mut rig.client, &session).await.unwrap_err().code, pb::ClientErrorCode::SpeechInProgress as i32);
+        assert_eq!(start(&mut rig.client, &session).await.unwrap_err().code, pb::ClientErrorCode::SpeechInProgress as i32);
+
+        release(&mut rig.client, &session).await;
+        let after = events_until(&mut events, "dictation ended", is_ended).await;
+        assert!(finals(&after).is_empty(), "{after:?}");
+
+        let lines = rig.stub.lines();
+        assert_eq!(lines.iter().filter(|l| *l == "press").count(), 2, "one press per sentence: {lines:?}");
+        assert_eq!(lines.iter().filter(|l| *l == "release").count(), 2, "{lines:?}");
+        // Each sentence got its own audio, roughly the sentence plus what is kept around it, never the whole pause.
+        let totals: Vec<usize> = lines.iter().filter_map(|l| l.strip_prefix("end@")?.parse().ok()).collect();
+        assert_eq!(totals.len(), 2, "{lines:?}");
+        assert!((32_000..60_000).contains(&totals[0]) && (25_000..55_000).contains(&totals[1]), "{totals:?}");
+
+        // It can be started again, and ordinary hold-to-speak works again.
+        press(&mut rig.client, &session).await.expect("hold to speak after dictation");
+        release(&mut rig.client, &session).await;
+        events_until(&mut events, "speech segment ended", is_ended).await;
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn switching_off_in_the_middle_of_a_sentence_still_gives_its_text() {
+        let speech = Speech::new("open", &[(false, 500), (true, 1000)]);
+        let mut rig = rig(Stub::new(true), &speech.command()).await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+
+        start(&mut rig.client, &session).await.expect("dictation starts");
+        events_until(&mut events, "somebody is speaking", |e| matches!(e, session_event::Event::Dictation(d) if d.hearing)).await;
+        release(&mut rig.client, &session).await;
+        let after = events_until(&mut events, "dictation ended", is_ended).await;
+        assert_eq!(finals(&after), [FINAL_TEXT]);
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn engines_that_disagree_are_decided_at_once_without_a_card() {
+        let speech = Speech::new("disagree", &[(false, 500), (true, 1000), (false, 1500)]);
+        let (a, b) = (Stub::new(true), Stub::new(true));
+        *b.text.lock().unwrap() = Some("另一个结果".to_string());
+        let plain = Stub::new(false);
+        let mut rig = rig_many(&[("a", a.clone()), ("b", b.clone()), ("plain", plain.clone())], &speech.command()).await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+
+        start(&mut rig.client, &session).await.expect("dictation starts");
+        let during = until_finals(&mut events, 1).await;
+        // The first engine in the configured order wins a tie.
+        assert_eq!(finals(&during), [FINAL_TEXT]);
+        assert_uninterrupted(&during);
+        assert!(plain.lines().iter().all(|l| l != "press"), "an engine without audio-input takes no part: {:?}", plain.lines());
+        release(&mut rig.client, &session).await;
+        events_until(&mut events, "dictation ended", is_ended).await;
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn without_an_engine_that_takes_audio_it_is_refused() {
+        let speech = Speech::new("plain", TWO_SENTENCES);
+        let mut rig = rig(Stub::new(false), &speech.command()).await;
+        let session = open(&mut rig.client).await;
+        let _events = subscribe(&mut rig.client, &session).await;
+        assert_eq!(start(&mut rig.client, &session).await.unwrap_err().code, pb::ClientErrorCode::CapabilityUnavailable as i32);
+        assert!(rig.stub.lines().is_empty());
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn cancel_ends_it_and_silence_reaches_no_engine() {
+        let speech = Speech::new("silence", &[(false, 3000)]);
+        let mut rig = rig(Stub::new(true), &speech.command()).await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+
+        start(&mut rig.client, &session).await.expect("dictation starts");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let cancel = bounded("SpeechCancel", rig.client.speech_cancel(pb::SpeechCancelRequest { session_id: session.clone() })).await;
+        cancel.expect("SpeechCancel transport");
+        let seen = events_until(&mut events, "dictation ended", is_ended).await;
+        assert!(finals(&seen).is_empty());
+        assert!(rig.stub.lines().is_empty(), "{:?}", rig.stub.lines());
         rig.finish().await;
     }
 }

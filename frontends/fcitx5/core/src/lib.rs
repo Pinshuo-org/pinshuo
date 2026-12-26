@@ -535,6 +535,43 @@ pub unsafe extern "C" fn pinshuo_voice_key(
 /// # Safety
 /// `voice` is valid.
 #[no_mangle]
+pub unsafe extern "C" fn pinshuo_voice_focus_in(voice: *mut voice::Voice) {
+    guarded("pinshuo_voice_focus_in", (), || {
+        // SAFETY: the caller guarantees the pointer is valid.
+        if let Some(voice) = unsafe { voice.as_ref() } {
+            voice.focus_in();
+        }
+    })
+}
+
+/// Makes continuous recording (decision 0078) available. `ic_user` is a shell object bound to no input context: the core passes it only to `start_timer` and `poster_new`.
+/// It must stay alive until `pinshuo_dictation_close`.
+///
+/// # Safety
+/// `plugin` is valid.
+#[no_mangle]
+pub unsafe extern "C" fn pinshuo_dictation_open(plugin: *mut PinshuoPlugin, ic_user: *mut c_void) {
+    guarded("pinshuo_dictation_open", (), || {
+        // SAFETY: the caller guarantees plugin is valid.
+        let Some(plugin) = (unsafe { plugin.as_ref() }) else {
+            return;
+        };
+        match shared_client() {
+            Ok(client) => voice::open_dictation(plugin.shared.clone(), &client, ic_user),
+            Err(message) => plugin.shared.log(2, &format!("pinshuo-voice: {message}")),
+        }
+    })
+}
+
+/// Cancels a dictation in progress and forgets the object given to `pinshuo_dictation_open`.
+#[no_mangle]
+pub extern "C" fn pinshuo_dictation_close() {
+    guarded("pinshuo_dictation_close", (), voice::close_dictation)
+}
+
+/// # Safety
+/// `voice` is valid.
+#[no_mangle]
 pub unsafe extern "C" fn pinshuo_voice_focus_out(voice: *mut voice::Voice) {
     guarded("pinshuo_voice_focus_out", (), || {
         // SAFETY: the caller guarantees the pointer is valid.

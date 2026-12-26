@@ -12,6 +12,9 @@ public:
     VoiceAddon(fcitx::Instance *i, PinshuoCore *core)
         : shell_(i, core), factory_([this](fcitx::InputContext &ic) { return new Ic(shell_, &ic, true); }) {
         i->inputContextManager().registerProperty("pinshuo-voice", &factory_);
+        pinshuo_dictation_open(shell_.plugin, &anywhere_);
+        // Continuous recording commits into whichever input context has focus.
+        watch(fcitx::EventType::InputContextFocusIn, fcitx::EventWatcherPhase::PreInputMethod, [this](fcitx::InputContextEvent &e) { pinshuo_voice_focus_in(voice(e.inputContext())); });
         if (pinshuo_core_ui_enabled(core)) { // without the UI helper process there is no settings panel, so this entry is not added
             settings_.setShortText("语音设置…");
             settings_.setLongText("拼说语音设置");
@@ -33,7 +36,10 @@ public:
         pinshuo_core_voice_key_name(core, key, sizeof key);
         FCITX_INFO() << "pinshuo-voice: loaded (voiceKey=" << key << ")";
     }
-    ~VoiceAddon() override { shell_.instance->userInterfaceManager().unregisterAction(&settings_); }
+    ~VoiceAddon() override {
+        pinshuo_dictation_close(); // before anywhere_ goes
+        shell_.instance->userInterfaceManager().unregisterAction(&settings_);
+    }
 private:
     PinshuoVoice *voice(fcitx::InputContext *ic) { return ic->propertyFor(&factory_)->voice; }
     template <class F> void watch(fcitx::EventType type, fcitx::EventWatcherPhase phase, F f) {
@@ -41,6 +47,7 @@ private:
     }
 
     Shell shell_; // constructed first, destroyed last
+    Ic anywhere_{shell_};
     fcitx::FactoryFor<Ic> factory_;
     fcitx::SimpleAction settings_;
     std::vector<std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>>> watchers_;

@@ -562,6 +562,7 @@ async fn press_in_field(
             speech_engines: Vec::new(),
             field_kind: kind as i32,
             translate: String::new(),
+            continuous: false,
         }),
     )
     .await
@@ -741,6 +742,8 @@ fn seen(event: session_event::Event) -> Ev {
         session_event::Event::SpeechLevel(level) => Ev::Level((level.level * 100.0).round() as u32),
         // Multi-engine events only appear when speech_engines is configured; single-engine tests never see them.
         session_event::Event::SpeechLanes(_) | session_event::Event::SpeechChoice(_) => Ev::Status,
+        // Continuous dictation has its own tests (client_audio).
+        session_event::Event::Dictation(_) => Ev::Status,
     }
 }
 

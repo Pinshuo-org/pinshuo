@@ -21,14 +21,14 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use pinshuo_proto::client::{EngineRecord, LaneState, SpeechChoice, SpeechLane, SpeechPhase};
-use pinshuo_proto::ui::{DisplayFailure, DisplayState, ExitStyle, Scene, VoiceChoice, VoiceLane, VoiceOutcome, VoicePanel};
+use pinshuo_proto::ui::{DictationState, DisplayFailure, DisplayState, ExitStyle, Scene, VoiceChoice, VoiceLane, VoiceOutcome, VoicePanel};
 
 use crate::host::TimerHandle;
 use crate::ui_client::{UiClient, UiHandlers, SCENE_RESULT_TIMEOUT};
 use crate::voice::VoiceHost;
 
 /// What the panel should show right now. `text` is the line drawn when falling back to preedit (indicator, draft, or short hint).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct VoiceViewContent {
     pub phase: SpeechPhase,
     pub draft: String,
@@ -42,6 +42,8 @@ pub struct VoiceViewContent {
     pub choice: Option<SpeechChoice>,
     /// Selection-rate bar: the number of times each engine was picked in the last 90 days (both the lane view and the choice card carry it); empty means the UI does not draw this bar.
     pub record: Vec<EngineRecord>,
+    /// Continuous recording (decision 0078): the state the panel shows; `Unspecified` for hold to speak.
+    pub dictation: DictationState,
 }
 
 impl Default for VoiceViewContent {
@@ -55,6 +57,7 @@ impl Default for VoiceViewContent {
             lanes: Vec::new(),
             choice: None,
             record: Vec::new(),
+            dictation: DictationState::Unspecified,
         }
     }
 }
@@ -210,6 +213,19 @@ impl VoiceView {
         }
     }
 
+    /// Clears the preedit this view drew, leaving the helper's panel alone (the field that has it is about to lose focus or receive text).
+    pub fn drop_preedit(&self) {
+        let drawn = std::mem::take(&mut self.shared.state.borrow_mut().preedit_drawn);
+        if drawn {
+            self.shared.host.clear_preedit();
+        }
+    }
+
+    /// Something else now owns the preedit: it is no longer ours to clear.
+    pub fn forget_preedit(&self) {
+        self.shared.state.borrow_mut().preedit_drawn = false;
+    }
+
     /// The helper is showing the voice panel right now, and preedit is hidden (for tests).
     pub fn helper_showing(&self) -> bool {
         self.shared.state.borrow().helper_shown
@@ -290,6 +306,7 @@ impl Shared {
             panel.lanes.push(out);
         }
         panel.record = content.record.clone();
+        panel.dictation = content.dictation as i32;
         if let Some(choice) = &content.choice {
             panel.choice = Some(VoiceChoice {
                 items: choice.items.clone(),

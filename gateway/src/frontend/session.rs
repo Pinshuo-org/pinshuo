@@ -253,6 +253,8 @@ pub(crate) struct SessionState {
     pub pinyin_events: Option<mpsc::UnboundedSender<pinyin_event::Event>>,
     /// The speech segment in progress (from press to end). None means no speech. See the `speech` module.
     pub speech: Option<Segment>,
+    /// A continuous dictation in progress (decision 0078); its sentences are segments in `speech`, one at a time.
+    pub dictation: Option<super::dictation::Dictation>,
     /// Count of speech segments, incremented each time one starts. The recognition task uses it to tell whether it has expired.
     pub speech_gen: u64,
     /// True: a backend may still hold this session's speech (call failed, timed out, segment lost, or final result unconfirmed).
@@ -293,6 +295,7 @@ impl Session {
                 events: None,
                 pinyin_events: None,
                 speech: None,
+                dictation: None,
                 speech_gen: 0,
                 speech_needs_cancel: false,
                 lane_cancel: BTreeSet::new(),
@@ -326,6 +329,7 @@ pub(crate) async fn release(core: &Core, session: &Session) {
     st.closed = true;
 
     st.events = None;
+    st.dictation = None;
     st.pinyin_events = None;
     st.image_prefix = None;
     // Each of the two paths records, before clearing state, which one it took: after clearing, only the current list can be asked, which may already differ.

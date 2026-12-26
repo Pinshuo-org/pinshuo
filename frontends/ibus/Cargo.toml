@@ -24,12 +24,12 @@ path = "tests/harness/main.rs"
 
 [dependencies]
 pinshuo-frontend-core = { path = "../core" }
+pinshuo-proto = { path = "../../crates/pinshuo-proto" }
 # GObject subclassing (IBusEngine), the GLib main loop, timers, and handing work back to the main thread. The libibus functions and structs are hand-written in src/ffi.rs.
 glib = "0.22"
 
 [dev-dependencies]
 # The fake Gateway and fake helper process come directly from the core tests/common (#[path]); they need these dependencies.
-pinshuo-proto = { path = "../../crates/pinshuo-proto" }
 tonic.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
 tokio-stream.workspace = true

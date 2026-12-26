@@ -106,6 +106,7 @@ const FROZEN_MESSAGES: &[&str] = &[
     "SpeechFinal",
     "SpeechNoSpeech",
     "SpeechLevel",
+    "SpeechDictation",
     "SessionEventsRequest",
     "SessionEvent",
 ];
@@ -186,6 +187,7 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("SpeechPressRequest", "speech_engines", 2, "repeated string"),
     ("SpeechPressRequest", "field_kind", 3, "InputFieldKind"),
     ("SpeechPressRequest", "translate", 4, "string"),
+    ("SpeechPressRequest", "continuous", 5, "bool"),
     ("SpeechPressResponse", "result", 1, "Empty"),
     ("SpeechPressResponse", "error", 2, "ClientError"),
     ("SpeechReleaseRequest", "session_id", 1, "string"),
@@ -216,6 +218,11 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("SessionEvent", "speech_error", 7, "ClientError"),
     ("SessionEvent", "speech_level", 9, "SpeechLevel"),
     ("SpeechLevel", "level", 1, "float"),
+    ("SessionEvent", "dictation", 12, "SpeechDictation"),
+    ("SpeechDictation", "hearing", 1, "bool"),
+    ("SpeechDictation", "pending", 2, "uint32"),
+    ("SpeechDictation", "lost", 3, "uint32"),
+    ("SpeechDictation", "stopping", 4, "bool"),
 ];
 
 /// (enum, value name, value number)
@@ -1076,6 +1083,7 @@ async fn loopback_grpc_round_trip_keeps_fields() {
             speech_engines: Vec::new(),
             field_kind: 0,
             translate: String::new(),
+            continuous: false,
         })
         .await
         .expect("SpeechPress")

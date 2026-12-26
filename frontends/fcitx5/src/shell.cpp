@@ -14,7 +14,7 @@ struct Candidate : fcitx::CandidateWord { // a row clicked in the candidate wind
     int row_;
 };
 
-struct Poster { fcitx::EventDispatcher *dispatcher; fcitx::TrackableObjectReference<fcitx::InputContext> ic; };
+struct Poster { fcitx::EventDispatcher *dispatcher; fcitx::TrackableObjectReference<fcitx::InputContext> ic; bool anyContext; };
 using Timer = std::unique_ptr<fcitx::EventSourceTime>;
 // A task is released exactly once after it is handed to the shell; if it is dropped (the input context is gone or the dispatcher is torn down), the shared_ptr deleter releases it.
 std::shared_ptr<PinshuoTask> own(PinshuoTask *t) { return {t, pinshuo_task_free}; }
@@ -53,11 +53,17 @@ void *startTimer(void *u, uint64_t us, PinshuoTask *t) {
     return new Timer(of(u)->shell.instance->eventLoop().addTimeEvent(
         CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + us, 1, [task](fcitx::EventSourceTime *, uint64_t) { pinshuo_task_run(task.get()); return false; }));
 }
-void *posterNew(void *u) { return new Poster{&static_cast<Ic *>(u)->shell.dispatcher, static_cast<Ic *>(u)->ic->watch()}; }
+void *posterNew(void *u) {
+    Ic *s = of(u);
+    if (!s->ic) return new Poster{&s->shell.dispatcher, {}, true};
+    return new Poster{&s->shell.dispatcher, s->ic->watch(), false};
+}
 void posterPost(void *p, PinshuoTask *t) {
     auto task = own(t);
     auto *po = static_cast<Poster *>(p);
-    po->dispatcher->scheduleWithContext(po->ic, [task] { pinshuo_task_run(task.get()); });
+    auto run = [task] { pinshuo_task_run(task.get()); };
+    if (po->anyContext) po->dispatcher->schedule(run);
+    else po->dispatcher->scheduleWithContext(po->ic, run);
 }
 
 // The local read path (ADR 0062 phase 2): the last max_chars characters before the cursor, from fcitx5's surrounding text. Nothing here logs the text; it goes only into out.

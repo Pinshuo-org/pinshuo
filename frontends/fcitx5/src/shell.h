@@ -32,6 +32,7 @@ inline int fieldKind(const fcitx::InputContext *ic) {
 // One per input context: the matching pinyin or voice handle in the core, also the ic argument of the callbacks. On destruction the core releases the session (PinyinReset first if the composition still exists).
 struct Ic : fcitx::InputContextProperty {
     Ic(Shell &s, fcitx::InputContext *c, bool voiceKind);
+    explicit Ic(Shell &s) : shell(s), ic(nullptr) {} // bound to no input context: only for timers and posts (continuous recording)
     ~Ic() override;
     Shell &shell;
     fcitx::InputContext *ic;

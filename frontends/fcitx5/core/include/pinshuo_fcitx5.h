@@ -138,6 +138,12 @@ void pinshuo_pinyin_open_settings(PinshuoPinyin *pinyin);
 /* Voice intercepts the hotkey before the input method does, so key events carry two symbols: the "normalized key" and the "raw key".
  * The core decides which key the hotkey is, which modifiers disable it, who gets the keyboard while the choice card is open, and Esc cancel. */
 PinshuoVoice *pinshuo_voice_new(PinshuoPlugin *plugin, uintptr_t ic_key, void *ic_user);
+/* The input context got focus: continuous recording commits into it from now on. */
+void pinshuo_voice_focus_in(PinshuoVoice *voice);
+/* Continuous recording (decision 0078). ic_user is a shell object bound to no input context: the core passes it only to start_timer and poster_new, whose tasks must run
+ * whatever happens to any input context. It must stay alive until pinshuo_dictation_close, which cancels a recording in progress. */
+void pinshuo_dictation_open(PinshuoPlugin *plugin, void *ic_user);
+void pinshuo_dictation_close(void);
 void pinshuo_voice_free(PinshuoVoice *voice);
 /* Returns 1: the key belongs to voice (the shell does filterAndAccept); 0: not ours. */
 int pinshuo_voice_key(PinshuoVoice *voice, uint32_t sym, uint32_t raw_sym, uint32_t raw_states, int is_release);

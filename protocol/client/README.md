@@ -20,7 +20,12 @@ It is ignored with a single-engine configuration. For where the preference comes
 
 `SpeechPressRequest.field_kind` (field 3, new, optional, `InputFieldKind`) is the kind of the focused input field. Unspecified (0) means the frontend cannot tell, and the press proceeds as before.
 With `SENSITIVE` (passwords and similar) the Gateway refuses the press with `CLIENT_ERROR_CODE_SPEECH_NOT_ALLOWED` (12, not retryable) before it captures, records or exports anything; the frontend should not even send it, hands the key back to the application, and tells the user that this input box does not support voice.
-Only fcitx5 can report the field kind today; IBus and TSF send 0.
+fcitx5 reports the field kind; IBus reports `SENSITIVE` for password and private fields and 0 otherwise; TSF sends 0.
+
+## Continuous recording (`SpeechPressRequest.continuous`, `SessionEvent.dictation`, decision 0078)
+
+`SpeechPressRequest.continuous` (field 5, new, a bool) starts a recording that `SpeechRelease` ends, not the key: the Gateway cuts it into sentences at pauses and sends one `SpeechFinal` for each, in spoken order, while it goes on recording. `SpeechPhase` is `LISTENING` once at the start and `ENDED` once after the last sentence; there is no `RECOGNIZING`, `no_speech`, `speech_error` or choice card in between. `SpeechRelease` finishes the sentence being spoken and then ends; `SpeechCancel` drops what has not been sent. Only engines that declare `audio-input` take part, and the press is refused without one. It is also refused while the session has a pinyin composition or another recording, so a frontend uses a session of its own for it.
+`SessionEvent.dictation` (field 12, `SpeechDictation`) says whether somebody is being heard, how many sentences are still to be recognised, how many were lost, and whether it is stopping. A Gateway that does not know `continuous` records one ordinary push-to-talk segment.
 
 ## Translating a voice text (`SpeechPressRequest.translate`, `SpeechFinal.translation`, decision 0066)
 

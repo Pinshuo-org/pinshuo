@@ -209,8 +209,8 @@ pub(crate) fn level_of(chunk: &[u8]) -> f32 {
 
 /// Capture process: reads its stdout into the buffer. Dropping it aborts the read task (the child process is killed with it).
 #[derive(Debug)]
-struct Capture {
-    buffer: Arc<AudioBuffer>,
+pub(crate) struct Capture {
+    pub(crate) buffer: Arc<AudioBuffer>,
     level: Arc<AtomicU32>,
     stop: Arc<Notify>,
     task: JoinHandle<()>,
@@ -218,7 +218,7 @@ struct Capture {
 
 impl Capture {
     /// Starts the capture process. If it cannot start (command missing, etc.), returns an error explanation, with no audio. Must be called inside the tokio runtime.
-    fn start(config: &AudioConfig) -> Result<Self, String> {
+    pub(crate) fn start(config: &AudioConfig) -> Result<Self, String> {
         let (program, args) = config
             .command
             .split_first()
@@ -301,6 +301,41 @@ impl Capture {
             stop,
             task,
         })
+    }
+}
+
+impl Capture {
+    /// A buffer somebody else fills (a sentence cut out of a dictation, decision 0078), with the same stop-and-finish behaviour on release.
+    fn fed(buffer: Arc<AudioBuffer>) -> Self {
+        let stop = Arc::new(Notify::new());
+        let task = {
+            let (buffer, stop) = (buffer.clone(), stop.clone());
+            tokio::spawn(async move {
+                stop.notified().await;
+                buffer.finish();
+            })
+        };
+        Self { buffer, level: Arc::new(AtomicU32::new(0f32.to_bits())), stop, task }
+    }
+
+    /// Current input level, 0 to 1.
+    pub(crate) fn level(&self) -> f32 {
+        f32::from_bits(self.level.load(Ordering::Relaxed))
+    }
+
+    /// Stops capturing and waits until the buffer is complete.
+    pub(crate) async fn stop(&self) -> bool {
+        self.stop.notify_one();
+        let mut updates = self.buffer.subscribe();
+        tokio::time::timeout(DRAIN_LIMIT * 2, async {
+            while !self.buffer.is_finished() {
+                if updates.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+        .await
+        .is_ok()
     }
 }
 
@@ -440,12 +475,21 @@ pub(crate) struct SegmentAudio {
 impl SegmentAudio {
     /// Starts capture. If it cannot start, returns an error explanation. Must be called before the press reaches the backend, so that offset 0 is not later than the press.
     pub(crate) fn start(config: &AudioConfig) -> Result<Self, String> {
-        Ok(Self {
-            capture: Capture::start(config)?,
+        Ok(Self::with(config, Capture::start(config)?))
+    }
+
+    /// The audio of an utterance that the caller writes into `buffer` itself and finishes there.
+    pub(crate) fn fed(config: &AudioConfig, buffer: Arc<AudioBuffer>) -> Self {
+        Self::with(config, Capture::fed(buffer))
+    }
+
+    fn with(config: &AudioConfig, capture: Capture) -> Self {
+        Self {
+            capture,
             feeders: Vec::new(),
             retain: config.retain.clone().map(|retain| (retain, Utterance::new(std::time::SystemTime::now()))),
             retained: std::sync::atomic::AtomicBool::new(false),
-        })
+        }
     }
 
     /// The id under which this utterance's audio is retained (decision 0056); `None` when retention is off. The decision events carry it.
@@ -466,23 +510,13 @@ impl SegmentAudio {
 
     /// Current input level, 0 to 1.
     pub(crate) fn level(&self) -> f32 {
-        f32::from_bits(self.capture.level.load(Ordering::Relaxed))
+        self.capture.level()
     }
 
     /// Release, first half: stops capture and waits for the buffer to finish. Returns whether it finished in time. The lifecycle then leaves `Captured` (a tap edge, decision 0064) and the caller goes on
     /// with [`SegmentAudio::await_ends`]. Calling it again has no side effect.
     pub(crate) async fn drain(&self) -> bool {
-        self.capture.stop.notify_one();
-        let mut updates = self.capture.buffer.subscribe();
-        let drained = tokio::time::timeout(DRAIN_LIMIT * 2, async {
-            while !self.capture.buffer.is_finished() {
-                if updates.changed().await.is_err() {
-                    break;
-                }
-            }
-        })
-        .await
-        .is_ok();
+        let drained = self.capture.stop().await;
         if !drained {
             eprintln!(
                 "pinshuo-gateway: capture did not finish within {} ms on release; {} bytes buffered; releasing anyway",

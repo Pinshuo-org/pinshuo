@@ -113,12 +113,35 @@ std::vector<Step> destroyedBeforeEvent() {
 
 std::vector<Step> modifiers() {
     return {{0, [](Ctx &c) {
-        check(!c.keyRaw(fcitx::Key(FcitxKey_Alt_R, fcitx::KeyStates(fcitx::KeyState::Ctrl))), "Ctrl+Alt_R is not the voice key");
         check(!c.keyRaw(fcitx::Key(FcitxKey_Alt_R, fcitx::KeyStates(fcitx::KeyState::Shift))), "Shift+Alt_R is not the voice key");
         check(!c.keyRaw(fcitx::Key(FcitxKey_Alt_L)), "Alt_L is not the voice key");
         check(count(c.gwlog(), "SpeechPress") == 0, "none of them started a dictation");
         check(c.keyRaw(fcitx::Key(FcitxKey_Alt_R, fcitx::KeyStates(fcitx::KeyState::Alt))), "Alt_R carrying its own Alt state is the voice key");
     }}};
+}
+
+// Continuous recording (decision 0078): a tap with Ctrl starts it, sentences are committed while it runs, the next tap ends it.
+std::vector<Step> continuous() {
+    static const fcitx::Key kCtrlAltR(FcitxKey_Alt_R, fcitx::KeyStates(fcitx::KeyState::Ctrl));
+    return {{0, [](Ctx &c) {
+                 check(c.keyRaw(kCtrlAltR), "pressing Ctrl+Alt_R is taken");
+                 check(count(c.gwlog(), "SpeechPress") == 0, "nothing starts before the release");
+                 check(c.keyRaw(kCtrlAltR, true), "its release is taken");
+                 check(count(c.gwlog(), "SpeechPress") == 1, "the release starts the recording");
+             }},
+            {600, [](Ctx &c) {
+                 check(c.rec.commits == std::vector<std::string>{"你好"}, "the first sentence is committed while recording goes on");
+                 check(count(c.gwlog(), "SpeechRelease") == 0, "a sentence does not end it");
+                 check(!c.key("Escape"), "Esc goes to the application");
+                 check(c.keyRaw(kAltR) && c.keyRaw(kAltR, true), "a plain tap ends it");
+             }},
+            {600, [](Ctx &c) {
+                 check(count(c.gwlog(), "SpeechRelease") == 1, "SpeechRelease reached the Gateway");
+                 check(c.rec.commits == std::vector<std::string>{"你好", "你好"}, "the last sentence is committed too");
+                 check(c.pre().empty(), "the preedit is cleared");
+                 check(has(c.gwlog(), "CloseSession"), "its session is closed");
+                 check(c.rec.threads.size() == 1 && *c.rec.threads.begin() == c.mainThread, "everything happened on the fcitx5 main thread");
+             }}};
 }
 
 // The hotkey comes from the environment variable PINSHUO_VOICE_KEY (set per scenario in main).
@@ -168,7 +191,7 @@ const std::vector<Scenario> kScenarios = {
     {"focus-out", focusOut, nullptr},         {"destroyed-before-event", destroyedBeforeEvent, nullptr},
     {"modifiers", modifiers, nullptr},        {"hotkey-env", hotkeyEnv, "Pause"},
     {"hotkey-invalid", hotkeyInvalid, "NoSuchKeyName"}, {"hotkey-live-change", hotkeyLiveChange, nullptr},
-    {"privacy", privacy, nullptr},
+    {"privacy", privacy, nullptr},           {"continuous", continuous, nullptr},
 };
 } // namespace
 

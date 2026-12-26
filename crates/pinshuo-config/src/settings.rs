@@ -71,6 +71,18 @@ const ON_OFF: &[&str] = &["on", "off"];
 /// The online translation services (decision 0068); a choice has to name one, there is no default.
 const TRANSLATE_PROVIDERS: &[&str] = &["azure", "google"];
 
+/// How a plain tap of the voice key behaves (decision 0078). Ctrl with the voice key always records continuously.
+pub const VOICE_KEY_MODE: Setting = Setting {
+    key: "voice-key-mode",
+    env: None,
+    kind: Kind::Choice {
+        choices: &["hold", "toggle"],
+        default: "hold",
+        ignore_case: true,
+    },
+    summary: "What the voice key does: hold records while it is held; toggle records continuously from one tap to the next (Ctrl with the voice key always does) (hold, toggle)",
+};
+
 pub const VOICE_SUFFIX_ENABLED: Setting = Setting {
     key: "voice-suffix-enabled",
     env: None,
@@ -397,6 +409,7 @@ pub const SETTINGS: &[Setting] = &[
         kind: Kind::Word { default: "Alt_R" },
         summary: "Push-to-talk key (X11 key name, e.g. Alt_R, Shift_R, Pause)",
     },
+    VOICE_KEY_MODE,
     Setting {
         key: "voice-size",
         env: Some("PINSHUO_VOICE_SIZE"),

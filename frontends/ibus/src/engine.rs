@@ -15,6 +15,7 @@ use glib::prelude::*;
 use glib::subclass::prelude::*;
 use pinshuo_frontend_core::card_view::CardView;
 use pinshuo_frontend_core::client::Client;
+use pinshuo_frontend_core::dictation::{toggle_mode, DictationController, KeyRoute, ToggleKey};
 use pinshuo_frontend_core::host::UiHost;
 use pinshuo_frontend_core::pinyin::{CardSink, PinyinController};
 use pinshuo_frontend_core::session::{GatewaySession, SessionTable, WarnFn};
@@ -25,7 +26,7 @@ use pinshuo_frontend_core::voice_key::VoiceKeyWatcher;
 
 use crate::engine_base::{IBusEngine, IBusEngineImpl};
 use crate::ffi;
-use crate::host::{log_warn, IbusHost, IbusVoiceHost};
+use crate::host::{log_warn, GlibHost, IbusHost, IbusVoiceHost};
 use crate::keys::{blocks_pinyin, disallowed_modifiers_for_voice, keyval_from_name, resolve_voice_key, CHORD_MASK};
 
 // Same value as the fcitx5 plugin: the deadline covers the Gateway's backend timeout.
@@ -55,6 +56,9 @@ struct VoiceKeyState {
 thread_local! {
     static CONFIG: RefCell<Option<Rc<Config>>> = const { RefCell::new(None) };
     static VOICE_KEY: RefCell<Option<VoiceKeyState>> = const { RefCell::new(None) };
+    static TOGGLE: RefCell<ToggleKey> = RefCell::new(ToggleKey::default());
+    /// Continuous recording (decision 0078): created by the first tap; one per process, so it outlives focus changes.
+    static DICTATION: RefCell<Option<Rc<DictationController>>> = const { RefCell::new(None) };
 }
 
 pub fn configure(config: Config) {
@@ -95,6 +99,24 @@ fn config() -> Rc<Config> {
     CONFIG.with(|c| c.borrow().clone()).expect("engine::configure must run before the first engine is created")
 }
 
+/// The controller, if there is one. No borrow is held while the caller uses it (commits can re-enter).
+fn dictation() -> Option<Rc<DictationController>> {
+    DICTATION.with(|d| d.borrow().clone())
+}
+
+fn dictation_or_new() -> Rc<DictationController> {
+    if let Some(existing) = dictation() {
+        return existing;
+    }
+    let created = Rc::new(DictationController::new(config().client.clone(), Rc::new(GlibHost), UiClient::shared("ibus")));
+    DICTATION.with(|d| *d.borrow_mut() = Some(created.clone()));
+    created
+}
+
+fn is_modifier(keyval: u32) -> bool {
+    choice_key_from_keysym(keyval, false, false).kind == ChoiceKeyKind::Modifier
+}
+
 /// Candidate card: the core's `CardView` connected to the controller's `CardSink`.
 struct IbusCard(CardView);
 
@@ -126,6 +148,8 @@ impl CardSink for IbusCard {
 pub struct EngineState {
     pub pinyin: Option<PinyinController>,
     pub voice: VoiceController,
+    voice_host: Rc<dyn VoiceHost>,
+    key: usize,
     pub host: Rc<IbusHost>,
     pub session: Rc<GatewaySession>,
 }
@@ -137,7 +161,7 @@ impl EngineState {
         let session = SessionTable::acquire(key, &config.client, &warn);
         let host = Rc::new(IbusHost::new(engine));
         let voice_host: Rc<dyn VoiceHost> = Rc::new(IbusVoiceHost::new(host.clone(), session.clone()));
-        let voice = VoiceController::new(session.clone(), voice_host, UiClient::shared("ibus"));
+        let voice = VoiceController::new(session.clone(), voice_host.clone(), UiClient::shared("ibus"));
         let pinyin = config.with_pinyin.then(|| {
             let ui = UiClient::shared("ibus");
             let card_host: Rc<dyn UiHost> = host.clone();
@@ -145,7 +169,7 @@ impl EngineState {
                 Box::new(IbusCard(CardView::new(card_host, ui, move || redraw())))
             })
         });
-        Self { pinyin, voice, host, session }
+        Self { pinyin, voice, voice_host, key, host, session }
     }
 }
 
@@ -212,12 +236,13 @@ mod imp {
         /// Where a key goes:
         /// - While the multi-engine choice card is open, the keyboard belongs to voice: lone modifier keys go back to the app; other keys are handled on press and swallowed on release.
         /// - Voice hotkey (default right Alt): press sends `SpeechPress`, release sends `SpeechRelease`; the result is committed through `SessionEvents`.
-        /// - Esc while voice is in progress: cancel.
+        /// - A tap of the voice key with Ctrl (or a plain tap when `voice-key-mode` is `toggle`, or while already dictating): continuous recording on or off (decision 0078).
+        /// - Esc while voice is in progress: cancel. While dictating, Esc goes to the application.
         /// - Everything else: the `pinshuo` engine hands it to pinyin (`PinyinController` dispatches); the `pinshuo-voice` engine always passes it through (returns false).
         fn process_key_event(&self, keyval: u32, _keycode: u32, state: u32) -> bool {
             let s = self.state();
             let release = state & ffi::IBUS_RELEASE_MASK != 0;
-            let (voice_key, _held) = current_voice_key(s.voice.active());
+            let (voice_key, held) = current_voice_key(s.voice.active());
             if s.voice.choice_active() {
                 let key = choice_key_from_keysym(keyval, state & ffi::IBUS_SHIFT_MASK != 0, state & CHORD_MASK != 0);
                 if key.kind == ChoiceKeyKind::Modifier {
@@ -228,7 +253,40 @@ mod imp {
                 }
                 return true;
             }
-            if keyval == voice_key {
+            let dictation = dictation();
+            if let Some(dictation) = &dictation {
+                dictation.focus(s.key, &s.voice_host);
+            }
+            let is_voice = keyval == voice_key;
+            // A key being held to speak keeps its own release: it is not a tap.
+            if !(is_voice && held) {
+                let wanted = dictation.as_ref().is_some_and(|d| d.wanted());
+                let route = TOGGLE.with(|t| {
+                    t.borrow_mut().key(
+                        is_voice,
+                        release,
+                        state & ffi::IBUS_CONTROL_MASK != 0,
+                        state & disallowed_modifiers_for_voice(voice_key) & !ffi::IBUS_CONTROL_MASK != 0,
+                        || wanted || toggle_mode(),
+                    )
+                });
+                match route {
+                    KeyRoute::NotMine => {}
+                    KeyRoute::Swallow => return true,
+                    KeyRoute::Toggle => {
+                        let dictation = dictation_or_new();
+                        dictation.focus(s.key, &s.voice_host);
+                        dictation.toggle();
+                        return true;
+                    }
+                }
+            }
+            if let Some(dictation) = &dictation {
+                if !is_voice && !release && !is_modifier(keyval) {
+                    dictation.note_key(keyval == ffi::IBUS_KEY_BACKSPACE);
+                }
+            }
+            if is_voice {
                 if release {
                     set_voice_key_held(false);
                     return s.voice.released();
@@ -260,17 +318,30 @@ mod imp {
 
         fn focus_in(&self) {
             let s = self.state();
+            if let Some(dictation) = dictation() {
+                dictation.focus(s.key, &s.voice_host);
+            }
             self.set_toolbar_active(&s, true);
             self.register_settings_property();
         }
 
         fn focus_out(&self) {
             let s = self.state();
+            TOGGLE.with(|t| t.borrow_mut().reset());
+            if let Some(dictation) = dictation() {
+                dictation.blur(s.key);
+            }
             self.release_all(&s);
         }
 
         fn disable(&self) {
             let s = self.state();
+            // The voice key only reaches this engine while it is the current one, so a dictation left on could not be ended with it.
+            if let Some(dictation) = dictation() {
+                if dictation.wanted() {
+                    dictation.toggle();
+                }
+            }
             self.release_all(&s);
             self.set_toolbar_active(&s, false);
         }
@@ -297,6 +368,15 @@ mod imp {
             let Some(pinyin) = &s.pinyin else { return };
             s.host.set_caret(x, y, width, height);
             pinyin.caret_moved();
+        }
+
+        fn set_content_type(&self, purpose: u32, hints: u32) {
+            let sensitive = matches!(purpose, ffi::IBUS_INPUT_PURPOSE_PASSWORD | ffi::IBUS_INPUT_PURPOSE_PIN) || hints & ffi::IBUS_INPUT_HINT_PRIVATE != 0;
+            let s = self.state();
+            s.host.set_sensitive(sensitive);
+            if let Some(dictation) = dictation() {
+                dictation.focus(s.key, &s.voice_host);
+            }
         }
 
         fn property_activate(&self, name: &str, _state: u32) {

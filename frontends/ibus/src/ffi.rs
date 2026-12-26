@@ -113,6 +113,10 @@ pub enum IBusEngineDesc {}
 pub const IBUS_SHIFT_MASK: u32 = 1 << 0;
 pub const IBUS_LOCK_MASK: u32 = 1 << 1;
 pub const IBUS_CONTROL_MASK: u32 = 1 << 2;
+// `IBusInputPurpose` and `IBusInputHints` values that mark a field voice must stay out of.
+pub const IBUS_INPUT_PURPOSE_PASSWORD: u32 = 8;
+pub const IBUS_INPUT_PURPOSE_PIN: u32 = 9;
+pub const IBUS_INPUT_HINT_PRIVATE: u32 = 1 << 11;
 pub const IBUS_MOD1_MASK: u32 = 1 << 3;
 pub const IBUS_SUPER_MASK: u32 = 1 << 26;
 pub const IBUS_HYPER_MASK: u32 = 1 << 27;
@@ -138,6 +142,7 @@ pub const IBUS_KEY_CONTROL_R: u32 = 0xffe4;
 pub const IBUS_KEY_SUPER_L: u32 = 0xffeb;
 pub const IBUS_KEY_SUPER_R: u32 = 0xffec;
 pub const IBUS_KEY_ESCAPE: u32 = 0xff1b;
+pub const IBUS_KEY_BACKSPACE: u32 = 0xff08;
 
 // ---------------------------------------------------------------------------
 // Functions (the ones used on the engine side)
