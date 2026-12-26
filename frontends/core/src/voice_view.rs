@@ -19,6 +19,7 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use pinshuo_proto::client::{EngineRecord, LaneState, SpeechChoice, SpeechLane, SpeechPhase};
 use pinshuo_proto::ui::{DictationState, DisplayFailure, DisplayState, ExitStyle, Scene, VoiceChoice, VoiceLane, VoiceOutcome, VoicePanel};
@@ -26,6 +27,13 @@ use pinshuo_proto::ui::{DictationState, DisplayFailure, DisplayState, ExitStyle,
 use crate::host::TimerHandle;
 use crate::ui_client::{UiClient, UiHandlers, SCENE_RESULT_TIMEOUT};
 use crate::voice::VoiceHost;
+
+/// The silence countdown of continuous recording (decision 0079). The panel is told what is left when it is drawn and counts down by itself.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IdleCountdown {
+    pub deadline: Instant,
+    pub total: Duration,
+}
 
 /// What the panel should show right now. `text` is the line drawn when falling back to preedit (indicator, draft, or short hint).
 #[derive(Debug, Clone, PartialEq)]
@@ -44,6 +52,8 @@ pub struct VoiceViewContent {
     pub record: Vec<EngineRecord>,
     /// Continuous recording (decision 0078): the state the panel shows; `Unspecified` for hold to speak.
     pub dictation: DictationState,
+    /// Set while continuous recording stands by and will end by itself.
+    pub idle: Option<IdleCountdown>,
 }
 
 impl Default for VoiceViewContent {
@@ -58,6 +68,7 @@ impl Default for VoiceViewContent {
             choice: None,
             record: Vec::new(),
             dictation: DictationState::Unspecified,
+            idle: None,
         }
     }
 }
@@ -307,6 +318,11 @@ impl Shared {
         }
         panel.record = content.record.clone();
         panel.dictation = content.dictation as i32;
+        if let Some(idle) = content.idle {
+            // At least 1: 0 means there is no countdown.
+            panel.idle_left_ms = idle.deadline.saturating_duration_since(Instant::now()).as_millis().max(1) as u32;
+            panel.idle_total_ms = idle.total.as_millis() as u32;
+        }
         if let Some(choice) = &content.choice {
             panel.choice = Some(VoiceChoice {
                 items: choice.items.clone(),

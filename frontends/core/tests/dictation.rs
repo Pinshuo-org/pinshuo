@@ -28,6 +28,7 @@ fn isolate_config() {
         std::env::set_var("XDG_CONFIG_HOME", dir.path());
         std::env::set_var("XDG_RUNTIME_DIR", dir.path());
         std::env::remove_var("PINSHUO_SPEECH_ENGINES");
+        std::env::remove_var("PINSHUO_SPEECH_ENGINES_CONTINUOUS");
         dir
     });
 }
@@ -180,4 +181,42 @@ fn it_is_refused_in_a_sensitive_field() {
     r.dictation.toggle();
     assert!(!r.dictation.wanted());
     assert!(r.gw.calls_of("SpeechPress").is_empty());
+}
+
+#[test]
+fn silence_ends_it_after_the_timeout_and_speaking_starts_the_countdown_over() {
+    // The config directory is shared by the tests of this file; the others end long before 10 s.
+    let r = Rig::new();
+    let config = std::path::PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap()).join("pinshuo");
+    std::fs::write(config.join("voice-idle-timeout"), "10").unwrap();
+    r.start();
+    std::fs::remove_file(config.join("voice-idle-timeout")).unwrap();
+
+    r.event(Event::Dictation(pb::SpeechDictation { hearing: true, ..Default::default() }));
+    r.base.pump_for(ms(200));
+    std::thread::sleep(ms(10_500));
+    r.base.fire_timers(ms(100));
+    assert!(r.dictation.wanted(), "somebody is speaking");
+
+    push_speech_release_ok(&r.gw);
+    push_close_session(&r.gw);
+    r.event(Event::Dictation(pb::SpeechDictation::default()));
+    r.base.pump_for(ms(200));
+    std::thread::sleep(ms(8_000));
+    r.base.fire_timers(ms(100));
+    assert!(r.dictation.wanted(), "not yet");
+    std::thread::sleep(ms(2_500));
+    assert!(r.until(|| !r.dictation.wanted()));
+    assert_eq!(r.gw.calls_of("SpeechRelease").len(), 1);
+}
+
+#[test]
+fn continuous_recording_asks_for_its_own_engines() {
+    let r = Rig::new();
+    let config = std::path::PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap()).join("pinshuo");
+    std::fs::write(config.join("speech-engines-continuous"), "sensevoice,azure\n").unwrap();
+    r.start();
+    assert!(r.until(|| !r.gw.calls_of("SpeechPress").is_empty()));
+    std::fs::remove_file(config.join("speech-engines-continuous")).unwrap();
+    assert_eq!(r.gw.calls_of("SpeechPress")[0].speech_engines, ["sensevoice", "azure"]);
 }

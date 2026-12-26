@@ -5,11 +5,15 @@
 //! (`$XDG_CONFIG_HOME/pinshuo/speech-engines`, or `~/.config/pinshuo/speech-engines` when `XDG_CONFIG_HOME` is not set).
 //! The content is engine ids (i.e. the ids of backends in `gateway.toml`), separated by `,`, `+` or whitespace, e.g. `doubao,sensevoice`.
 //! Re-read on every press, so a setting change takes effect on the next press. With no preference an empty table is returned and the Gateway uses all configured engines.
+//!
+//! Continuous recording can have its own list (`PINSHUO_SPEECH_ENGINES_CONTINUOUS`, then the file `speech-engines-continuous`; decision 0080). Without one it uses the list above.
 
 use crate::config_files::read_config_file;
 
 pub const SPEECH_ENGINES_ENV: &str = "PINSHUO_SPEECH_ENGINES";
 pub const SPEECH_ENGINES_FILE: &str = "speech-engines";
+pub const CONTINUOUS_ENGINES_ENV: &str = "PINSHUO_SPEECH_ENGINES_CONTINUOUS";
+pub const CONTINUOUS_ENGINES_FILE: &str = "speech-engines-continuous";
 
 fn is_separator(c: char) -> bool {
     matches!(
@@ -42,19 +46,33 @@ pub fn speech_engine_preference_from(env: Option<&str>, file: Option<&str>) -> V
     file.map(parse_speech_engines).unwrap_or_default()
 }
 
-/// Reads the current preference.
-pub fn read_speech_engine_preference() -> Vec<String> {
-    let env = std::env::var(SPEECH_ENGINES_ENV).ok();
+/// Reads one list from its environment variable and file.
+fn read_preference(env: &str, file: &str) -> Vec<String> {
     // When the environment variable gives a non-empty result, the file need not be read.
-    if let Some(env) = env.as_deref() {
-        let from_env = parse_speech_engines(env);
+    if let Ok(env) = std::env::var(env) {
+        let from_env = parse_speech_engines(&env);
         if !from_env.is_empty() {
             return from_env;
         }
     }
-    read_config_file(SPEECH_ENGINES_FILE)
+    read_config_file(file)
         .map(|text| parse_speech_engines(&text))
         .unwrap_or_default()
+}
+
+/// Reads the current preference for hold to speak.
+pub fn read_speech_engine_preference() -> Vec<String> {
+    read_preference(SPEECH_ENGINES_ENV, SPEECH_ENGINES_FILE)
+}
+
+/// Reads the current preference for continuous recording: its own list, or the hold-to-speak one when it has none.
+pub fn read_continuous_engine_preference() -> Vec<String> {
+    let own = read_preference(CONTINUOUS_ENGINES_ENV, CONTINUOUS_ENGINES_FILE);
+    if own.is_empty() {
+        read_speech_engine_preference()
+    } else {
+        own
+    }
 }
 
 #[cfg(test)]

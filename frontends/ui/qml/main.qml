@@ -447,7 +447,23 @@ Window {
     readonly property int dictation: ui.voiceDictation
     readonly property bool standby: dictation === 1 && vPhase === "listen"
     readonly property bool paused: dictation === 4 && (vPhase === "listen" || vPhase === "release")
-    readonly property string stateLabel: paused ? "密码框，已暂停" : standby ? "待命中" : vPhase === "listen" ? "聆听中" : vPhase === "release" ? "识别中"
+    // Silence countdown (decision 0079): the frontend says what is left, the ring around the dot runs down by itself; the last stretch turns amber and counts seconds.
+    readonly property bool idleCounting: dictation === 1 && ui.voiceIdleTotal > 0 && ui.voiceIdleLeft > 0
+    property real idleLeft: 0                   // Milliseconds
+    property real idleIn: 0                     // 0 to 1: the ring draws itself in when the countdown starts over
+    readonly property int idleSecs: Math.ceil(idleLeft / 1000)
+    readonly property bool ending: idleCounting && idleLeft <= Math.min(10000, ui.voiceIdleTotal / 3)
+    function startIdle() {
+        idleAnim.stop()
+        idleLeft = ui.voiceIdleLeft
+        if (ui.voiceIdleLeft <= 0) return
+        idleAnim.from = ui.voiceIdleLeft
+        idleAnim.duration = ui.voiceIdleLeft      // Real time, so not scaled by the motion factor
+        idleAnim.start()
+    }
+    onIdleCountingChanged: { idleInAnim.stop(); if (idleCounting) { if (calm) idleIn = 1; else idleInAnim.restart() } }
+    onIdleSecsChanged: if (ending && !calm) idleBeat.restart()
+    readonly property string stateLabel: paused ? "密码框，已暂停" : standby ? (ending ? idleSecs + " 秒后结束" : "待命中") : vPhase === "listen" ? "聆听中" : vPhase === "release" ? "识别中"
                                          : vPhase === "verify" ? (swapped ? verdict : "校验中")
                                          : vPhase === "done" ? (verified ? verdict : "已输入") : vPhase === "fail" ? failLabel : ""
     // The card is still open when the result is announced, so people can read the corrected text; the small capsule returns to its label
@@ -563,6 +579,8 @@ Window {
     }
 
     Timer { id: holdTimer; onTriggered: root.leaveVoice() }
+    NumberAnimation { id: idleAnim; target: root; property: "idleLeft"; to: 0 }
+    NumberAnimation { id: idleInAnim; target: root; property: "idleIn"; from: 0; to: 1; duration: root.dur(360); easing.type: Easing.OutCubic }
     NumberAnimation { id: verifyAnim; target: root; property: "vp"; from: 0; to: 1; duration: root.vdur; onFinished: root.finishVerify() }
     SpringAnimation { id: vEnter; target: root; property: "vAppear"; to: 1; spring: 3.4; damping: 0.26; epsilon: 0.002; modulus: 0 }
     NumberAnimation { id: vExit; target: root; property: "vAppear"; to: 0; duration: root.dur(220); easing.type: Easing.InCubic; onStopped: if (root.vAppear <= 0.001) root.closeVoice() }
@@ -712,6 +730,7 @@ Window {
 
     Connections {
         target: ui
+        function onVoiceIdleLeftChanged() { root.startIdle() }
         function onSceneSeqChanged() {
             if (ui.voiceVisible) root.applyVoice(); else root.voiceGone()
             if (root.multiWanted) root.applyMulti(); else root.leaveMulti()
@@ -1268,8 +1287,32 @@ Window {
                 anchors.centerIn: parent
                 width: 24; height: 24; radius: 12
                 color: "transparent"; border.width: 1; border.color: root.paper
-                visible: root.dictation !== 0 && !root.finished
+                visible: root.dictation !== 0 && !root.finished && !root.idleCounting
                 opacity: root.standby ? 0.2 + (root.calm ? 0.2 : 0.2 * (1 + Math.sin(root.t * 2))) : 0.35
+            }
+            // Silence countdown: the ring runs down clockwise, and beats once a second near the end
+            Canvas {
+                id: idleRing
+                objectName: "idleRing"
+                anchors.centerIn: parent
+                width: 28; height: 28
+                visible: root.idleCounting && !root.finished
+                // With reduced motion the ring moves in whole seconds.
+                readonly property real part: visible ? Math.min(1, (root.calm ? root.idleSecs * 1000 : root.idleLeft) / ui.voiceIdleTotal) * (root.calm ? 1 : root.idleIn) : 0
+                readonly property color stroke: root.ending ? root.warn : root.paper
+                onPartChanged: requestPaint()
+                onStrokeChanged: requestPaint()
+                onVisibleChanged: if (visible) requestPaint()
+                onPaint: {
+                    var c = getContext("2d"); c.reset(); c.clearRect(0, 0, 28, 28)
+                    c.lineWidth = 2; c.lineCap = "round"
+                    c.strokeStyle = Qt.rgba(root.paper.r, root.paper.g, root.paper.b, 0.18)
+                    c.beginPath(); c.arc(14, 14, 12.5, 0, 2 * Math.PI); c.stroke()
+                    if (part <= 0) return
+                    c.strokeStyle = stroke
+                    c.beginPath(); c.arc(14, 14, 12.5, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * part); c.stroke()
+                }
+                NumberAnimation { id: idleBeat; target: idleRing; property: "scale"; from: 1.22; to: 1; duration: root.dur(420); easing.type: Easing.OutCubic }
             }
             // Standing by: a microphone, waiting
             Item {
@@ -1365,7 +1408,7 @@ Window {
             textFormat: root.verifying && root.showText && !root.big ? Text.StyledText : Text.PlainText
             elide: Text.ElideLeft
             maximumLineCount: 1
-            color: root.finished ? root.good : (root.showText ? root.paper : root.vmute)
+            color: root.finished ? root.good : (root.standby && root.ending) ? root.warn : (root.showText ? root.paper : root.vmute)
             font.family: root.pal.family
             font.pixelSize: 15
             font.weight: root.showText && !root.big ? Font.Normal : Font.Medium

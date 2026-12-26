@@ -17,6 +17,7 @@
 //! | `punctuation` | — | Punctuation style: `english` (default) or `chinese` (Chinese punctuation `，。！？` etc., quotes in pairs). The toolbar's punctuation button writes it, read the same way. Only `chinese` means Chinese punctuation |
 //! | `candidate-ui` | — | Pinyin candidate window style: `custom` (default) uses Pinshuo's own candidate card; `system` uses only the input method framework's own candidate window. Unrecognized content falls back to the default. The frontend rereads it before each card is sent |
 //! | `candidate-theme`, `candidate-scheme` | — | Candidate card colors: theme `system` (default, colors follow the system), one of the five built-in themes (`dai`, `indigo`, `amber`, `rouge`, `moss`) or the id of a custom theme file `themes/<id>.json` in the config directory (decision 0073; each theme has a light and a dark version); light/dark `auto` (default, follows the system), `light` or `dark`. Unrecognized content falls back to the default. The card rereads it each time it appears (`theme.rs`) |
+//! | `speech-engines-continuous` | `PINSHUO_SPEECH_ENGINES_CONTINUOUS` (same format) | Engines of continuous recording (decision 0080). Absent means the same as `speech-engines` |
 //! | `speech-engines` | `PINSHUO_SPEECH_ENGINES` (separated by commas, plus signs or whitespace) | Preference for speech recognition engines, e.g. `doubao,sensevoice`. No file or no environment variable (or an empty list) means no preference: the Gateway uses all engines it is configured with. The six known ids are written in a fixed order; other ids (backends the user configured in the Gateway) are kept after them |
 //! | `pinyin-engines` | `PINSHUO_PINYIN_ENGINES` (same format as above) | Preference for pinyin backends, e.g. `doubao,wanxiang` (decision 0025). No file or no environment variable (or an empty list) means no preference: the Gateway uses all pinyin backends it is configured with. The frontend rereads it on every key press; the Gateway adopts it on the first key of a composition, so a change takes effect with the next composition. Backends shown on the panel are written in display order; other ids are kept after them |
 //!
@@ -165,6 +166,9 @@ pub fn choice_word(base: Option<&Path>, name: &str, choices: &[&str], default: &
 pub const SPEECH_ENGINE_IDS: [&str; 6] = ["doubao", "xunfei", "sensevoice", "azure", "qwen", "funasr"];
 pub const SPEECH_ENGINES_ENV: &str = "PINSHUO_SPEECH_ENGINES";
 pub const SPEECH_ENGINES_FILE: &str = "speech-engines";
+/// The engines of continuous recording when they differ from the ones above (decision 0080).
+pub const CONTINUOUS_ENGINES_ENV: &str = "PINSHUO_SPEECH_ENGINES_CONTINUOUS";
+pub const CONTINUOUS_ENGINES_FILE: &str = "speech-engines-continuous";
 /// The ids shown for the pinyin backend switches (the pinyin engine group of the settings panel) when no Gateway backends are available, in this fixed order (decision 0025).
 pub const PINYIN_ENGINE_IDS: [&str; 4] = ["doubao", "sogou", "wanxiang", "xunfei"];
 pub const PINYIN_ENGINES_ENV: &str = "PINSHUO_PINYIN_ENGINES";
@@ -193,6 +197,12 @@ pub fn parse_speech_engines(text: &str) -> Vec<String> {
 /// The engine list in the file `speech-engines`; no file, an unreadable file, or an empty list gives None (no preference; the Gateway uses all engines it is configured with).
 pub fn speech_engines_file(base: Option<&Path>) -> Option<Vec<String>> {
     let list = parse_speech_engines(&read_text(base, SPEECH_ENGINES_FILE));
+    (!list.is_empty()).then_some(list)
+}
+
+/// The engine list in the file `speech-engines-continuous`; None means continuous recording follows `speech-engines`.
+pub fn continuous_engines_file(base: Option<&Path>) -> Option<Vec<String>> {
+    let list = parse_speech_engines(&read_text(base, CONTINUOUS_ENGINES_FILE));
     (!list.is_empty()).then_some(list)
 }
 

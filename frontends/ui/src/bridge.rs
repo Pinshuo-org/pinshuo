@@ -72,6 +72,8 @@ pub mod qobject {
         #[qproperty(QString, voice_final, cxx_name = "voiceFinal")]
         #[qproperty(QString, voice_verify, cxx_name = "voiceVerify")]
         #[qproperty(i32, voice_dictation, cxx_name = "voiceDictation")]
+        #[qproperty(i32, voice_idle_total, cxx_name = "voiceIdleTotal")]
+        #[qproperty(i32, voice_idle_left, cxx_name = "voiceIdleLeft")]
         #[qproperty(QString, voice_lanes, cxx_name = "voiceLanes")]
         #[qproperty(QString, voice_choice, cxx_name = "voiceChoice")]
         #[qproperty(QString, voice_record, cxx_name = "voiceRecord")]
@@ -157,6 +159,8 @@ pub struct UiBridgeRust {
     voice_final: QString,
     voice_verify: QString,
     voice_dictation: i32,
+    voice_idle_total: i32,
+    voice_idle_left: i32,
     voice_lanes: QString,
     voice_choice: QString,
     voice_record: QString,
@@ -212,6 +216,8 @@ impl qobject::UiBridge {
         self.as_mut().set_voice_final(QString::from(v.voice_final.as_str()));
         self.as_mut().set_voice_verify(QString::from(v.voice_verify.as_str()));
         self.as_mut().set_voice_dictation(v.voice_dictation);
+        self.as_mut().set_voice_idle_total(v.voice_idle_total);
+        self.as_mut().set_voice_idle_left(v.voice_idle_left);
         self.as_mut().set_voice_lanes(QString::from(v.lanes.as_str()));
         self.as_mut().set_voice_choice(QString::from(v.choice.as_str()));
         self.as_mut().set_voice_record(QString::from(v.record.as_str()));

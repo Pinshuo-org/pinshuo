@@ -4,6 +4,7 @@
 //! One [`DictationController`] per process, not per input context: it outlives focus changes. It has its own Gateway session, so pinyin typing in any input context is unaffected.
 //! Adapters tell it which input context has focus ([`DictationController::focus`], [`DictationController::blur`]) and route the voice key through [`ToggleKey`].
 //!
+//! - It ends by itself after the silence timeout (setting `voice-idle-timeout`, decision 0079): the countdown runs from the tap while nobody speaks, and speaking starts it over.
 //! - In a sensitive field the recording is stopped and nothing is committed; both resume when another field gets focus.
 //! - While pinyin is composing, recognised sentences wait and are committed after it, in order.
 //! - The voice suffix is appended once, when the dictation ends, not after every sentence.
@@ -18,7 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pinshuo_chain::lifecycle::Outcome;
-use pinshuo_config::settings::{Store, VOICE_KEY_MODE};
+use pinshuo_config::settings::{Store, VOICE_IDLE_TIMEOUT, VOICE_KEY_MODE};
 use pinshuo_proto::client::session_event::Event;
 use pinshuo_proto::client::{ClientErrorCode, EngineRecord, InputFieldKind, SessionEvent, SpeechLane, SpeechPhase};
 use pinshuo_proto::ui::{DictationState, VoiceOutcome};
@@ -28,12 +29,12 @@ use crate::commit_ledger::{commit_text, CommitKind};
 use crate::commit_watch::SETTLE_WINDOW;
 use crate::host::{MainPoster, TimerHandle, UiHost};
 use crate::session::{GatewaySession, SessionLease, WarnFn};
-use crate::speech_engines::read_speech_engine_preference;
+use crate::speech_engines::read_continuous_engine_preference;
 use crate::translate_direction::{read_translate_direction, untranslated_hint};
 use crate::types::{CallKind, CallResult};
 use crate::ui_client::UiClient;
 use crate::voice::{voice_suffix, VoiceHost, HINT_DURATION, STREAM_READY_TIMEOUT};
-use crate::voice_view::{VoiceView, VoiceViewContent};
+use crate::voice_view::{IdleCountdown, VoiceView, VoiceViewContent};
 
 /// How often held text, the field kind and the panel are looked at again while dictation is on.
 pub const TICK: Duration = Duration::from_millis(100);
@@ -50,6 +51,12 @@ const HINT_SENSITIVE: &str = "此输入框不支持语音";
 /// Whether a plain tap of the voice key (no Ctrl) starts continuous recording: the setting `voice-key-mode` is `toggle`.
 pub fn toggle_mode() -> bool {
     Store::from_env().ok().and_then(|store| store.get(&VOICE_KEY_MODE).ok()).is_some_and(|value| value.value == "toggle")
+}
+
+/// The silence timeout of the setting `voice-idle-timeout`; `None` when it is `off`. Without a config directory, the default.
+fn idle_timeout() -> Option<Duration> {
+    let value = Store::from_env().ok().and_then(|store| store.get(&VOICE_IDLE_TIMEOUT).ok()).map_or_else(|| "30".to_string(), |value| value.value);
+    value.parse().ok().map(Duration::from_secs)
 }
 
 // ---------------------------------------------------------------------------
@@ -215,6 +222,10 @@ struct Inner {
     wanted: Cell<bool>,
     run: Cell<Run>,
     hearing: Cell<bool>,
+    /// The silence timeout of this dictation, read when it was switched on.
+    idle_timeout: Cell<Option<Duration>>,
+    /// When silence ends the dictation; set only while it records and nobody speaks.
+    idle_deadline: Cell<Option<Instant>>,
     /// Sentences the Gateway has cut but not finished recognising.
     pending: Cell<u32>,
     level: Cell<f32>,
@@ -282,6 +293,8 @@ impl DictationController {
                 wanted: Cell::new(false),
                 run: Cell::new(Run::Idle),
                 hearing: Cell::new(false),
+                idle_timeout: Cell::new(None),
+                idle_deadline: Cell::new(None),
                 pending: Cell::new(0),
                 level: Cell::new(0.0),
                 draft: RefCell::new(String::new()),
@@ -398,6 +411,8 @@ impl Inner {
         } else {
             self.hint.borrow_mut().take();
             self.inserted.set(false);
+            self.idle_timeout.set(idle_timeout());
+            self.idle_deadline.set(None);
             self.wanted.set(true);
         }
         self.update();
@@ -406,6 +421,9 @@ impl Inner {
     /// Brings the Gateway, the field and the panel in line with the state, and keeps ticking while there is anything left to do.
     fn update(&self) {
         self.reconcile();
+        if self.idle_expired() {
+            self.reconcile();
+        }
         self.flush();
         self.finish_if_done();
         self.render();
@@ -455,6 +473,24 @@ impl Inner {
         self.update();
     }
 
+    /// Keeps the silence countdown, and switches the dictation off like a tap when it has run out.
+    fn idle_expired(&self) -> bool {
+        let silent = self.wanted.get() && self.run.get() == Run::Running && !self.hearing.get() && self.sensitive() != Some(true);
+        let Some(timeout) = self.idle_timeout.get().filter(|_| silent) else {
+            self.idle_deadline.set(None);
+            return false;
+        };
+        let deadline = self.idle_deadline.get().unwrap_or_else(|| Instant::now() + timeout);
+        self.idle_deadline.set(Some(deadline));
+        if Instant::now() < deadline {
+            return false;
+        }
+        self.focused.log_info("pinshuo: dictation ended after the silence timeout");
+        self.idle_deadline.set(None);
+        self.wanted.set(false);
+        true
+    }
+
     /// Starts or stops the Gateway's recording to match what the user wants and where the focus is.
     fn reconcile(&self) {
         let sensitive = self.sensitive();
@@ -471,7 +507,7 @@ impl Inner {
         if !self.session.ensure_open() || !self.ensure_event_stream() {
             return self.fail(HINT_UNAVAILABLE);
         }
-        let engines = read_speech_engine_preference();
+        let engines = read_continuous_engine_preference();
         let translate = read_translate_direction();
         let kind = self.focused.field_kind();
         let press = || self.session.client().speech_press_continuous(&self.session.id(), &engines, kind, &translate);
@@ -638,6 +674,7 @@ impl Inner {
             lanes: if multi { lanes.clone() } else { Vec::new() },
             record: if multi { self.record.borrow().clone() } else { Vec::new() },
             dictation: state,
+            idle: self.idle_deadline.get().zip(self.idle_timeout.get()).filter(|_| state == DictationState::Standby).map(|(deadline, total)| IdleCountdown { deadline, total }),
             ..Default::default()
         })
     }

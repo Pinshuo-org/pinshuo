@@ -320,7 +320,7 @@ fn lifecycle_metadata() -> Value {
         "appearance": { "label": "外观与提示音", "hint": "不在语音输入里" },
         "skipPaths": ["按住点选某路（Captured → Finalizing）", "单引擎（Recognizing → Finalizing）", "多路一致（Merging → Finalizing）"],
         "stages": [
-            { "id": "captured", "name": "采集", "eng": "Captured", "side": "gateway", "summary": "按住说话键采集音频；按住期间点选某路候选可直接跳到 Finalizing。", "skipTo": ["finalizing"], "outcomes": ["cancelled", "lost", "missed", "failed"] },
+            { "id": "captured", "name": "采集", "eng": "Captured", "side": "gateway", "summary": "长按语音键采集音频；按住期间点选某路候选可直接跳到 Finalizing。", "skipTo": ["finalizing"], "outcomes": ["cancelled", "lost", "missed", "failed"] },
             { "id": "recognizing", "name": "识别", "eng": "Recognizing", "side": "gateway", "summary": "启用的语音后端并行识别；单引擎路径会跳过归并和选择。", "skipTo": ["finalizing"], "outcomes": ["cancelled", "lost", "missed", "failed"] },
             { "id": "merging", "name": "归并投票", "eng": "Merging", "side": "gateway", "summary": "多路结果做读音归并、槽位对齐与投票；多路一致时跳过选择。", "skipTo": ["finalizing"], "outcomes": ["cancelled", "lost", "missed", "failed"] },
             { "id": "selecting", "name": "选择", "eng": "Selecting", "side": "gateway", "summary": "多路不一致时弹出选择卡，由倒计时或人工选定；重开选择卡会创建同 utterance_id 的新生命周期。", "skipTo": [], "outcomes": ["cancelled", "lost", "failed"] },
@@ -513,6 +513,10 @@ const HOTWORDS_GROUP_NOTE: &str = "命令行 pinshuo voice-hotword 改的是同�
 const VOCAB_DIR_MISSING: &str = "（没有词表文件夹：设置环境变量 PINSHUO_VOCABULARY_DIR 指到一个文件夹）";
 const TERMS_GROUP_NOTE: &str = "同一个误识别写法对应了两个不同的正确写法时,Gateway 对它不做替换,添加时会提醒。";
 
+const CONTINUOUS_FROM_ENV: &str = "短按录音的引擎由环境变量 PINSHUO_SPEECH_ENGINES_CONTINUOUS 决定，这里改不了；去掉环境变量后再改";
+
+const CONTINUOUS_GROUP_NOTE: &str = "不单独选时，和上面的「识别引擎」相同。短按录音只用支持音频推送的引擎；选的引擎都不支持时，改用全部支持的引擎。";
+
 const ENGINE_GROUP_NOTE: &str = "只用打开的引擎识别，至少留一个。Gateway 配置里没列出的引擎，打开了也不会出现；连不上 Gateway 时先显示常见的几个。";
 
 const SIZE_CHOICES: [(&str, &str); 3] =[("small", "小"), ("medium", "中"), ("large", "大")];
@@ -538,7 +542,9 @@ const VOICE_KEY_CHOICES: [(&str, &str); 8] = [
 ];
 
 /// Choices of the voice key mode (decision 0078), as written to the `voice-key-mode` file.
-const KEY_MODE_CHOICES: [(&str, &str); 2] = [("hold", "按住录制"), ("toggle", "松键录制")];
+const KEY_MODE_CHOICES: [(&str, &str); 2] = [("hold", "长按录音"), ("toggle", "短按录音")];
+/// Choices of the silence timeout of continuous recording (decision 0079), as written to the `voice-idle-timeout` file.
+const IDLE_TIMEOUT_CHOICES: [(&str, &str); 7] = [("off", "不超时"), ("10", "10 秒"), ("15", "15 秒"), ("30", "30 秒"), ("60", "1 分钟"), ("120", "2 分钟"), ("300", "5 分钟")];
 
 /// Shortcuts page: (group name, [(key id, key-cap text, name, description)]). In key-cap text `+` joins a key combination, and ` / ` separates interchangeable keys.
 /// Content is taken from the actual key handling in `frontends/core` (`voice.rs`, `pinyin.rs`).
@@ -547,9 +553,9 @@ const SHORTCUTS: &[(&str, &[ShortcutRow])] = &[
     (
         "语音输入",
         &[
-            ("voice_key", "右 Alt", "按住说话", "按住开始录音，松开后识别并上屏；很快点一下不算说话。默认是右 Alt，可以在「语音输入 · 采集」里换成别的键；换了以后下一次按键就生效，不用重启。环境变量 PINSHUO_VOICE_KEY 优先于这里的选择（它要重启输入法才变），键名写得不对就回到右 Alt。拼音组合中这个键不起作用。"),
-            ("voice_toggle", "Ctrl + 右 Alt", "松键录制", "点一下开始持续录音，停顿处自动上屏，再点一下结束。密码框里暂停。"),
-            ("voice_cancel", "Esc", "取消这次语音输入", "按住录制时按下，放弃这一次，什么也不输入。"),
+            ("voice_key", "右 Alt", "长按录音", "按住开始录音，松开后识别并上屏；很快点一下不算说话。默认是右 Alt，可以在「语音输入 · 采集」里换成别的键；换了以后下一次按键就生效，不用重启。环境变量 PINSHUO_VOICE_KEY 优先于这里的选择（它要重启输入法才变），键名写得不对就回到右 Alt。拼音组合中这个键不起作用。"),
+            ("voice_toggle", "Ctrl + 右 Alt", "短按录音", "点一下开始持续录音，停顿处自动上屏，再点一下结束；一直没有说话会超时结束（默认 30 秒）。密码框里暂停。"),
+            ("voice_cancel", "Esc", "取消这次语音输入", "长按录音时按下，放弃这一次，什么也不输入。"),
         ],
     ),
     (
@@ -711,7 +717,7 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
         "开始录音提示音",
         Control::Switch,
         "PINSHUO_VOICE_SOUND",
-        "按住说话、开始录音时响一声短促的提示音，默认开启。下次语音输入时生效。",
+        "长按语音键、开始录音时响一声短促的提示音，默认开启。下次语音输入时生效。",
         "语音 提示音 声音 开始 录音 提示 响 静音 sound beep chime start record",
     );
     let sound_done = entry(
@@ -862,10 +868,19 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
         "语音键模式",
         Control::Choice,
         "",
-        "按住录制：按住语音键说话，松开后识别并上屏。松键录制：点一下开始持续录音，停顿处切句并自动选结果上屏，再点一下结束。两种模式下，Ctrl + 语音键都进入松键录制。下一次按键就生效。",
-        "语音 模式 按住 松键 持续 连续 录音 切换 听写 hold toggle release continuous dictation mode",
+        "长按录音：按住语音键说话，松开后识别并上屏。短按录音：点一下开始持续录音，停顿处切句并自动选结果上屏，再点一下结束。两种模式下，Ctrl + 语音键都进入短按录音。下一次按键就生效。",
+        "语音 模式 长按 短按 按住 松键 持续 连续 录音 切换 听写 hold toggle release continuous dictation mode",
     );
     key_mode.choices = choices(&KEY_MODE_CHOICES);
+    let mut idle_timeout = entry(
+        "idle_timeout",
+        "短按录音超时",
+        Control::Choice,
+        "",
+        "短按录音时，从按下开始，没有人说话就倒计时，说话会重新计时；到时间自动结束，已经说的内容照常上屏。下一次开始录制时生效。",
+        "语音 短按 松键 超时 倒计时 静音 无声 自动结束 持续 录音 timeout idle silence countdown",
+    );
+    idle_timeout.choices = choices(&IDLE_TIMEOUT_CHOICES);
 
     let hook_meta = |kind: &str, stage: &str, deadline: &str, egress: &str, text_kept: bool, resource: &str| {
         json!({ "hook": true, "kind": kind, "stage": stage, "deadline": deadline, "egress": egress, "textKept": text_kept, "resource": resource })
@@ -1113,6 +1128,25 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
     let mut engines_group = group("识别引擎", engine_switches);
     engines_group.note = ENGINE_GROUP_NOTE.into();
 
+    let mut continuous_own = entry(
+        "continuous_engines_own",
+        "短按录音单独选引擎",
+        Control::Switch,
+        settings::CONTINUOUS_ENGINES_ENV,
+        "关着时短按录音和长按录音用同一组引擎；打开后在下面另选，长按录音不受影响。下一次开始录制时生效。",
+        "语音 短按 连续 持续 录音 引擎 单独 分开 模式 提供者 continuous engine separate provider",
+    );
+    continuous_own.color = engines::NEUTRAL;
+    let continuous_switches = engines.iter().map(|id| {
+        let (label, words, desc) = engine_copy(id);
+        let mut e = entry(&format!("continuous_engine_{id}"), &format!("短按 · {label}"), Control::Switch, settings::CONTINUOUS_ENGINES_ENV, &desc, &format!("语音 短按 连续 持续 录音 引擎 开关 {words} continuous engine switch"));
+        e.color = engines::describe(id).1;
+        e
+    });
+    let mut continuous_group = group("短按录音引擎", std::iter::once(continuous_own).chain(continuous_switches).collect());
+    continuous_group.note = CONTINUOUS_GROUP_NOTE.into();
+    continuous_group.stage = "recognizing";
+
     let pinyin_switches: Vec<Entry> = pinyin_engines
         .iter()
         .map(|id| {
@@ -1260,9 +1294,10 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
             summary: "围绕同一条语音话语生命周期，查看 6 个阶段、6 个终态、各路钩子时限与是否离机，并直接调整设置。".into(),
             lifecycle: lifecycle_metadata(),
             groups: vec![
-                stage_group("captured", "采集 · Captured", vec![sc_voice_key, key_mode, sound_start]),
+                stage_group("captured", "采集 · Captured", vec![sc_voice_key, key_mode, idle_timeout, sound_start]),
                 node_group("captured", "audio-retention", "音频留存", vec![tap_audio_retention]),
                 engines_group,
+                continuous_group,
                 stage_group("merging", "归并投票 · Merging", vec![merging_info]),
                 hotwords_group,
                 terms_group,
@@ -1314,7 +1349,7 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
             groups: maintenance_groups,
         },
         Page { id: "toolbar", title: "悬浮工具栏", summary: "待机时留在屏幕上的小工具栏。".into(), lifecycle: Value::Null, groups: vec![group("显示", vec![toolbar_switch])] },
-        Page { id: "shortcuts", title: "快捷键", summary: "拼说用到的按键速查。录音的“按住说话”键可以在这里更换，在「语音输入 · 采集」里也能换，两处是同一个设置。其余按键只读。".into(), lifecycle: Value::Null, groups: shortcut_groups },
+        Page { id: "shortcuts", title: "快捷键", summary: "拼说用到的按键速查。“长按录音”的按键可以在这里更换，在「语音输入 · 采集」里也能换，两处是同一个设置。其余按键只读。".into(), lifecycle: Value::Null, groups: shortcut_groups },
         Page {
             id: "general",
             title: "通用",
@@ -1717,6 +1752,18 @@ impl Model {
         }
     }
 
+    /// Continuous recording's engines (decision 0080): its environment variable, then its file, otherwise whatever hold to speak uses.
+    /// The second item says whether its own environment variable decides; the third whether it has a list of its own.
+    fn continuous_preference(&self) -> (Option<Vec<String>>, bool, bool) {
+        if let Some(list) = self.env_var(settings::CONTINUOUS_ENGINES_ENV).map(settings::parse_speech_engines).filter(|list| !list.is_empty()) {
+            return (Some(list), true, true);
+        }
+        match settings::continuous_engines_file(self.base.as_deref()) {
+            Some(list) => (Some(list), false, true),
+            None => (self.engine_preference().0, false, false),
+        }
+    }
+
     fn env_var(&self, name: &str) -> Option<&str> {
         self.env.get(name).map(String::as_str)
     }
@@ -1732,6 +1779,7 @@ impl Model {
                 (SIZE_CHOICES[index.min(2)].0.to_owned(), from_env)
             }
             "key_mode" => (settings::choice_word(base, "voice-key-mode", &["hold", "toggle"], "hold"), false),
+            "idle_timeout" => (settings::choice_word(base, "voice-idle-timeout", &IDLE_TIMEOUT_CHOICES.map(|(n, _)| n), "30"), false),
             "position" => {
                 let env = self.env_var("PINSHUO_VOICE_POSITION");
                 let from_env = env.and_then(settings::position_index).is_some();
@@ -1808,6 +1856,16 @@ impl Model {
             key if key.starts_with("engine_") => {
                 let (list, from_env) = self.engine_preference();
                 let id = &key["engine_".len()..];
+                let on = list.map_or(true, |list| list.iter().any(|x| x == id));
+                ((if on { "on" } else { "off" }).to_owned(), from_env)
+            }
+            "continuous_engines_own" => {
+                let (_, from_env, own) = self.continuous_preference();
+                ((if own { "on" } else { "off" }).to_owned(), from_env)
+            }
+            key if key.starts_with("continuous_engine_") => {
+                let (list, from_env, _) = self.continuous_preference();
+                let id = &key["continuous_engine_".len()..];
                 let on = list.map_or(true, |list| list.iter().any(|x| x == id));
                 ((if on { "on" } else { "off" }).to_owned(), from_env)
             }
@@ -2011,6 +2069,72 @@ impl Model {
                     let on = list.iter().any(|x| x == known);
                     self.values.insert(format!("engine_{known}"), (if on { "on" } else { "off" }).to_owned());
                 }
+                self.show_continuous(); // it follows this list while it has none of its own
+                vec![Effect::Applied]
+            }
+        }
+    }
+
+    /// Brings the shown values of the continuous recording switches up to date.
+    fn show_continuous(&mut self) {
+        let (list, _, own) = self.continuous_preference();
+        self.values.insert("continuous_engines_own".into(), (if own { "on" } else { "off" }).to_owned());
+        for known in &self.engines {
+            let on = list.as_ref().map_or(true, |list| list.contains(known));
+            self.values.insert(format!("continuous_engine_{known}"), (if on { "on" } else { "off" }).to_owned());
+        }
+    }
+
+    /// Gives continuous recording its own engine list (starting from the one it uses now), or removes it so that it follows hold to speak again.
+    fn set_continuous_own(&mut self, own: bool) -> Vec<Effect> {
+        let (list, from_env, has_own) = self.continuous_preference();
+        if from_env {
+            return self.refuse(CONTINUOUS_FROM_ENV);
+        }
+        if own == has_own {
+            return Vec::new();
+        }
+        if own {
+            let list = list.unwrap_or_else(|| self.engines.clone());
+            return self.save_continuous(&list);
+        }
+        let Some(base) = &self.base else { return self.fail("continuous_engines_own", "没有配置文件夹") };
+        match std::fs::remove_file(base.join(settings::CONTINUOUS_ENGINES_FILE)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => self.fail("continuous_engines_own", e),
+            _ => {
+                self.notice = "已保存".into();
+                self.failed = false;
+                self.show_continuous();
+                vec![Effect::Applied]
+            }
+        }
+    }
+
+    /// Switch for one engine of continuous recording: same rules as `set_engine`. The first change gives it a list of its own.
+    fn set_continuous_engine(&mut self, id: &str, on: bool) -> Vec<Effect> {
+        let (list, from_env, _) = self.continuous_preference();
+        if from_env {
+            return self.refuse(CONTINUOUS_FROM_ENV);
+        }
+        let mut list = list.unwrap_or_else(|| self.engines.clone());
+        list.retain(|x| x.as_str() != id);
+        if on {
+            list.push(id.to_owned());
+        }
+        if list.is_empty() {
+            return self.refuse("至少留一路识别引擎；要关掉这一路，先打开别的");
+        }
+        self.save_continuous(&list)
+    }
+
+    fn save_continuous(&mut self, list: &[String]) -> Vec<Effect> {
+        let text = settings::format_speech_engines(list, &self.engines);
+        match self.write_file(settings::CONTINUOUS_ENGINES_FILE, &format!("{text}\n")) {
+            Err(e) => self.fail("continuous_engines_own", e),
+            Ok(()) => {
+                self.notice = "已保存".into();
+                self.failed = false;
+                self.show_continuous();
                 vec![Effect::Applied]
             }
         }
@@ -2332,6 +2456,12 @@ impl Model {
         if let Some(id) = key.strip_prefix("engine_") {
             return self.set_engine(id, value == "on");
         }
+        if key == "continuous_engines_own" {
+            return self.set_continuous_own(value == "on");
+        }
+        if let Some(id) = key.strip_prefix("continuous_engine_") {
+            return self.set_continuous_engine(id, value == "on");
+        }
         let mut effects = Vec::new();
         let mut custom_notice: Option<&'static str> = None;
         let value = if entry.control == Control::Text { value.trim() } else { value };
@@ -2410,6 +2540,7 @@ impl Model {
             "size" => self.write_file("voice-size", &format!("{value}\n")),
             "position" => self.write_file("voice-position", &format!("{value}\n")),
             "key_mode" => self.write_file("voice-key-mode", &format!("{value}\n")),
+            "idle_timeout" => self.write_file("voice-idle-timeout", &format!("{value}\n")),
             "suffix_enabled" | "suffix_text" | "suffix_blacklist" => {
                 let Some(base) = &self.base else { return self.fail(key, "没有配置文件夹") };
                 let store = Store::new(base);
@@ -3396,12 +3527,12 @@ mod tests {
             ]
         );
         let json = pages_json();
-        let hot = &json[0]["groups"][4]["entries"][0];
+        let hot = &json[0]["groups"][5]["entries"][0];
         assert_eq!((hot["control"].as_str(), hot["extra"]["kind"].as_str()), (Some("list"), Some("hotwords")));
         for key in ["placeholder", "bulkHint", "bulkExample", "empty"] {
             assert!(!hot["extra"][key].as_str().unwrap_or("").is_empty(), "hotword: {key}");
         }
-        let terms = &json[0]["groups"][5]["entries"][0];
+        let terms = &json[0]["groups"][6]["entries"][0];
         for key in ["placeholder", "placeholderSecond", "bulkHint", "bulkExample", "empty"] {
             assert!(!terms["extra"][key].as_str().unwrap_or("").is_empty(), "term: {key}");
         }
@@ -3532,6 +3663,7 @@ mod tests {
             ("size", "voice-size"),
             ("position", "voice-position"),
             ("key_mode", "voice-key-mode"),
+            ("idle_timeout", "voice-idle-timeout"),
             ("sound_style", "voice-sound-style"),
             ("sound_volume", "voice-sound-volume"),
             ("candidate_ui", "candidate-ui"),
@@ -3560,6 +3692,7 @@ mod tests {
             ("size", "voice-size"),
             ("position", "voice-position"),
             ("key_mode", "voice-key-mode"),
+            ("idle_timeout", "voice-idle-timeout"),
             ("sound_style", "voice-sound-style"),
             ("sound_volume", "voice-sound-volume"),
             ("candidate_ui", "candidate-ui"),
@@ -3638,7 +3771,7 @@ mod tests {
         let groups = lifecycle["groups"].as_array().unwrap();
         assert_eq!(
             groups.iter().map(|g| g["title"].as_str().unwrap()).collect::<Vec<_>>(),
-            ["采集 · Captured", "音频留存", "识别引擎", "归并投票 · Merging", "语音热词", "语音术语", "词表文件", "选择 · Selecting", "决策导出", "评测语料", "定稿 · Finalizing", "定稿后处理链 · Finalizing", "语音翻译 · Translation", "上屏 · Committed", "上屏小尾巴", "结局统计", "外观", "位置", "提示音音色与音量"]
+            ["采集 · Captured", "音频留存", "识别引擎", "短按录音引擎", "归并投票 · Merging", "语音热词", "语音术语", "词表文件", "选择 · Selecting", "决策导出", "评测语料", "定稿 · Finalizing", "定稿后处理链 · Finalizing", "语音翻译 · Translation", "上屏 · Committed", "上屏小尾巴", "结局统计", "外观", "位置", "提示音音色与音量"]
         );
         let at = |title: &str| groups.iter().position(|g| g["title"] == title).unwrap_or_else(|| panic!("no group {title}"));
         let size = &groups[at("外观")]["entries"][0];
@@ -4995,6 +5128,31 @@ mod tests {
     }
 
     #[test]
+    fn continuous_recording_follows_the_engine_list_until_it_gets_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("speech-engines"), "doubao,sensevoice\n").unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        assert_eq!((m.value("continuous_engines_own"), m.value("continuous_engine_doubao"), m.value("continuous_engine_azure")), (Some("off"), Some("on"), Some("off")));
+        // Following: a change to the hold list shows here too.
+        m.set_value("engine_azure", "on");
+        assert_eq!(m.value("continuous_engine_azure"), Some("on"));
+        // The first change writes its own file and leaves the hold list alone.
+        assert_eq!(m.set_value("continuous_engine_doubao", "off"), vec![Effect::Applied]);
+        assert_eq!(file(dir.path(), "speech-engines-continuous").as_deref(), Some("sensevoice,azure\n"));
+        assert_eq!(file(dir.path(), "speech-engines").as_deref(), Some("doubao,sensevoice,azure\n"));
+        assert_eq!((m.value("continuous_engines_own"), m.value("engine_doubao")), (Some("on"), Some("on")));
+        m.set_value("continuous_engine_sensevoice", "off");
+        assert!(m.set_value("continuous_engine_azure", "off").is_empty(), "no engine left; refused");
+        // Switching the own list off goes back to following.
+        assert_eq!(m.set_value("continuous_engines_own", "off"), vec![Effect::Applied]);
+        assert!(file(dir.path(), "speech-engines-continuous").is_none());
+        assert_eq!((m.value("continuous_engine_doubao"), m.value("continuous_engine_azure")), (Some("on"), Some("on")));
+        // Switching it on starts from what is used now.
+        assert_eq!(m.set_value("continuous_engines_own", "on"), vec![Effect::Applied]);
+        assert_eq!(file(dir.path(), "speech-engines-continuous").as_deref(), Some("doubao,sensevoice,azure\n"));
+    }
+
+    #[test]
     fn the_last_engine_cannot_be_turned_off() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("speech-engines"), "doubao\n").unwrap();
@@ -5350,7 +5508,7 @@ mod snapshot_tests {
         assert_eq!(first["stage"], "overview");
         assert_eq!(
             group_titles(&first),
-            ["采集 · Captured", "音频留存", "识别引擎", "归并投票 · Merging", "语音热词", "语音术语", "词表文件", "选择 · Selecting", "决策导出", "评测语料", "定稿 · Finalizing", "定稿后处理链 · Finalizing", "语音翻译 · Translation", "上屏 · Committed", "上屏小尾巴", "结局统计", "外观", "位置", "提示音音色与音量"]
+            ["采集 · Captured", "音频留存", "识别引擎", "短按录音引擎", "归并投票 · Merging", "语音热词", "语音术语", "词表文件", "选择 · Selecting", "决策导出", "评测语料", "定稿 · Finalizing", "定稿后处理链 · Finalizing", "语音翻译 · Translation", "上屏 · Committed", "上屏小尾巴", "结局统计", "外观", "位置", "提示音音色与音量"]
         );
         assert!(rows(&first).contains(&"sc_voice_key".to_owned()));
         assert!(rows(&first).contains(&"translate_direction".to_owned()));

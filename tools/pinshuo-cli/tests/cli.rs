@@ -155,6 +155,7 @@ fn config_list_covers_every_setting() {
         "punctuation",
         "candidate-ui",
         "speech-engines",
+        "speech-engines-continuous",
         "pinyin-engines",
         "toolbar",
     ] {

@@ -83,6 +83,18 @@ pub const VOICE_KEY_MODE: Setting = Setting {
     summary: "What the voice key does: hold records while it is held; toggle records continuously from one tap to the next (Ctrl with the voice key always does) (hold, toggle)",
 };
 
+/// Continuous recording (decision 0079): seconds without anybody speaking after which it ends by itself, or `off`.
+pub const VOICE_IDLE_TIMEOUT: Setting = Setting {
+    key: "voice-idle-timeout",
+    env: None,
+    kind: Kind::Choice {
+        choices: &["off", "10", "15", "30", "60", "120", "300"],
+        default: "30",
+        ignore_case: true,
+    },
+    summary: "Seconds of silence after which continuous recording ends by itself (off, 10, 15, 30, 60, 120, 300)",
+};
+
 pub const VOICE_SUFFIX_ENABLED: Setting = Setting {
     key: "voice-suffix-enabled",
     env: None,
@@ -410,6 +422,7 @@ pub const SETTINGS: &[Setting] = &[
         summary: "Push-to-talk key (X11 key name, e.g. Alt_R, Shift_R, Pause)",
     },
     VOICE_KEY_MODE,
+    VOICE_IDLE_TIMEOUT,
     Setting {
         key: "voice-size",
         env: Some("PINSHUO_VOICE_SIZE"),
@@ -550,6 +563,12 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("PINSHUO_SPEECH_ENGINES"),
         kind: Kind::Engines { speech: true },
         summary: "Preference for speech recognition engines, e.g. doubao,sensevoice; empty means all engines configured in the Gateway",
+    },
+    Setting {
+        key: "speech-engines-continuous",
+        env: Some("PINSHUO_SPEECH_ENGINES_CONTINUOUS"),
+        kind: Kind::Engines { speech: true },
+        summary: "Speech engines for continuous (tap to record) dictation only; empty means the same as speech-engines (decision 0080)",
     },
     Setting {
         key: "pinyin-engines",

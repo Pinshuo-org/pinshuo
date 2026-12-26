@@ -16,7 +16,7 @@ use pinshuo_proto::client::{
 };
 use pinshuo_proto::ui::ui_service_client::UiServiceClient;
 use pinshuo_proto::ui::{
-    frontend_message, helper_message, CandidateCard, DisplayState, ExitStyle, FrontendHello, FrontendMessage, HelperMessage,
+    frontend_message, helper_message, CandidateCard, DictationState, DisplayState, ExitStyle, FrontendHello, FrontendMessage, HelperMessage,
     Platform, Scene, SceneResult, VoiceChoice, VoiceLane, VoiceOutcome, VoicePanel,
 };
 use pinshuo_proto::UI_PROTOCOL_VERSION;
@@ -295,6 +295,26 @@ async fn voice_panel_is_shown() {
     tx.send(scene_message(ended)).await.unwrap();
     assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
     wait_for_png(&helper.shots, 2).await;
+}
+
+/// Continuous recording standing by (decision 0079): the ring runs down by itself and the last stretch looks different. Pictures at both points (inspect the `shots` output by eye).
+#[tokio::test]
+async fn silence_countdown_runs_down() {
+    let mut frames: Vec<Vec<u8>> = Vec::new();
+    for (name, left) in [("voice_countdown_full", 30_000), ("voice_countdown_ending", 7_000)] {
+        let helper = Helper::spawn_with_env(name, &[("PINSHUO_UI_SNAPSHOT_MS", "900")]).await;
+        let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+        expect_hello(&mut inbound).await;
+        let standby = Scene {
+            seq: 1,
+            voice: Some(VoicePanel { phase: SpeechPhase::Listening as i32, dictation: DictationState::Standby as i32, idle_left_ms: left, idle_total_ms: 30_000, ..Default::default() }),
+            ..Default::default()
+        };
+        tx.send(scene_message(standby)).await.unwrap();
+        assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
+        frames.push(std::fs::read(wait_for_png(&helper.shots, 1).await).unwrap());
+    }
+    assert_ne!(frames[0], frames[1], "the end of the countdown should look different");
 }
 
 /// Checks the animation: the draft "我想用写完输入" is corrected to "我想用豆包输入". Grab a picture at several points in the animation (inspect the `shots` output by eye),

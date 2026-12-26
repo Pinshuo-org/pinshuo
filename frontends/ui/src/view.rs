@@ -39,6 +39,9 @@ pub struct View {
     pub voice_final: String,
     /// Continuous recording (decision 0078): 0 no, 1 standing by, 2 hearing somebody, 3 finishing, 4 paused in a sensitive field.
     pub voice_dictation: i32,
+    /// Silence countdown of continuous recording (decision 0079): milliseconds left when the scene was sent, and the whole timeout. 0 and 0 without one.
+    pub voice_idle_left: i32,
+    pub voice_idle_total: i32,
     /// Comparison result the verification animation needs (JSON, see `verify::segments_json`); empty when there is no draft to compare or the state is not "finished".
     pub voice_verify: String,
     /// Multiple engines: one item per lane (JSON, see `lanes_json`); empty when there is no lane view.
@@ -101,6 +104,8 @@ impl View {
             v.voice_outcome = voice.outcome;
             v.voice_final = voice.final_text.clone();
             v.voice_dictation = voice.dictation.clamp(0, 4);
+            v.voice_idle_total = voice.idle_total_ms.min(i32::MAX as u32) as i32;
+            v.voice_idle_left = voice.idle_left_ms.min(voice.idle_total_ms).min(i32::MAX as u32) as i32;
             // Finished and the frontend gave the draft and final text: the UI runs the verification animation (draft vs final text).
             const ENDED: i32 = 3;
             const FINAL: i32 = 1;
@@ -151,6 +156,8 @@ impl View {
         self.voice_draft.clear();
         self.voice_final.clear();
         self.voice_dictation = 0;
+        self.voice_idle_left = 0;
+        self.voice_idle_total = 0;
         self.voice_verify.clear();
         self.lanes.clear();
         self.choice.clear();
@@ -169,6 +176,8 @@ impl View {
             "phase": self.voice_phase,
             "outcome": self.voice_outcome,
             "dictation": self.voice_dictation,
+            "idleLeft": self.voice_idle_left,
+            "idleTotal": self.voice_idle_total,
             "lanes": serde_json::from_str::<Value>(&self.lanes).unwrap_or(Value::Null),
             "choice": serde_json::from_str::<Value>(&self.choice).unwrap_or(Value::Null),
             "record": serde_json::from_str::<Value>(&self.record).unwrap_or(Value::Null),
@@ -437,6 +446,8 @@ mod tests {
             choice: None,
             record: Vec::new(),
             dictation: 0,
+            idle_left_ms: 0,
+            idle_total_ms: 0,
         };
         let level = |l: f32| View::from_scene(&Scene { voice: Some(panel(l)), ..Scene::default() }).voice_level;
         assert_eq!(level(2.5), 1.0);
@@ -491,7 +502,7 @@ mod tests {
     fn a_final_panel_with_draft_and_final_text_carries_the_verification() {
         let ended = |draft: &str, fin: &str, outcome: VoiceOutcome| {
             View::from_scene(&Scene {
-                voice: Some(VoicePanel { phase: SpeechPhase::Ended as i32, level: 0.0, draft: draft.into(), outcome: outcome as i32, final_text: fin.into(), lanes: Vec::new(), choice: None, record: Vec::new(), dictation: 0 }),
+                voice: Some(VoicePanel { phase: SpeechPhase::Ended as i32, level: 0.0, draft: draft.into(), outcome: outcome as i32, final_text: fin.into(), lanes: Vec::new(), choice: None, record: Vec::new(), dictation: 0, idle_left_ms: 0, idle_total_ms: 0 }),
                 ..Scene::default()
             })
         };
