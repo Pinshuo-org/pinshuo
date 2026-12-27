@@ -2,7 +2,7 @@
 
 use std::sync::atomic::Ordering;
 
-use pinshuo_ibus::ffi::{IBUS_CONTROL_MASK, IBUS_KEY_ALT_R, IBUS_KEY_ESCAPE, IBUS_KEY_SHIFT_L, IBUS_SHIFT_MASK};
+use pinshuo_ibus::ffi::{IBUS_CONTROL_MASK, IBUS_KEY_ALT_R, IBUS_KEY_ESCAPE, IBUS_KEY_RETURN, IBUS_KEY_SHIFT_L, IBUS_SHIFT_MASK};
 use pinshuo_proto::client as pb;
 
 use crate::script::*;
@@ -35,6 +35,7 @@ pub const ALL: &[Scenario] = &[
     s("voice-hold-release", voice_hold_release),
     s("voice-pass-through", voice_pass_through),
     s("voice-continuous", voice_continuous),
+    s("voice-stop-key", voice_stop_key),
     s("voice-tap", voice_tap),
     s("voice-cancel", voice_cancel),
     s("pinyin-compose", pinyin_compose),
@@ -141,6 +142,26 @@ fn voice_continuous(c: &Ctx) {
     c.app.pump(500);
     check(commits(c) == strings(&["第一句", "第二句"]), "the last sentence is committed too");
     check(preedit(c).is_empty(), "the preedit is cleared");
+}
+
+// Stop keys (decision 0081): Return ends a continuous recording and is kept from the application.
+fn voice_stop_key(c: &Ctx) {
+    open_session(&c.gw, "ib-stop");
+    speech_ok(&c.gw);
+    close_session(&c.gw);
+    c.app.set_engine("pinshuo-voice");
+    check(!c.app.press(IBUS_KEY_RETURN, 0), "Return with no recording goes to the application");
+    c.app.release(IBUS_KEY_RETURN, 0);
+    c.app.press(IBUS_KEY_ALT_R, IBUS_CONTROL_MASK);
+    c.app.release(IBUS_KEY_ALT_R, IBUS_CONTROL_MASK);
+    check(!c.app.press(IBUS_KEY_RETURN, IBUS_SHIFT_MASK), "Shift+Return goes to the application");
+    c.app.release(IBUS_KEY_RETURN, IBUS_SHIFT_MASK);
+    check(c.gw.count("SpeechRelease") == 0, "and does not end the recording");
+    check(c.app.press(IBUS_KEY_RETURN, 0) && c.app.release(IBUS_KEY_RETURN, 0), "Return is consumed");
+    check(c.gw.count("SpeechRelease") == 1, "SpeechRelease reached the Gateway");
+    c.gw.push_event(ev_phase(pb::SpeechPhase::Ended));
+    c.app.pump(500);
+    check(!c.app.press(IBUS_KEY_RETURN, 0), "afterwards Return is the application's again");
 }
 
 // Tap: the recording request is still sent, but not a single character may flash.

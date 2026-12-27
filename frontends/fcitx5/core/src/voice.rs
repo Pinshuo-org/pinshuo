@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pinshuo_frontend_core::client::Client;
-use pinshuo_frontend_core::dictation::{toggle_mode, DictationController, KeyRoute, ToggleKey};
+use pinshuo_frontend_core::dictation::{stop_key_names, toggle_mode, DictationController, KeyRoute, StopKey, ToggleKey};
 use pinshuo_frontend_core::host::{MainPoster, TimerHandle, UiHost};
 use pinshuo_frontend_core::session::{GatewaySession, SessionTable, WarnFn};
 use pinshuo_frontend_core::ui_client::UiClient;
@@ -56,6 +56,7 @@ struct DictationSeat {
 
 thread_local! {
     static TOGGLE: RefCell<ToggleKey> = RefCell::new(ToggleKey::default());
+    static STOP: RefCell<StopKey> = RefCell::new(StopKey::default());
     static SEAT: RefCell<Option<DictationSeat>> = const { RefCell::new(None) };
     /// Created by the first tap; one per process, so it outlives focus changes.
     static DICTATION: RefCell<Option<Rc<DictationController>>> = const { RefCell::new(None) };
@@ -224,7 +225,8 @@ impl Voice {
     /// - While the choice card is open, the keyboard belongs to voice (whichever input method is active): a lone modifier is handed back to the application, other keys are handled on press and swallowed on release;
     /// - The voice hotkey (default right Alt): `pressed` on press, `released` on release; does not count when unrelated modifiers are held;
     /// - A tap of the voice key with Ctrl (or a plain tap when `voice-key-mode` is `toggle`, or while already dictating): continuous recording on or off (decision 0078);
-    /// - Esc while voice is in progress: cancel. While dictating, Esc goes to the application.
+    /// - While dictating, a stop key (`voice-stop-keys`, Return unless changed) ends it and is kept from the application (decision 0081);
+    /// - Esc while voice is in progress: cancel. While dictating, Esc goes to the application unless it is a stop key.
     pub fn key(&self, sym: u32, raw_sym: u32, raw_states: u32, is_release: bool) -> bool {
         let hotkey = self.refresh_hotkey();
         if self.controller.choice_active() {
@@ -270,8 +272,21 @@ impl Voice {
                 }
             }
         }
-        if let Some(dictation) = &dictation {
-            if !voice_key && !is_release && !is_modifier(raw_sym) {
+        if let Some(dictation) = dictation.as_ref().filter(|_| !voice_key) {
+            let route = STOP.with(|s| {
+                s.borrow_mut().key(raw_sym, is_release, is_modifier(raw_sym), raw_states & disallowed_modifiers(raw_sym) != 0, || {
+                    dictation.takes_stop_keys() && stop_key_names().iter().any(|name| self.plugin.keysym_from_name(name) == raw_sym)
+                })
+            });
+            match route {
+                KeyRoute::NotMine => {}
+                KeyRoute::Swallow => return true,
+                KeyRoute::Toggle => {
+                    dictation.stop();
+                    return true;
+                }
+            }
+            if !is_release && !is_modifier(raw_sym) {
                 dictation.note_key(raw_sym == KEY_BACKSPACE);
             }
         }
@@ -324,6 +339,7 @@ impl Voice {
 
     pub fn focus_out(&self) {
         TOGGLE.with(|t| t.borrow_mut().reset());
+        STOP.with(|s| s.borrow_mut().reset());
         if let Some(dictation) = dictation() {
             dictation.blur(self.ic_key);
         }

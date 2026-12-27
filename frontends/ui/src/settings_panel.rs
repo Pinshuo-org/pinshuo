@@ -55,7 +55,7 @@ use cxx_qt_lib::QString;
 use pinshuo_config::settings::{
     Store, ENGINE_RESTART_ENGINES, ENGINE_RESTART_TIMES, TAP_AUDIO_RETENTION, TAP_DECISION_LOG, TAP_EVAL_CORPUS, TAP_OUTCOME_STATS, VOICE_POSTPROCESS, VOICE_POSTPROCESS_FILLERS,
     VOICE_POSTPROCESS_NUMBERS, VOICE_POSTPROCESS_SPACING, VOICE_SUFFIX_BLACKLIST, VOICE_SUFFIX_ENABLED, VOICE_SUFFIX_TEXT, VOICE_TRANSLATE, VOICE_TRANSLATE_AZURE_KEY, VOICE_TRANSLATE_AZURE_REGION, VOICE_TRANSLATE_DIRECTIONS,
-    VOICE_TRANSLATE_AZURE_ENDPOINT, VOICE_TRANSLATE_ENABLED, VOICE_TRANSLATE_GOOGLE_ENDPOINT, VOICE_TRANSLATE_PROVIDER,
+    VOICE_TRANSLATE_AZURE_ENDPOINT, VOICE_TRANSLATE_ENABLED, VOICE_TRANSLATE_GOOGLE_ENDPOINT, VOICE_TRANSLATE_PROVIDER, MAX_STOP_KEYS, NO_KEYS, VOICE_STOP_KEYS,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -211,6 +211,8 @@ pub enum Control {
     Screens,
     Info,
     Shortcut,
+    /// The further stop keys of continuous recording (decision 0081): chips that are switched on and off. The value is the whole list as the file holds it.
+    Keys,
     /// Candidate card theme: a row of swatches (one light and one dark per theme); click one to pick it. The value is `system` or the id of a built-in or custom theme (`pinshuo_config::themes::Catalog`).
     Themes,
     /// Pinyin engine profile: a row of cards (name, engines, metrics measured in experiments, which are missing); click one to switch to that set of engines (`profiles.rs`).
@@ -238,6 +240,7 @@ impl Control {
             Control::Screens => "screens",
             Control::Info => "info",
             Control::Shortcut => "shortcut",
+            Control::Keys => "keys",
             Control::Themes => "themes",
             Control::Profiles => "profiles",
             Control::List => "list",
@@ -546,6 +549,35 @@ const KEY_MODE_CHOICES: [(&str, &str); 2] = [("hold", "长按录音"), ("toggle"
 /// Choices of the silence timeout of continuous recording (decision 0079), as written to the `voice-idle-timeout` file.
 const IDLE_TIMEOUT_CHOICES: [(&str, &str); 7] = [("off", "不超时"), ("10", "10 秒"), ("15", "15 秒"), ("30", "30 秒"), ("60", "1 分钟"), ("120", "2 分钟"), ("300", "5 分钟")];
 
+/// Keys offered as further stop keys of continuous recording (decision 0081): (X11 key name, displayed name), as written to the `voice-stop-keys` file.
+/// Other key names written by hand or with `pinshuo config set` work too and are shown as they are. The voice key is not listed: it always stops.
+const STOP_KEY_CHOICES: [(&str, &str); 24] = [
+    ("Return", "回车"),
+    ("space", "空格"),
+    ("Tab", "Tab"),
+    ("Escape", "Esc"),
+    ("Control_R", "右 Ctrl"),
+    ("Shift_R", "右 Shift"),
+    ("Alt_R", "右 Alt"),
+    ("Menu", "菜单键"),
+    ("Insert", "Insert"),
+    ("Pause", "Pause"),
+    ("Scroll_Lock", "ScrollLock"),
+    ("F1", "F1"),
+    ("F2", "F2"),
+    ("F3", "F3"),
+    ("F4", "F4"),
+    ("F5", "F5"),
+    ("F6", "F6"),
+    ("F7", "F7"),
+    ("F8", "F8"),
+    ("F9", "F9"),
+    ("F10", "F10"),
+    ("F11", "F11"),
+    ("F12", "F12"),
+    ("F13", "F13"),
+];
+
 /// Shortcuts page: (group name, [(key id, key-cap text, name, description)]). In key-cap text `+` joins a key combination, and ` / ` separates interchangeable keys.
 /// Content is taken from the actual key handling in `frontends/core` (`voice.rs`, `pinyin.rs`).
 type ShortcutRow = (&'static str, &'static str, &'static str, &'static str);
@@ -554,7 +586,7 @@ const SHORTCUTS: &[(&str, &[ShortcutRow])] = &[
         "语音输入",
         &[
             ("voice_key", "右 Alt", "长按录音", "按住开始录音，松开后识别并上屏；很快点一下不算说话。默认是右 Alt，可以在「语音输入 · 采集」里换成别的键；换了以后下一次按键就生效，不用重启。环境变量 PINSHUO_VOICE_KEY 优先于这里的选择（它要重启输入法才变），键名写得不对就回到右 Alt。拼音组合中这个键不起作用。"),
-            ("voice_toggle", "Ctrl + 右 Alt", "短按录音", "点一下开始持续录音，停顿处自动上屏，再点一下结束；一直没有说话会超时结束（默认 30 秒）。密码框里暂停。"),
+            ("voice_toggle", "Ctrl + 右 Alt", "短按录音", "点一下开始持续录音，停顿处自动上屏，再点一下或按回车结束（停止键在「语音输入 · 采集」里增减）；一直没有说话会超时结束（默认 30 秒）。密码框里暂停。"),
             ("voice_cancel", "Esc", "取消这次语音输入", "长按录音时按下，放弃这一次，什么也不输入。"),
         ],
     ),
@@ -868,7 +900,7 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
         "语音键模式",
         Control::Choice,
         "",
-        "长按录音：按住语音键说话，松开后识别并上屏。短按录音：点一下开始持续录音，停顿处切句并自动选结果上屏，再点一下结束。两种模式下，Ctrl + 语音键都进入短按录音。下一次按键就生效。",
+        "长按录音：按住语音键说话，松开后识别并上屏。短按录音：点一下开始持续录音，停顿处切句并自动选结果上屏，再点一下或按停止键结束。两种模式下，Ctrl + 语音键都进入短按录音。下一次按键就生效。",
         "语音 模式 长按 短按 按住 松键 持续 连续 录音 切换 听写 hold toggle release continuous dictation mode",
     );
     key_mode.choices = choices(&KEY_MODE_CHOICES);
@@ -881,6 +913,20 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
         "语音 短按 松键 超时 倒计时 静音 无声 自动结束 持续 录音 timeout idle silence countdown",
     );
     idle_timeout.choices = choices(&IDLE_TIMEOUT_CHOICES);
+    let mut stop_keys = entry(
+        "stop_keys",
+        "短按录音停止键",
+        Control::Keys,
+        "",
+        "短按录音时，按这里任意一个键都结束录音，已经说的内容照常上屏，这个键不会再传给程序（回车不会把消息发出去）。语音键本身总是停止键；连它在内最多 10 个。带 Shift、Ctrl 等组合按下时不算。拼音组合中和密码框里不起作用。",
+        "语音 短按 持续 录音 停止 结束 按键 快捷键 回车 空格 stop key enter return finish",
+    );
+    stop_keys.choices = choices(&STOP_KEY_CHOICES);
+    stop_keys.extra = json!({
+        "max": MAX_STOP_KEYS,
+        "none": NO_KEYS,
+        "voiceKeys": VOICE_KEY_CHOICES.iter().map(|(value, label)| json!({ "value": value, "label": label })).collect::<Vec<_>>(),
+    });
 
     let hook_meta = |kind: &str, stage: &str, deadline: &str, egress: &str, text_kept: bool, resource: &str| {
         json!({ "hook": true, "kind": kind, "stage": stage, "deadline": deadline, "egress": egress, "textKept": text_kept, "resource": resource })
@@ -1294,7 +1340,7 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
             summary: "围绕同一条语音话语生命周期，查看 6 个阶段、6 个终态、各路钩子时限与是否离机，并直接调整设置。".into(),
             lifecycle: lifecycle_metadata(),
             groups: vec![
-                stage_group("captured", "采集 · Captured", vec![sc_voice_key, key_mode, idle_timeout, sound_start]),
+                stage_group("captured", "采集 · Captured", vec![sc_voice_key, key_mode, stop_keys, idle_timeout, sound_start]),
                 node_group("captured", "audio-retention", "音频留存", vec![tap_audio_retention]),
                 engines_group,
                 continuous_group,
@@ -1780,6 +1826,10 @@ impl Model {
             }
             "key_mode" => (settings::choice_word(base, "voice-key-mode", &["hold", "toggle"], "hold"), false),
             "idle_timeout" => (settings::choice_word(base, "voice-idle-timeout", &IDLE_TIMEOUT_CHOICES.map(|(n, _)| n), "30"), false),
+            "stop_keys" => {
+                let value = base.and_then(|dir| Store::new(dir).get(&VOICE_STOP_KEYS).ok()).map(|v| v.value);
+                (value.unwrap_or_else(|| VOICE_STOP_KEYS.default_value().to_owned()), false)
+            }
             "position" => {
                 let env = self.env_var("PINSHUO_VOICE_POSITION");
                 let from_env = env.and_then(settings::position_index).is_some();
@@ -2439,7 +2489,8 @@ impl Model {
         let valid = match entry.control {
             Control::Choice | Control::Themes | Control::Profiles => entry.choices.iter().any(|(v, _)| v == value),
             Control::Switch => value == "on" || value == "off",
-            Control::Text => true,
+            // The shared table checks the list when it is written.
+            Control::Text | Control::Keys => true,
             // Only shortcut rows with options (hold to talk) can be changed.
             Control::Shortcut => entry.choices.iter().any(|(v, _)| v == value),
             _ => false,
@@ -2541,6 +2592,13 @@ impl Model {
             "position" => self.write_file("voice-position", &format!("{value}\n")),
             "key_mode" => self.write_file("voice-key-mode", &format!("{value}\n")),
             "idle_timeout" => self.write_file("voice-idle-timeout", &format!("{value}\n")),
+            "stop_keys" => {
+                let Some(base) = &self.base else { return self.fail(key, "没有配置文件夹") };
+                match Store::new(base).set(&VOICE_STOP_KEYS, value) {
+                    Err(pinshuo_config::ConfigError::InvalidValue { .. }) => return self.refuse("连语音键在内最多 10 个停止键"),
+                    other => other.map(|_| ()).map_err(|e| e.to_string()),
+                }
+            }
             "suffix_enabled" | "suffix_text" | "suffix_blacklist" => {
                 let Some(base) = &self.base else { return self.fail(key, "没有配置文件夹") };
                 let store = Store::new(base);
@@ -3242,6 +3300,7 @@ mod tests {
                 Control::Profiles => assert_eq!(e.choices.len(), profiles::PROFILES.len(), "{}: one item per built-in profile", e.key),
                 // Only the "hold to talk" shortcut row has options (for changing the key); it is listed on two pages under two keys.
                 Control::Shortcut if e.key == "sc_voice_key" || e.key == "sc_voice_key_ref" => assert_eq!(e.choices.len(), VOICE_KEY_CHOICES.len(), "{}", e.key),
+                Control::Keys => assert_eq!(e.choices.len(), STOP_KEY_CHOICES.len(), "{}", e.key),
                 _ => assert!(e.choices.is_empty(), "{}", e.key),
             }
             assert!(matches!(e.preview, "" | "voice-size" | "voice-position"));
@@ -3693,6 +3752,7 @@ mod tests {
             ("position", "voice-position"),
             ("key_mode", "voice-key-mode"),
             ("idle_timeout", "voice-idle-timeout"),
+            ("stop_keys", "voice-stop-keys"),
             ("sound_style", "voice-sound-style"),
             ("sound_volume", "voice-sound-volume"),
             ("candidate_ui", "candidate-ui"),
@@ -4485,6 +4545,20 @@ mod tests {
         assert_eq!(model_in(dir.path(), &[]).value("candidate_ui"), Some("custom"));
         std::fs::write(dir.path().join("candidate-ui"), "system\n").unwrap();
         assert_eq!(model_in(dir.path(), &[]).value("candidate_ui"), Some("system"));
+    }
+
+    #[test]
+    fn stop_keys_are_written_as_a_list_of_at_most_nine_beside_the_voice_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        assert_eq!(m.value("stop_keys"), Some("Return"));
+        assert_eq!(m.set_value("stop_keys", "Return,space"), vec![Effect::Applied]);
+        assert_eq!(file(dir.path(), "voice-stop-keys").as_deref(), Some("Return,space\n"));
+        assert_eq!(m.set_value("stop_keys", "none"), vec![Effect::Applied]);
+        assert_eq!(m.value("stop_keys"), Some("none"));
+        m.set_value("stop_keys", "F1,F2,F3,F4,F5,F6,F7,F8,F9,F10");
+        assert!(m.failed() && m.notice().contains("10"), "{}", m.notice());
+        assert_eq!(file(dir.path(), "voice-stop-keys").as_deref(), Some("none\n"), "a refused list is not written");
     }
 
     #[test]

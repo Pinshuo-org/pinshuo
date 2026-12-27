@@ -43,6 +43,9 @@ pub enum Kind {
     Weights,
     /// A list of fixed times in the day: comma-separated `HH:MM` (local time), up to [`MAX_TIMES`]; the canonical form is ascending, de-duplicated and zero-padded. Empty means off.
     Times,
+    /// A list of key names (decision 0081): comma- or whitespace-separated X11 key names, at most [`MAX_STOP_KEYS`], de-duplicated, order kept; `Enter` is written as `Return`.
+    /// `none` means no key. No file (or an empty one) is the default, `Return`.
+    Keys,
     /// A colour theme (decision 0073): `system`, or the id of a built-in theme or of a file `<id>.json` in the theme folder of the config directory ([`crate::themes`]). Default `system`.
     /// [`Setting::normalize`] checks only the form of the id; [`Store::set`] also checks that the theme exists, and [`Store::get`] reads a theme that no longer exists as the default.
     Theme,
@@ -54,6 +57,9 @@ pub const MAX_WEIGHT: f64 = 10.0;
 
 /// Maximum number of times for `Kind::Times`. The Gateway also truncates to this number when reading (`gateway/src/restart.rs`).
 pub const MAX_TIMES: usize = 4;
+
+/// Maximum number of keys for `Kind::Keys`. The voice key always ends a continuous recording and is not listed, so there are ten stop keys in all (decision 0081).
+pub const MAX_STOP_KEYS: usize = 9;
 
 /// One setting.
 #[derive(Debug, Clone, Copy)]
@@ -93,6 +99,14 @@ pub const VOICE_IDLE_TIMEOUT: Setting = Setting {
         ignore_case: true,
     },
     summary: "Seconds of silence after which continuous recording ends by itself (off, 10, 15, 30, 60, 120, 300)",
+};
+
+/// The keys besides the voice key that end continuous recording (decision 0081).
+pub const VOICE_STOP_KEYS: Setting = Setting {
+    key: "voice-stop-keys",
+    env: None,
+    kind: Kind::Keys,
+    summary: "Keys besides the voice key that end continuous recording: comma-separated X11 key names (e.g. Return, space, F9), up to 9; none for the voice key only; Return includes the keypad's Enter (decision 0081)",
 };
 
 pub const VOICE_SUFFIX_ENABLED: Setting = Setting {
@@ -423,6 +437,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     VOICE_KEY_MODE,
     VOICE_IDLE_TIMEOUT,
+    VOICE_STOP_KEYS,
     Setting {
         key: "voice-size",
         env: Some("PINSHUO_VOICE_SIZE"),
@@ -679,6 +694,7 @@ impl Setting {
         match self.kind {
             Kind::Choice { default, .. } | Kind::Word { default } => default,
             Kind::Text | Kind::Apps | Kind::Line | Kind::Engines { .. } | Kind::Times | Kind::Weights => "",
+            Kind::Keys => "Return",
             Kind::Direction => translate::OFF,
             Kind::Directions => translate::DEFAULT_DIRECTIONS,
             Kind::Theme => themes::SYSTEM,
@@ -706,6 +722,7 @@ impl Setting {
             ),
             Kind::Weights => format!("engine=number pairs such as wanxiang=2,doubao=1 (number from {MIN_WEIGHT} to {MAX_WEIGHT}; each engine once)"),
             Kind::Times => format!("local time HH:MM, comma-separated, up to {MAX_TIMES} (e.g. 04:00,16:30)"),
+            Kind::Keys => format!("none, or up to {MAX_STOP_KEYS} X11 key names separated by commas, e.g. Return,space,F9"),
             Kind::Theme => format!(
                 "{}, a built-in theme ({}), or the id of a custom theme file <id>.json in the {} folder of the config directory",
                 themes::SYSTEM,
@@ -812,6 +829,17 @@ impl Setting {
                         value: times.join(","),
                         source: Source::File,
                     }
+                }
+            }
+            Kind::Keys => {
+                if first_word(text).is_some_and(|word| word.eq_ignore_ascii_case(NO_KEYS)) {
+                    return Effective { value: NO_KEYS.to_string(), source: Source::File };
+                }
+                let (keys, bad) = split_keys(text);
+                if keys.is_empty() {
+                    default(if bad.is_empty() { Source::Default } else { Source::InvalidFile })
+                } else {
+                    Effective { value: keys.join(","), source: Source::File }
                 }
             }
             Kind::Weights => {
@@ -923,6 +951,17 @@ impl Setting {
                     Ok(times.join(","))
                 }
             }
+            Kind::Keys => {
+                if input.trim().eq_ignore_ascii_case(NO_KEYS) {
+                    return Ok(NO_KEYS.to_string());
+                }
+                let (keys, invalid) = split_keys(input);
+                if keys.is_empty() || !invalid.is_empty() {
+                    Err(bad(self))
+                } else {
+                    Ok(keys.join(","))
+                }
+            }
             Kind::Weights => {
                 let (weights, invalid) = parse_weights(input);
                 if weights.is_empty() || !invalid.is_empty() {
@@ -941,6 +980,32 @@ impl Setting {
             }
         }
     }
+}
+
+/// The value of `Kind::Keys` that means no key.
+pub const NO_KEYS: &str = "none";
+
+/// Key list: returns the key names (de-duplicated, order kept, `Enter` written as `Return`) and the invalid items. A name is ASCII letters, digits and `_`, as X11 key names are;
+/// keys beyond [`MAX_STOP_KEYS`] count as invalid. Whether a name is a real key is only known to the frontend, which ignores one it cannot resolve.
+fn split_keys(text: &str) -> (Vec<String>, Vec<String>) {
+    let mut keys: Vec<String> = Vec::new();
+    let mut invalid = Vec::new();
+    for item in text.split(|c: char| c == ',' || c.is_whitespace()).filter(|i| !i.is_empty()) {
+        if !item.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || item.eq_ignore_ascii_case(NO_KEYS) {
+            invalid.push(item.to_string());
+            continue;
+        }
+        let name = if item.eq_ignore_ascii_case("enter") { "Return" } else { item };
+        if keys.iter().any(|seen| seen == name) {
+            continue;
+        }
+        if keys.len() < MAX_STOP_KEYS {
+            keys.push(name.to_string());
+        } else {
+            invalid.push(item.to_string());
+        }
+    }
+    (keys, invalid)
 }
 
 /// Splits a weights list: returns the valid `(engine, weight)` pairs (the first of a repeated engine, order kept) and the invalid items (a repeat counts as invalid).
@@ -1134,6 +1199,22 @@ mod tests {
 
     fn s(key: &str) -> &'static Setting {
         find(key).unwrap()
+    }
+
+    #[test]
+    fn stop_keys_are_a_short_list_of_key_names() {
+        let keys = VOICE_STOP_KEYS;
+        assert_eq!(keys.effective(None).value, "Return");
+        assert_eq!(keys.effective(Some("\n")).value, "Return");
+        assert_eq!(keys.effective(Some("none\n")).value, "none");
+        assert_eq!(keys.normalize("Enter, space F9,space").unwrap(), "Return,space,F9");
+        assert_eq!(keys.normalize("None").unwrap(), "none");
+        for bad in ["", "Ctrl+Return", "Return,none", "F1,F2,F3,F4,F5,F6,F7,F8,F9,F10"] {
+            assert!(keys.normalize(bad).is_err(), "{bad}");
+        }
+        assert_eq!(keys.normalize("F1,F2,F3,F4,F5,F6,F7,F8,F9").unwrap().split(',').count(), MAX_STOP_KEYS);
+        // A hand-written file with too many keys keeps the first ones.
+        assert_eq!(keys.effective(Some("F1 F2 F3 F4 F5 F6 F7 F8 F9 F10")).value.split(',').count(), MAX_STOP_KEYS);
     }
 
     #[test]

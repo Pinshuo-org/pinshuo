@@ -15,7 +15,7 @@ use glib::prelude::*;
 use glib::subclass::prelude::*;
 use pinshuo_frontend_core::card_view::CardView;
 use pinshuo_frontend_core::client::Client;
-use pinshuo_frontend_core::dictation::{toggle_mode, DictationController, KeyRoute, ToggleKey};
+use pinshuo_frontend_core::dictation::{stop_key_names, toggle_mode, DictationController, KeyRoute, StopKey, ToggleKey};
 use pinshuo_frontend_core::host::UiHost;
 use pinshuo_frontend_core::pinyin::{CardSink, PinyinController};
 use pinshuo_frontend_core::session::{GatewaySession, SessionTable, WarnFn};
@@ -57,6 +57,7 @@ thread_local! {
     static CONFIG: RefCell<Option<Rc<Config>>> = const { RefCell::new(None) };
     static VOICE_KEY: RefCell<Option<VoiceKeyState>> = const { RefCell::new(None) };
     static TOGGLE: RefCell<ToggleKey> = RefCell::new(ToggleKey::default());
+    static STOP: RefCell<StopKey> = RefCell::new(StopKey::default());
     /// Continuous recording (decision 0078): created by the first tap; one per process, so it outlives focus changes.
     static DICTATION: RefCell<Option<Rc<DictationController>>> = const { RefCell::new(None) };
 }
@@ -237,7 +238,8 @@ mod imp {
         /// - While the multi-engine choice card is open, the keyboard belongs to voice: lone modifier keys go back to the app; other keys are handled on press and swallowed on release.
         /// - Voice hotkey (default right Alt): press sends `SpeechPress`, release sends `SpeechRelease`; the result is committed through `SessionEvents`.
         /// - A tap of the voice key with Ctrl (or a plain tap when `voice-key-mode` is `toggle`, or while already dictating): continuous recording on or off (decision 0078).
-        /// - Esc while voice is in progress: cancel. While dictating, Esc goes to the application.
+        /// - While dictating, a stop key (`voice-stop-keys`, Return unless changed) ends it and is kept from the application (decision 0081).
+        /// - Esc while voice is in progress: cancel. While dictating, Esc goes to the application unless it is a stop key.
         /// - Everything else: the `pinshuo` engine hands it to pinyin (`PinyinController` dispatches); the `pinshuo-voice` engine always passes it through (returns false).
         fn process_key_event(&self, keyval: u32, _keycode: u32, state: u32) -> bool {
             let s = self.state();
@@ -281,8 +283,21 @@ mod imp {
                     }
                 }
             }
-            if let Some(dictation) = &dictation {
-                if !is_voice && !release && !is_modifier(keyval) {
+            if let Some(dictation) = dictation.as_ref().filter(|_| !is_voice) {
+                let route = STOP.with(|t| {
+                    t.borrow_mut().key(keyval, release, is_modifier(keyval), state & disallowed_modifiers_for_voice(keyval) != 0, || {
+                        dictation.takes_stop_keys() && stop_key_names().iter().any(|name| keyval_from_name(name) == keyval)
+                    })
+                });
+                match route {
+                    KeyRoute::NotMine => {}
+                    KeyRoute::Swallow => return true,
+                    KeyRoute::Toggle => {
+                        dictation.stop();
+                        return true;
+                    }
+                }
+                if !release && !is_modifier(keyval) {
                     dictation.note_key(keyval == ffi::IBUS_KEY_BACKSPACE);
                 }
             }
@@ -328,6 +343,7 @@ mod imp {
         fn focus_out(&self) {
             let s = self.state();
             TOGGLE.with(|t| t.borrow_mut().reset());
+            STOP.with(|t| t.borrow_mut().reset());
             if let Some(dictation) = dictation() {
                 dictation.blur(s.key);
             }

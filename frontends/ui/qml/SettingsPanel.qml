@@ -1253,6 +1253,7 @@ Window {
                                                                  : rowBox.modelData.control === "gallery" ? galleryRow
                                                                  : rowBox.modelData.control === "themeStore" ? themeStoreRow
                                                                  : rowBox.modelData.control === "deployment" ? deploymentRow
+                                                                 : rowBox.modelData.control === "keys" ? keysRow
                                                                  : rowBox.modelData.control === "shortcut" ? shortcutRow : infoRow
                                             }
                                         }
@@ -3078,6 +3079,97 @@ Window {
                         wrapMode: TextEdit.WrapAnywhere
                         Accessible.role: Accessible.StaticText
                         Accessible.name: inf.entry.label
+                    }
+                }
+            }
+        }
+    }
+
+    // The further stop keys of continuous recording: the voice key is always one and cannot be switched off; the others are chips, up to the limit.
+    Component {
+        id: keysRow
+        Item {
+            id: kr
+            readonly property var entry: parent.entryData
+            readonly property string value: backend.values[kr.entry.key] || ""
+            readonly property var picked: kr.value === "" || kr.value === kr.entry.extra.none ? [] : kr.value.split(",")
+            readonly property string voiceKey: backend.values["sc_voice_key"] || "Alt_R"
+            readonly property var others: kr.picked.filter(function (k) { return k !== kr.voiceKey })
+            readonly property bool full: kr.others.length >= kr.entry.extra.max
+            // the listed choices, then whatever else the file names, so that it can be switched off here
+            readonly property var chips: {
+                var known = kr.entry.choices.filter(function (c) { return c.value !== kr.voiceKey });
+                var names = kr.entry.choices.map(function (c) { return c.value });
+                return known.concat(kr.others.filter(function (k) { return names.indexOf(k) < 0 }).map(function (k) { return { value: k, label: k } }));
+            }
+            function voiceLabel() {
+                var found = kr.entry.extra.voiceKeys.filter(function (c) { return c.value === kr.voiceKey });
+                return found.length > 0 ? found[0].label : kr.voiceKey;
+            }
+            function toggle(name) {
+                var next = kr.picked.slice();
+                var at = next.indexOf(name);
+                if (at >= 0) next.splice(at, 1);
+                else if (!kr.full) next.push(name);
+                else return;
+                backend.setValue(kr.entry.key, next.length > 0 ? next.join(",") : kr.entry.extra.none);
+            }
+            implicitHeight: krBody.implicitHeight + 32
+            Column {
+                id: krBody
+                x: 18
+                y: 16
+                width: parent.width - 36
+                spacing: 10
+                Column {
+                    width: krBody.width
+                    spacing: 3
+                    Text { width: krBody.width; text: kr.entry.label; color: win.ink; font.pixelSize: 14; font.weight: Font.Medium }
+                    Text { width: krBody.width; text: kr.entry.desc; color: win.mute; font.pixelSize: 13; wrapMode: Text.Wrap }
+                }
+                Text { text: "已用 " + (kr.others.length + 1) + " / " + (kr.entry.extra.max + 1); color: win.mute; font.pixelSize: 13 }
+                Flow {
+                    width: krBody.width
+                    spacing: 6
+                    Rectangle {
+                        height: 28
+                        width: fixedText.implicitWidth + 22
+                        radius: 7
+                        color: win.ink
+                        opacity: 0.55
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: fixedText.text
+                        Text { id: fixedText; anchors.centerIn: parent; text: kr.voiceLabel() + "（语音键）"; color: win.paper; font.pixelSize: 13 }
+                    }
+                    Repeater {
+                        model: kr.chips
+                        delegate: Rectangle {
+                            id: keyChip
+                            required property var modelData
+                            readonly property bool on: kr.picked.indexOf(keyChip.modelData.value) >= 0
+                            readonly property bool usable: keyChip.on || !kr.full
+                            height: 28
+                            width: keyChipText.implicitWidth + 22
+                            radius: 7
+                            color: keyChip.on ? win.ink : win.paper
+                            border.width: 1
+                            border.color: keyChip.on || (keyChipArea.containsMouse && keyChip.usable) || keyChip.activeFocus ? win.ink : win.line
+                            opacity: keyChip.usable ? 1 : 0.4
+                            activeFocusOnTab: keyChip.usable
+                            Accessible.role: Accessible.CheckBox
+                            Accessible.name: kr.entry.label + " " + keyChip.modelData.label
+                            Accessible.checked: keyChip.on
+                            Keys.onSpacePressed: kr.toggle(keyChip.modelData.value)
+                            Keys.onReturnPressed: kr.toggle(keyChip.modelData.value)
+                            Text { id: keyChipText; anchors.centerIn: parent; text: keyChip.modelData.label; color: keyChip.on ? win.paper : win.ink; font.pixelSize: 13 }
+                            MouseArea {
+                                id: keyChipArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: keyChip.usable ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                onClicked: kr.toggle(keyChip.modelData.value)
+                            }
+                        }
                     }
                 }
             }

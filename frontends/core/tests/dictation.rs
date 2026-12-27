@@ -175,6 +175,27 @@ fn a_recording_the_gateway_ends_is_switched_off() {
 }
 
 #[test]
+fn stop_keys_apply_only_while_it_records_into_an_ordinary_field_with_no_pinyin() {
+    let r = Rig::new();
+    assert!(!r.dictation.takes_stop_keys(), "off");
+    r.dictation.stop();
+    assert!(!r.dictation.wanted(), "stopping never starts it");
+    r.start();
+    assert!(r.dictation.takes_stop_keys());
+    r.first.composing.set(true);
+    assert!(!r.dictation.takes_stop_keys(), "the key belongs to the composition");
+    r.first.composing.set(false);
+    r.first.field_kind.set(pb::InputFieldKind::Sensitive);
+    assert!(!r.dictation.takes_stop_keys(), "Return submits the password");
+    r.first.field_kind.set(pb::InputFieldKind::Unspecified);
+    push_speech_release_ok(&r.gw);
+    r.dictation.stop();
+    assert!(!r.dictation.wanted());
+    assert!(!r.dictation.takes_stop_keys());
+    assert_eq!(r.gw.calls_of("SpeechRelease").len(), 1);
+}
+
+#[test]
 fn it_is_refused_in_a_sensitive_field() {
     let r = Rig::new();
     r.first.field_kind.set(pb::InputFieldKind::Sensitive);

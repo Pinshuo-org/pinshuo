@@ -144,6 +144,31 @@ std::vector<Step> continuous() {
              }}};
 }
 
+// Stop keys (decision 0081): Return ends a continuous recording and is kept from the application; with no recording, or with Shift, it is the application's.
+std::vector<Step> stopKeys() {
+    static const fcitx::Key kCtrlAltR(FcitxKey_Alt_R, fcitx::KeyStates(fcitx::KeyState::Ctrl));
+    static const fcitx::Key kReturn(FcitxKey_Return);
+    static const fcitx::Key kShiftReturn(FcitxKey_Return, fcitx::KeyStates(fcitx::KeyState::Shift));
+    return {{0, [](Ctx &c) {
+                 check(!c.keyRaw(kReturn), "Return with no recording goes to the application");
+                 c.keyRaw(kReturn, true);
+                 c.keyRaw(kCtrlAltR);
+                 c.keyRaw(kCtrlAltR, true);
+             }},
+            {600, [](Ctx &c) {
+                 check(!c.keyRaw(kShiftReturn), "Shift+Return goes to the application");
+                 check(count(c.gwlog(), "SpeechRelease") == 0, "and does not end the recording");
+                 check(c.keyRaw(kReturn), "Return is taken");
+                 check(c.keyRaw(kReturn), "so is its repeat");
+                 check(c.keyRaw(kReturn, true), "and its release");
+             }},
+            {600, [](Ctx &c) {
+                 check(count(c.gwlog(), "SpeechRelease") == 1, "SpeechRelease reached the Gateway");
+                 check(c.rec.commits == std::vector<std::string>{"你好", "你好"}, "the last sentence is committed too");
+                 check(!c.keyRaw(kReturn), "afterwards Return is the application's again");
+             }}};
+}
+
 // The hotkey comes from the environment variable PINSHUO_VOICE_KEY (set per scenario in main).
 std::vector<Step> hotkeyEnv() {
     return {{0, [](Ctx &c) {
@@ -192,6 +217,7 @@ const std::vector<Scenario> kScenarios = {
     {"modifiers", modifiers, nullptr},        {"hotkey-env", hotkeyEnv, "Pause"},
     {"hotkey-invalid", hotkeyInvalid, "NoSuchKeyName"}, {"hotkey-live-change", hotkeyLiveChange, nullptr},
     {"privacy", privacy, nullptr},           {"continuous", continuous, nullptr},
+    {"stop-keys", stopKeys, nullptr},
 };
 } // namespace
 

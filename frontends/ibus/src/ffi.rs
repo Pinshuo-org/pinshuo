@@ -142,6 +142,7 @@ pub const IBUS_KEY_CONTROL_R: u32 = 0xffe4;
 pub const IBUS_KEY_SUPER_L: u32 = 0xffeb;
 pub const IBUS_KEY_SUPER_R: u32 = 0xffec;
 pub const IBUS_KEY_ESCAPE: u32 = 0xff1b;
+pub const IBUS_KEY_RETURN: u32 = 0xff0d;
 pub const IBUS_KEY_BACKSPACE: u32 = 0xff08;
 
 // ---------------------------------------------------------------------------
@@ -345,6 +346,7 @@ mod tests {
         assert_eq!(IBUS_KEY_SUPER_L, 65_515);
         assert_eq!(IBUS_KEY_SUPER_R, 65_516);
         assert_eq!(IBUS_KEY_ESCAPE, 65_307);
+        assert_eq!(IBUS_KEY_RETURN, 65_293);
     }
 
     #[test]

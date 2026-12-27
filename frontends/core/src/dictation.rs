@@ -4,6 +4,7 @@
 //! One [`DictationController`] per process, not per input context: it outlives focus changes. It has its own Gateway session, so pinyin typing in any input context is unaffected.
 //! Adapters tell it which input context has focus ([`DictationController::focus`], [`DictationController::blur`]) and route the voice key through [`ToggleKey`].
 //!
+//! - Besides the voice key, the keys of the setting `voice-stop-keys` end it (Return unless changed, decision 0081): adapters route them through [`StopKey`].
 //! - It ends by itself after the silence timeout (setting `voice-idle-timeout`, decision 0079): the countdown runs from the tap while nobody speaks, and speaking starts it over.
 //! - In a sensitive field the recording is stopped and nothing is committed; both resume when another field gets focus.
 //! - While pinyin is composing, recognised sentences wait and are committed after it, in order.
@@ -19,7 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pinshuo_chain::lifecycle::Outcome;
-use pinshuo_config::settings::{Store, VOICE_IDLE_TIMEOUT, VOICE_KEY_MODE};
+use pinshuo_config::settings::{Store, NO_KEYS, VOICE_IDLE_TIMEOUT, VOICE_KEY_MODE, VOICE_STOP_KEYS};
 use pinshuo_proto::client::session_event::Event;
 use pinshuo_proto::client::{ClientErrorCode, EngineRecord, InputFieldKind, SessionEvent, SpeechLane, SpeechPhase};
 use pinshuo_proto::ui::{DictationState, VoiceOutcome};
@@ -62,6 +63,16 @@ fn idle_timeout() -> Option<Duration> {
 // ---------------------------------------------------------------------------
 // The voice key
 // ---------------------------------------------------------------------------
+
+/// The keys besides the voice key that end continuous recording (setting `voice-stop-keys`), as X11 key names; `Return` brings the keypad's `KP_Enter` with it.
+pub fn stop_key_names() -> Vec<String> {
+    let value = Store::from_env().ok().and_then(|store| store.get(&VOICE_STOP_KEYS).ok()).map_or_else(|| VOICE_STOP_KEYS.default_value().to_string(), |value| value.value);
+    let mut names: Vec<String> = value.split(',').filter(|name| *name != NO_KEYS).map(str::to_string).collect();
+    if names.iter().any(|name| name == "Return") {
+        names.push("KP_Enter".to_string());
+    }
+    names
+}
 
 /// What to do with one key event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +117,49 @@ impl ToggleKey {
         self.down = true;
         self.armed = true;
         KeyRoute::Swallow
+    }
+
+    /// The release may never arrive (focus moved while the key was down): forget the press.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// Recognises one of the other stop keys (decision 0081). An ordinary key counts when it is pressed; its repeats and its release are kept from the application too, so
+/// holding Return does not send the message that is still being recognised. A modifier counts as a tap, like the voice key, so that typing capitals with a Shift that
+/// is a stop key does not end the recording.
+#[derive(Debug, Default)]
+pub struct StopKey {
+    down: Option<u32>,
+    /// `down` is a modifier and no other key has been pressed since.
+    armed: bool,
+}
+
+impl StopKey {
+    /// `modifier`: `sym` is a modifier key. `modified`: another modifier is held, which leaves the key to the application (Shift+Return, Ctrl+Return).
+    /// `stops`: whether pressing `sym` now ends the recording. [`KeyRoute::Toggle`] means: end it.
+    pub fn key(&mut self, sym: u32, release: bool, modifier: bool, modified: bool, stops: impl FnOnce() -> bool) -> KeyRoute {
+        if release {
+            if self.down != Some(sym) {
+                return KeyRoute::NotMine;
+            }
+            self.down = None;
+            return if std::mem::take(&mut self.armed) { KeyRoute::Toggle } else { KeyRoute::Swallow };
+        }
+        if self.down == Some(sym) {
+            return KeyRoute::Swallow; // auto-repeat
+        }
+        self.armed = false;
+        if modified || !stops() {
+            return KeyRoute::NotMine;
+        }
+        self.down = Some(sym);
+        self.armed = modifier;
+        if modifier {
+            KeyRoute::Swallow
+        } else {
+            KeyRoute::Toggle
+        }
     }
 
     /// The release may never arrive (focus moved while the key was down): forget the press.
@@ -237,6 +291,8 @@ struct Inner {
     spoke: Cell<bool>,
     /// Text of this dictation went into a field, so the panel closes as "entered"; otherwise it just goes away.
     inserted: Cell<bool>,
+    /// Return is among the stop keys, so the panel says so; read when the dictation was switched on.
+    return_stops: Cell<bool>,
     /// Since when the recording is over and text is still held.
     stuck_since: Cell<Option<Instant>>,
     /// The last committed sentence while a Backspace would still count as undoing it.
@@ -303,6 +359,7 @@ impl DictationController {
                 held: RefCell::new(VecDeque::new()),
                 spoke: Cell::new(false),
                 inserted: Cell::new(false),
+                return_stops: Cell::new(false),
                 stuck_since: Cell::new(None),
                 watching: Cell::new(None),
                 hint: RefCell::new(None),
@@ -330,6 +387,19 @@ impl DictationController {
     /// A tap of the voice key: starts dictation, or ends it.
     pub fn toggle(&self) {
         self.inner.toggle();
+    }
+
+    /// Ends the dictation like a tap, keeping what was said; does nothing when it is off.
+    pub fn stop(&self) {
+        if self.inner.wanted.get() {
+            self.inner.toggle();
+        }
+    }
+
+    /// Whether a stop key other than the voice key ends the dictation right now: it is on, the focused field is not one it is paused for (Return there submits a password),
+    /// and no pinyin is being composed (the key belongs to the composition).
+    pub fn takes_stop_keys(&self) -> bool {
+        self.inner.wanted.get() && self.inner.sensitive() != Some(true) && !self.inner.focused.pinyin_composing()
     }
 
     /// Dictation is on as far as the user is concerned: the next tap ends it.
@@ -412,6 +482,7 @@ impl Inner {
             self.hint.borrow_mut().take();
             self.inserted.set(false);
             self.idle_timeout.set(idle_timeout());
+            self.return_stops.set(stop_key_names().iter().any(|name| name == "Return"));
             self.idle_deadline.set(None);
             self.wanted.set(true);
         }
@@ -662,6 +733,7 @@ impl Inner {
             _ if !draft.is_empty() => draft.clone(),
             _ if recognizing => "正在识别...".to_string(),
             DictationState::Hearing => "正在聆听...".to_string(),
+            _ if self.return_stops.get() => "语音待命中，按语音键或回车结束".to_string(),
             _ => "语音待命中，按语音键结束".to_string(),
         };
         let lanes = self.lanes.borrow();
@@ -872,6 +944,28 @@ mod tests {
         assert_eq!(key.key(true, false, false, false, || true), KeyRoute::Swallow);
         assert_eq!(key.key(true, true, false, false, || true), KeyRoute::Toggle);
         assert_eq!(key.key(true, false, true, true, || true), KeyRoute::NotMine, "Shift or Super held");
+    }
+
+    #[test]
+    fn an_ordinary_stop_key_ends_on_press_and_keeps_its_repeats_and_release() {
+        let mut key = StopKey::default();
+        assert_eq!(key.key(0xff0d, false, false, false, || true), KeyRoute::Toggle);
+        assert_eq!(key.key(0xff0d, false, false, false, || false), KeyRoute::Swallow, "auto-repeat after the recording ended");
+        assert_eq!(key.key(0xff0d, true, false, false, || false), KeyRoute::Swallow);
+        assert_eq!(key.key(0xff0d, false, false, false, || false), KeyRoute::NotMine, "off: Return is the application's");
+        assert_eq!(key.key(0xff0d, true, false, false, || false), KeyRoute::NotMine);
+        assert_eq!(key.key(0xff0d, false, false, true, || true), KeyRoute::NotMine, "Shift+Return");
+    }
+
+    #[test]
+    fn a_modifier_stop_key_counts_only_as_a_tap() {
+        let mut key = StopKey::default();
+        assert_eq!(key.key(0xffe2, false, true, false, || true), KeyRoute::Swallow);
+        assert_eq!(key.key(0xffe2, true, true, false, || true), KeyRoute::Toggle);
+
+        assert_eq!(key.key(0xffe2, false, true, false, || true), KeyRoute::Swallow);
+        assert_eq!(key.key(0x41, false, false, true, || false), KeyRoute::NotMine, "a capital letter");
+        assert_eq!(key.key(0xffe2, true, true, false, || true), KeyRoute::Swallow);
     }
 
     #[test]
