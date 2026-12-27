@@ -53,13 +53,14 @@ use std::sync::{Mutex, OnceLock};
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
 use cxx_qt_lib::QString;
 use pinshuo_config::settings::{
-    Store, ENGINE_RESTART_ENGINES, ENGINE_RESTART_TIMES, TAP_AUDIO_RETENTION, TAP_DECISION_LOG, TAP_EVAL_CORPUS, TAP_OUTCOME_STATS, VOICE_POSTPROCESS, VOICE_POSTPROCESS_FILLERS,
+    AUDIO_INPUT_DEVICE, Store, ENGINE_RESTART_ENGINES, ENGINE_RESTART_TIMES, TAP_AUDIO_RETENTION, TAP_DECISION_LOG, TAP_EVAL_CORPUS, TAP_OUTCOME_STATS, VOICE_POSTPROCESS, VOICE_POSTPROCESS_FILLERS,
     VOICE_POSTPROCESS_NUMBERS, VOICE_POSTPROCESS_SPACING, VOICE_SUFFIX_BLACKLIST, VOICE_SUFFIX_ENABLED, VOICE_SUFFIX_TEXT, VOICE_TRANSLATE, VOICE_TRANSLATE_AZURE_KEY, VOICE_TRANSLATE_AZURE_REGION, VOICE_TRANSLATE_DIRECTIONS,
     VOICE_TRANSLATE_AZURE_ENDPOINT, VOICE_TRANSLATE_ENABLED, VOICE_TRANSLATE_GOOGLE_ENDPOINT, VOICE_TRANSLATE_PROVIDER, MAX_STOP_KEYS, NO_KEYS, VOICE_STOP_KEYS,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::audio_devices;
 use crate::deployment_panel;
 use crate::engines;
 use crate::gallery_panel;
@@ -229,6 +230,8 @@ pub enum Control {
     /// How the Gateway and the Wanxiang backend run (decision 0076, Linux only): the current mode and a button that opens a terminal switching to the other.
     /// The value is JSON text (`deployment_panel::State::json`).
     Deployment,
+    /// The microphone (decision 0083, Linux only): one row per capture device, "follow the system" first. The value is JSON text (`audio_devices::value`).
+    Devices,
 }
 
 impl Control {
@@ -247,6 +250,7 @@ impl Control {
             Control::Gallery => "gallery",
             Control::ThemeStore => "themeStore",
             Control::Deployment => "deployment",
+            Control::Devices => "devices",
         }
     }
 }
@@ -1333,6 +1337,19 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
     terms_group.node = "vocab";
     terms_group.title = "语音术语".into();
 
+    let mut captured_entries = vec![sc_voice_key, key_mode, stop_keys, idle_timeout, sound_start];
+    // Decision 0083: devices are read with `pactl`, which only Linux has.
+    if cfg!(target_os = "linux") {
+        captured_entries.insert(0, entry(
+            audio_devices::KEY,
+            "麦克风",
+            Control::Devices,
+            "",
+            "语音输入从哪个麦克风录音，对所有语音引擎都生效，下一次录音起用。选中的设备拔掉时用系统默认麦克风。",
+            "麦克风 话筒 音频输入 输入设备 录音设备 声卡 耳机 默认 microphone mic audio input device pulseaudio pipewire",
+        ));
+    }
+
     vec![
         Page {
             id: "lifecycle",
@@ -1340,7 +1357,7 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
             summary: "围绕同一条语音话语生命周期，查看 6 个阶段、6 个终态、各路钩子时限与是否离机，并直接调整设置。".into(),
             lifecycle: lifecycle_metadata(),
             groups: vec![
-                stage_group("captured", "采集 · Captured", vec![sc_voice_key, key_mode, stop_keys, idle_timeout, sound_start]),
+                stage_group("captured", "采集 · Captured", captured_entries),
                 node_group("captured", "audio-retention", "音频留存", vec![tap_audio_retention]),
                 engines_group,
                 continuous_group,
@@ -1601,6 +1618,8 @@ pub struct Model {
     deployment_paths: Option<deployment_panel::Paths>,
     /// The mode a terminal was opened for in this run of the panel (the row then says the switch is running there).
     deployment_launched: Option<deployment_panel::Mode>,
+    /// How the capture devices are read for the microphone row (decision 0083); `None` (tests) lists none.
+    audio_detect: Option<fn() -> audio_devices::Devices>,
     /// Latest Gateway-side lifecycle hook configuration/active state (`None` when Gateway is offline or older).
     hooks_status: Option<pinshuo_proto::client::LifecycleHooksStatus>,
     values: BTreeMap<String, String>,
@@ -1636,6 +1655,7 @@ impl Model {
             theme_store: theme_store_panel::Store::default(),
             deployment_paths: None,
             deployment_launched: None,
+            audio_detect: None,
             hooks_status: None,
             values: BTreeMap::new(),
             overrides: BTreeMap::new(),
@@ -1929,6 +1949,11 @@ impl Model {
             "gallery" => (self.gallery_value().to_string(), false),
             theme_store_panel::KEY => (self.theme_store_value().to_string(), false),
             deployment_panel::KEY => (self.deployment_value().to_string(), false),
+            audio_devices::KEY => {
+                let selected = base.and_then(|dir| Store::new(dir).get(&AUDIO_INPUT_DEVICE).ok()).map(|v| v.value);
+                let devices = self.audio_detect.map(|detect| detect()).unwrap_or_default();
+                (audio_devices::value(&devices, selected.as_deref().unwrap_or(AUDIO_INPUT_DEVICE.default_value())).to_string(), false)
+            }
             key if shaping_setting(key).is_some() => {
                 let setting = shaping_setting(key).expect("checked");
                 let value = base.and_then(|dir| Store::new(dir).get(&setting).ok()).map(|v| v.value);
@@ -2437,6 +2462,12 @@ impl Model {
         (vec![Effect::Applied], changed)
     }
 
+    /// Read the microphone row's devices with `detect`.
+    pub fn set_audio_detect(&mut self, detect: fn() -> audio_devices::Devices) {
+        self.audio_detect = Some(detect);
+        self.reload();
+    }
+
     /// Point the deployment row at the install script's paths (`None`: no home directory, or snapshot mode without them) and reread the values.
     pub fn set_deployment_paths(&mut self, paths: Option<deployment_panel::Paths>) {
         self.deployment_paths = paths;
@@ -2493,6 +2524,8 @@ impl Model {
             Control::Text | Control::Keys => true,
             // Only shortcut rows with options (hold to talk) can be changed.
             Control::Shortcut => entry.choices.iter().any(|(v, _)| v == value),
+            // Any single word: the shared table checks it when it is written.
+            Control::Devices => true,
             _ => false,
         };
         if !valid {
@@ -2532,6 +2565,14 @@ impl Model {
                         Some(s) if !s.settings_dir_configured => "已保存；Gateway 未挂载 settings_dir，暂不会生效",
                         Some(_) => "已保存，约 5 秒内生效",
                     });
+                }
+                result.map_err(|e| e.to_string())
+            }
+            audio_devices::KEY => {
+                let Some(base) = &self.base else { return self.fail(key, "没有配置文件夹") };
+                let result = Store::new(base).set(&AUDIO_INPUT_DEVICE, value).map(|_| ());
+                if result.is_ok() {
+                    custom_notice = Some("已保存，下一次录音生效");
                 }
                 result.map_err(|e| e.to_string())
             }
@@ -2688,7 +2729,13 @@ impl Model {
             Ok(()) => {
                 self.notice = custom_notice.unwrap_or("已保存").into();
                 self.failed = false;
-                if !self.overrides.contains_key(key) {
+                if key == audio_devices::KEY {
+                    // The row's value is the device list with the choice in it, not the bare name: read it again.
+                    if let Some(entry) = self.entries.iter().find(|e| e.key == key).cloned() {
+                        let (value, _) = self.load(&entry);
+                        self.values.insert(entry.key, value);
+                    }
+                } else if !self.overrides.contains_key(key) {
                     // For items overridden by an environment variable, the effective value is still the variable's.
                     self.values.insert(key.to_owned(), value.to_owned());
                     // The same setting is listed twice (hold to talk on the shortcuts page and on lifecycle -> Captured; a tap on the voice and the pinyin lifecycle); keep the other copy in step without waiting for a reload.
@@ -2825,6 +2872,10 @@ impl Default for SettingsBridgeRust {
             None => pinshuo_config::gallery::images_dir(),
         });
         // The install script's copy and config (decision 0076): snapshot mode looks inside the snapshot directory, so the row shows no switch unless a test puts them there.
+        // Decision 0083: snapshot mode reads no real devices, so the pictures do not depend on the machine.
+        if snapshot.is_none() {
+            model.set_audio_detect(audio_devices::detect);
+        }
         model.set_deployment_paths(match &snapshot {
             Some(dir) => deployment_panel::Paths::resolve(Some(&dir.join("home")), None, None),
             None => deployment_panel::Paths::from_env(),
@@ -4352,6 +4403,25 @@ mod tests {
         // Empty = off: delete the file.
         assert_eq!(again.set_value("restart_times", "  "), [Effect::Applied]);
         assert!(file(dir.path(), "engine-restart-times").is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn choosing_a_microphone_writes_the_source_name() {
+        fn detect() -> audio_devices::Devices {
+            audio_devices::Devices { list: vec![audio_devices::Device { name: "alsa_input.usb-mic".into(), description: "USB Microphone".into() }], default: String::new() }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        m.set_audio_detect(detect);
+        assert_eq!(m.set_value(audio_devices::KEY, "alsa_input.usb-mic"), vec![Effect::Applied]);
+        assert_eq!(file(dir.path(), "audio-input-device").as_deref(), Some("alsa_input.usb-mic\n"));
+        let value: Value = serde_json::from_str(m.value(audio_devices::KEY).unwrap()).unwrap();
+        assert_eq!(value["selected"], "alsa_input.usb-mic");
+        assert_eq!(value["devices"].as_array().unwrap().len(), 2);
+        m.set_value(audio_devices::KEY, "two words");
+        assert!(m.failed());
+        assert_eq!(file(dir.path(), "audio-input-device").as_deref(), Some("alsa_input.usb-mic\n"));
     }
 
     #[test]

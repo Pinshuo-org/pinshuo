@@ -47,6 +47,8 @@ const END_SENT_LIMIT: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone)]
 pub(crate) struct AudioConfig {
     pub command: Vec<String>,
+    /// The chosen microphone (decision 0083), passed to the capture command as `PULSE_SOURCE`; `None` leaves the system default.
+    pub device: Option<String>,
     pub max_bytes: usize,
     /// How many bytes at the start of a segment are replaced by silence (`speech_audio_lead_in_ms`): the start prompt sound plays during this time and must not be recorded.
     pub lead_in_bytes: usize,
@@ -58,6 +60,7 @@ impl AudioConfig {
     pub(crate) fn from_gateway(section: &crate::config::GatewaySection) -> Self {
         Self {
             command: section.speech_audio_command.clone(),
+            device: section.audio_input_device_now(),
             max_bytes: section.speech_audio_max_secs as usize * BYTES_PER_SECOND,
             // Whole samples only.
             lead_in_bytes: (section.speech_audio_lead_in_ms as usize * BYTES_PER_SECOND / 1000) & !1,
@@ -223,7 +226,12 @@ impl Capture {
             .command
             .split_first()
             .ok_or_else(|| "no capture command configured".to_string())?;
-        let mut child = Command::new(program)
+        let mut command = Command::new(program);
+        if let Some(device) = &config.device {
+            // libpulse clients such as `parec` record from this source; if it is not there (unplugged), the sound server gives the system default instead.
+            command.env("PULSE_SOURCE", device);
+        }
+        let mut child = command
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -674,11 +682,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_chosen_microphone_reaches_the_capture_command() {
+        let config = AudioConfig {
+            command: vec!["sh".into(), "-c".into(), r#"printf %s "$PULSE_SOURCE"; exec sleep 30"#.into()],
+            device: Some("mic-one!".into()),
+            max_bytes: 1 << 20,
+            lead_in_bytes: 0,
+            retain: None,
+        };
+        let capture = Capture::start(&config).unwrap();
+        for _ in 0..200 {
+            if capture.buffer.total() >= 8 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(capture.buffer.read(0, 64), Read::Chunk { offset: 0, pcm: b"mic-one!".to_vec() });
+    }
+
+    #[tokio::test]
     async fn the_capture_command_feeds_the_buffer_and_stops_on_request() {
         // After writing 6400 bytes, exec into sleep, keeping the pipe open until stopped.
         let config = AudioConfig {
             command: vec!["sh".into(), "-c".into(), "head -c 6400 /dev/zero; exec sleep 30".into()],
             max_bytes: 1 << 20,
+            device: None,
             lead_in_bytes: 0,
             retain: None,
         };
@@ -709,6 +737,7 @@ mod tests {
         let config = AudioConfig {
             command: vec!["sh".into(), "-c".into(), "head -c 32000 /dev/zero; exec sleep 30".into()],
             max_bytes: 1 << 20,
+            device: None,
             lead_in_bytes: 0,
             retain,
         };
@@ -740,6 +769,7 @@ mod tests {
         let config = AudioConfig {
             command: vec!["sh".into(), "-c".into(), "exec sleep 30".into()],
             max_bytes: 1 << 20,
+            device: None,
             lead_in_bytes: 0,
             retain: None,
         };
@@ -752,6 +782,7 @@ mod tests {
         let config = AudioConfig {
             command: vec!["/nonexistent/pinshuo-capture".into()],
             max_bytes: 1 << 20,
+            device: None,
             lead_in_bytes: 0,
             retain: None,
         };
@@ -763,6 +794,7 @@ mod tests {
         // 0.1 s of loud samples (0x7f7f) with a 0.05 s (1600-byte) lead-in: the first 1600 bytes become zero, the rest is untouched, the total is unchanged.
         let config = AudioConfig {
             command: vec!["sh".into(), "-c".into(), "head -c 3200 /dev/zero | tr '\\000' '\\177'; exec sleep 30".into()],
+            device: None,
             max_bytes: 1 << 20,
             lead_in_bytes: 1600,
             retain: None,

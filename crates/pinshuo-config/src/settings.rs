@@ -249,6 +249,17 @@ pub const VOICE_TRANSLATE_AZURE_REGION: Setting = Setting {
     summary: "Azure Translator only: the region of the resource, e.g. westus2; absent defers to gateway.toml or PINSHUO_TRANSLATE_AZURE_REGION (decision 0069)",
 };
 
+/// The value of [`AUDIO_INPUT_DEVICE`] that follows the system default microphone.
+pub const AUDIO_INPUT_DEFAULT: &str = "default";
+
+/// The microphone the Gateway records from (decision 0083): [`AUDIO_INPUT_DEFAULT`], or a PulseAudio source name.
+pub const AUDIO_INPUT_DEVICE: Setting = Setting {
+    key: "audio-input-device",
+    env: None,
+    kind: Kind::Word { default: AUDIO_INPUT_DEFAULT },
+    summary: "The microphone for voice input: default (follow the system) or a source name from `pactl list short sources`; used from the next recording (decision 0083)",
+};
+
 pub const VOICE_TRANSLATE_AZURE_KEY: Setting = Setting {
     key: "voice-translate-azure-key",
     env: None,
@@ -611,6 +622,7 @@ pub const SETTINGS: &[Setting] = &[
     VOICE_TRANSLATE_GOOGLE_ENDPOINT,
     VOICE_TRANSLATE_AZURE_REGION,
     VOICE_TRANSLATE_AZURE_KEY,
+    AUDIO_INPUT_DEVICE,
     TAP_DECISION_LOG,
     TAP_AUDIO_RETENTION,
     TAP_EVAL_CORPUS,

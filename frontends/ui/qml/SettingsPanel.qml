@@ -1253,6 +1253,7 @@ Window {
                                                                  : rowBox.modelData.control === "gallery" ? galleryRow
                                                                  : rowBox.modelData.control === "themeStore" ? themeStoreRow
                                                                  : rowBox.modelData.control === "deployment" ? deploymentRow
+                                                                 : rowBox.modelData.control === "devices" ? devicesRow
                                                                  : rowBox.modelData.control === "keys" ? keysRow
                                                                  : rowBox.modelData.control === "shortcut" ? shortcutRow : infoRow
                                             }
@@ -2294,6 +2295,83 @@ Window {
     // How the Gateway and the Wanxiang backend run (decision 0076, src/deployment_panel.rs): the mode the install script recorded and one button that opens a
     // terminal running `pinshuo-install install --mode <other> --with-ui` (the bridge spawns it; sudo asks for the password there). The panel does not follow the run:
     // the row is reread each time the window opens. Without the install script's copy there is no button, only why, and the command stays selectable to copy.
+    Component {
+        id: devicesRow
+        Item {
+            id: dv
+            readonly property var entry: parent.entryData
+            readonly property var data_: JSON.parse(backend.values[dv.entry.key] || "{}")
+            implicitHeight: dvBody.implicitHeight + 32
+
+            Column {
+                id: dvBody
+                x: 18
+                y: 16
+                width: parent.width - 36
+                spacing: 10
+
+                Column {
+                    width: dvBody.width
+                    spacing: 3
+                    Text { width: parent.width; text: dv.entry.label; color: win.ink; font.pixelSize: 14; font.weight: Font.Medium }
+                    Text { width: parent.width; text: dv.entry.desc; color: win.mute; font.pixelSize: 13; wrapMode: Text.Wrap }
+                }
+
+                Column {
+                    width: dvBody.width
+                    spacing: 6
+                    Repeater {
+                        model: dv.data_.devices || []
+                        delegate: Rectangle {
+                            id: dev
+                            required property var modelData
+                            readonly property bool chosen: dv.data_.selected === dev.modelData.value
+                            width: dvBody.width
+                            height: names.implicitHeight + 16
+                            radius: 10
+                            color: win.paper
+                            border.width: dev.chosen || dev.activeFocus ? 2 : 1
+                            border.color: dev.chosen || dev.activeFocus ? win.ink : win.line
+                            activeFocusOnTab: true
+                            Accessible.role: Accessible.RadioButton
+                            Accessible.name: dev.modelData.label
+                            Accessible.checked: dev.chosen
+                            function pick() { backend.setValue(dv.entry.key, dev.modelData.value); }
+                            Keys.onSpacePressed: dev.pick()
+                            Keys.onReturnPressed: dev.pick()
+
+                            Rectangle {
+                                x: 12
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 14
+                                height: 14
+                                radius: 7
+                                color: "transparent"
+                                border.width: 1
+                                border.color: win.ink
+                                Rectangle { anchors.centerIn: parent; width: 8; height: 8; radius: 4; color: win.ink; visible: dev.chosen }
+                            }
+                            Column {
+                                id: names
+                                x: 36
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width - 48
+                                spacing: 2
+                                Text { width: parent.width; text: dev.modelData.label; color: win.ink; font.pixelSize: 14; wrapMode: Text.Wrap }
+                                Text { width: parent.width; visible: text !== ""; text: dev.modelData.note; color: win.mute; font.pixelSize: 13; wrapMode: Text.Wrap }
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: dev.pick()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     Component {
         id: deploymentRow
         Item {

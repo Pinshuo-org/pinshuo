@@ -346,6 +346,7 @@ pub(crate) const PINYIN_LEXICON_FILE: &str = "pinyin-lexicon";
 pub(crate) const PINYIN_LEXICON_INJECT_FILE: &str = "pinyin-lexicon-inject";
 pub(crate) const PINYIN_LEXICON_CORRECT_FILE: &str = "pinyin-lexicon-correct";
 pub(crate) const PINYIN_CONTEXT_RERANK_FILE: &str = "pinyin-context-rerank";
+pub(crate) const AUDIO_INPUT_DEVICE_FILE: &str = "audio-input-device";
 pub(crate) const TAP_DECISION_LOG_FILE: &str = "tap-decision-log";
 pub(crate) const TAP_AUDIO_RETENTION_FILE: &str = "tap-audio-retention";
 pub(crate) const TAP_EVAL_CORPUS_FILE: &str = "tap-eval-corpus";
@@ -377,6 +378,12 @@ impl GatewaySection {
         let text = std::fs::read_to_string(dir.join(key)).ok()?;
         let line = text.lines().next().unwrap_or("").trim();
         (!line.is_empty()).then(|| line.to_string())
+    }
+
+    /// The microphone chosen on the settings page (decision 0083), read for each recording. `None` follows the system default: no file, `default`, or not a single word.
+    pub(crate) fn audio_input_device_now(&self) -> Option<String> {
+        self.read_line(AUDIO_INPUT_DEVICE_FILE)
+            .filter(|name| name != "default" && !name.contains(char::is_whitespace))
     }
 
     /// The translation settings in force now (decision 0069): the files the settings page writes into `settings_dir` win over `[gateway]`, and an absent or unreadable file defers to it. Read on every call,
