@@ -82,3 +82,4 @@ Each record contains: context, decision, and consequences (including what was gi
 | [0079](0079-continuous-recording-silence-timeout.md) | Continuous recording ends after a silence timeout (`voice-idle-timeout`, default 30 s), shown as a countdown ring in the voice panel |
 | [0080](0080-continuous-recording-own-engines.md) | Continuous recording can use its own speech engines (`speech-engines-continuous`); unset, it follows `speech-engines` (Accepted) |
 | [0081](0081-continuous-recording-stop-keys.md) | More keys end a continuous recording (`voice-stop-keys`, default Return, at most ten counting the voice key); a stop key is kept from the application (Accepted) |
+| [0082](0082-recording-marker.md) | The audio retention store holds an empty `.recording` file while something is being recorded, so a reader can react before the audio is written (Accepted) |

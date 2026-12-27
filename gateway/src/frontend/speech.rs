@@ -729,7 +729,12 @@ async fn recognize(core: Arc<Core>, session: Arc<Session>, gen: u64, link: Link)
 pub(crate) fn start_audio(core: &Core) -> Option<SegmentAudio> {
     let config = AudioConfig::from_gateway(&core.gateway.config().gateway);
     match SegmentAudio::start(&config) {
-        Ok(audio) => Some(audio),
+        Ok(audio) => {
+            if taps::retention_enabled(core) {
+                audio.mark_recording();
+            }
+            Some(audio)
+        }
         Err(reason) => {
             eprintln!("pinshuo-gateway: speech audio capture unavailable: {reason}");
             None

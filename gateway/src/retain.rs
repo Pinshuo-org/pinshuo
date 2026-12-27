@@ -7,6 +7,7 @@
 //! - Like the export buffer, it never slows input down: [`submit`] only spawns a task, at most [`MAX_ENCODERS`] encoders run at once, and when they are all busy or anything fails the audio is
 //!   dropped with a log line that has no audio and no text in it.
 //! - Directories are 0700, files 0600. A file appears only complete (written as `.part`, then renamed). The store is pruned by age and by total size after each write.
+//! - While an utterance is being recorded, an empty `<yyyy-mm-dd>/<id>.recording` stands in the store ([`Marker`], decision 0082), so a tool reading the store can react before the audio is written.
 
 use std::collections::hash_map::RandomState;
 use std::fs;
@@ -34,7 +35,7 @@ static ENCODERS: Semaphore = Semaphore::const_new(MAX_ENCODERS);
 /// Upper limit for one encoding. The encoder is killed after it.
 const ENCODE_LIMIT: Duration = Duration::from_secs(30);
 
-/// A `.part` file older than this was left by a crash and is deleted when pruning.
+/// A `.part` or `.recording` file older than this was left by a crash and is deleted when pruning.
 const STALE_PART: Duration = Duration::from_secs(3600);
 
 /// Retention settings, from `[gateway] speech_audio_retain_*`.
@@ -90,6 +91,35 @@ impl Utterance {
             ),
             day: format!("{year:04}-{month:02}-{day:02}"),
         }
+    }
+}
+
+/// An empty `<dir>/<yyyy-mm-dd>/<id>.recording`, 0600: "something is being recorded now" (decision 0082). It holds nothing, and is removed when this is dropped.
+#[derive(Debug)]
+pub(crate) struct Marker(PathBuf);
+
+impl Marker {
+    /// `None` when it cannot be written: the recording goes on unmarked. It runs on the press path, so it only creates two directories and one empty file.
+    pub(crate) fn create(config: &RetainConfig, utterance: &Utterance) -> Option<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let day_dir = config.dir.join(&utterance.day);
+        let path = day_dir.join(format!("{}.recording", utterance.id));
+        let made = private_dir(&config.dir)
+            .and_then(|()| private_dir(&day_dir))
+            .and_then(|()| fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path));
+        match made {
+            Ok(_) => Some(Self(path)),
+            Err(e) => {
+                eprintln!("pinshuo-gateway: a recording could not be marked: {}", e.kind());
+                None
+            }
+        }
+    }
+}
+
+impl Drop for Marker {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
     }
 }
 
@@ -209,8 +239,8 @@ fn is_day_dir(name: &str) -> bool {
     b.len() == 10 && b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })
 }
 
-/// Deletes retained audio older than `max_age`, then the oldest files until the total is at most `max_bytes`. Leftover `.part` files and empty day directories go too.
-/// It only looks at `<dir>/<yyyy-mm-dd>/*.opus[.part]`, so a mistaken directory setting cannot make it delete other files.
+/// Deletes retained audio older than `max_age`, then the oldest files until the total is at most `max_bytes`. Leftover `.part` and `.recording` files and empty day directories go too.
+/// It only looks at `<dir>/<yyyy-mm-dd>/*.opus[.part]` and `*.recording`, so a mistaken directory setting cannot make it delete other files.
 pub(crate) fn prune(dir: &Path, max_age: Duration, max_bytes: u64, now: SystemTime) {
     let Ok(days) = fs::read_dir(dir) else { return };
     let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
@@ -224,8 +254,9 @@ pub(crate) fn prune(dir: &Path, max_age: Duration, max_bytes: u64, now: SystemTi
         let Ok(entries) = fs::read_dir(&path) else { continue };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            let is_part = name.ends_with(".opus.part");
-            if !is_part && !name.ends_with(".opus") {
+            // Unfinished: an encoder's output, or a recording marker. Never counted, removed only when a crash left it behind.
+            let unfinished = name.ends_with(".opus.part") || name.ends_with(".recording");
+            if !unfinished && !name.ends_with(".opus") {
                 continue;
             }
             let Ok(meta) = entry.metadata() else { continue };
@@ -234,9 +265,9 @@ pub(crate) fn prune(dir: &Path, max_age: Duration, max_bytes: u64, now: SystemTi
             }
             let modified = meta.modified().unwrap_or(UNIX_EPOCH);
             let age = now.duration_since(modified).unwrap_or_default();
-            if (is_part && age > STALE_PART) || (!is_part && age > max_age) {
+            if (unfinished && age > STALE_PART) || (!unfinished && age > max_age) {
                 let _ = fs::remove_file(entry.path());
-            } else if !is_part {
+            } else if !unfinished {
                 files.push((modified, meta.len(), entry.path()));
             }
         }
@@ -440,11 +471,28 @@ mod tests {
         touch(&dir.path().join("2026-12-18/readme.txt"), 10, long_ago, now);
         touch(&dir.path().join("2026-12-18/crashed.opus.part"), 10, Duration::from_secs(7200), now);
         touch(&dir.path().join("2026-12-18/writing.opus.part"), 10, Duration::from_secs(5), now);
+        touch(&dir.path().join("2026-12-18/crashed.recording"), 0, Duration::from_secs(7200), now);
+        touch(&dir.path().join("2026-12-18/speaking.recording"), 0, Duration::from_secs(5), now);
         prune(dir.path(), Duration::from_secs(86_400), 0, now);
         assert!(dir.path().join("notes/readme.opus").exists(), "not a day directory");
         assert!(dir.path().join("2026-12-18/readme.txt").exists(), "not an audio file");
         assert!(!dir.path().join("2026-12-18/crashed.opus.part").exists());
         assert!(dir.path().join("2026-12-18/writing.opus.part").exists(), "a write in progress stays");
+        assert!(!dir.path().join("2026-12-18/crashed.recording").exists());
+        assert!(dir.path().join("2026-12-18/speaking.recording").exists(), "a recording in progress stays");
+    }
+
+    #[test]
+    fn a_marker_is_empty_and_private_and_goes_when_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("2026-12-19/20261219T114900Z-0a1b2c3d.recording");
+        let marker = Marker::create(&config(dir.path(), CAT), &utterance()).unwrap();
+        let meta = fs::metadata(&file).unwrap();
+        assert_eq!((meta.len(), meta.permissions().mode() & 0o777), (0, 0o600));
+        drop(marker);
+        assert!(!file.exists());
+        // A store that cannot be written just goes unmarked.
+        assert!(Marker::create(&config(Path::new("/proc/pinshuo-nowhere"), CAT), &utterance()).is_none());
     }
 
     #[test]

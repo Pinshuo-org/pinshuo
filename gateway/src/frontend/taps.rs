@@ -98,6 +98,13 @@ impl Tap<Core> for DecisionLogTap {
     }
 }
 
+/// Whether audio retention is on now: configured, and not switched off on the settings page.
+pub(super) fn retention_enabled(core: &Core) -> bool {
+    let gateway = &core.gateway.config().gateway;
+    let configured = gateway.speech_audio_retain_dir.as_deref().is_some_and(|d| !d.trim().is_empty());
+    gateway.tap_enabled(crate::config::TAP_AUDIO_RETENTION_FILE, configured)
+}
+
 /// Audio retention as a tap (decision 0056): on leaving `Captured`, hand the audio to the background encoder, once. Off unless `speech_audio_retain_dir` is set, in which case `retain_once` does nothing.
 struct RetentionTap;
 
@@ -107,19 +114,7 @@ impl Tap<Core> for RetentionTap {
     }
 
     fn on_edge(&self, core: &Core, edge: &Edge<'_>) {
-        let configured = core
-            .gateway
-            .config()
-            .gateway
-            .speech_audio_retain_dir
-            .as_deref()
-            .is_some_and(|d| !d.trim().is_empty());
-        if !core
-            .gateway
-            .config()
-            .gateway
-            .tap_enabled(crate::config::TAP_AUDIO_RETENTION_FILE, configured)
-        {
+        if !retention_enabled(core) {
             return;
         }
         if let Edge::Captured { audio, drained: true } = edge {

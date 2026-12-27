@@ -29,7 +29,7 @@ use tokio::task::JoinHandle;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::transport::Channel;
 
-use crate::retain::{self, RetainConfig, Utterance};
+use crate::retain::{self, Marker, RetainConfig, Utterance};
 
 /// Audio bytes per second: 16 kHz, 16-bit, mono.
 pub(crate) const BYTES_PER_SECOND: usize = 16_000 * 2;
@@ -470,6 +470,8 @@ pub(crate) struct SegmentAudio {
     /// Decision 0056: present when audio retention is on. The utterance is handed over once, on release.
     retain: Option<(RetainConfig, Utterance)>,
     retained: std::sync::atomic::AtomicBool,
+    /// Decision 0082: stands in the store from [`SegmentAudio::mark_recording`] until the audio is written, or the segment is dropped.
+    marker: Mutex<Option<Marker>>,
 }
 
 impl SegmentAudio {
@@ -489,6 +491,14 @@ impl SegmentAudio {
             feeders: Vec::new(),
             retain: config.retain.clone().map(|retain| (retain, Utterance::new(std::time::SystemTime::now()))),
             retained: std::sync::atomic::AtomicBool::new(false),
+            marker: Mutex::new(None),
+        }
+    }
+
+    /// Says in the retention store that this utterance is being recorded (decision 0082). Nothing when retention is off.
+    pub(crate) fn mark_recording(&self) {
+        if let Some((config, utterance)) = &self.retain {
+            *self.marker.lock().unwrap_or_else(|e| e.into_inner()) = Marker::create(config, utterance);
         }
     }
 
@@ -532,7 +542,15 @@ impl SegmentAudio {
     pub(crate) fn retain_once(&self) {
         if let Some((config, utterance)) = &self.retain {
             if !self.retained.swap(true, Ordering::Relaxed) {
-                retain::submit(config.clone(), utterance.clone(), self.capture.buffer.snapshot());
+                let marker = self.marker.lock().unwrap_or_else(|e| e.into_inner()).take();
+                let encoding = retain::submit(config.clone(), utterance.clone(), self.capture.buffer.snapshot());
+                // The marker goes after the audio is there, so a reader never sees neither. When nothing is encoded (too short, busy), it goes now.
+                if let (Some(marker), Some(encoding)) = (marker, encoding) {
+                    tokio::spawn(async move {
+                        let _ = encoding.await;
+                        drop(marker);
+                    });
+                }
             }
         }
     }

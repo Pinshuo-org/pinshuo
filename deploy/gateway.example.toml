@@ -104,6 +104,7 @@ speech_final_timeout_ms = 10000
 # Audio retention (decision 0056), off by default. Writing a directory keeps the audio the Gateway captured (engines that declare audio-input) of each released utterance, as <dir>/<yyyy-mm-dd>/<utterance_id>.opus,
 # for later speech quality evaluation and spoken-language coaching. Writing it is consent to keep your own voice on this machine: files are 0600, directories 0700, there is no encryption at rest, nothing is sent out or logged.
 # The decision events (export_listen) of that utterance carry the same utterance_id. To clear it, delete the directory. Needs opusenc (the Gateway image has it).
+# While something is being recorded the directory also holds an empty <utterance_id>.recording (decision 0082).
 # speech_audio_retain_dir = "/var/lib/pinshuo/history/audio"
 # Encoder: reads raw 16 kHz s16le mono on standard input and writes the file {output}. Default is Opus speech mode at 8 kbit/s, about 1 KB per second of speech (raw is 32 KB per second); raise --bitrate for better quality.
 # speech_audio_retain_command = ["opusenc", "--quiet", "--speech", "--bitrate", "8", "--framesize", "60", "--raw", "--raw-rate", "16000", "--raw-chan", "1", "--raw-bits", "16", "-", "{output}"]

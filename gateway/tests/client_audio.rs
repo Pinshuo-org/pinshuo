@@ -713,7 +713,7 @@ mod retention {
     use tower::service_fn;
 
     /// The stand-in encoder copies standard input, so the stored file is the raw audio and its size can be checked.
-    fn settings(dir: &std::path::Path, with_export: bool) -> String {
+    pub(super) fn settings(dir: &std::path::Path, with_export: bool) -> String {
         let mut text = format!(
             "speech_audio_retain_dir = \"{}\"\nspeech_audio_retain_command = [\"sh\", \"-c\", \"cat > \\\"$0\\\"\", \"{{output}}\"]\n",
             dir.join("audio").display()
@@ -749,11 +749,20 @@ mod retention {
     }
 
     fn stored(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        with_extension(dir, "opus")
+    }
+
+    /// The `.recording` markers in the store (decision 0082).
+    pub(super) fn markers(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        with_extension(dir, "recording")
+    }
+
+    fn with_extension(dir: &std::path::Path, extension: &str) -> Vec<std::path::PathBuf> {
         let mut files = Vec::new();
         for day in std::fs::read_dir(dir.join("audio")).into_iter().flatten().flatten() {
             for file in std::fs::read_dir(day.path()).into_iter().flatten().flatten() {
                 // A file appears under its final name only when it is complete; `.opus.part` is the encoder still writing (retain.rs renames it at the end).
-                if file.path().extension().is_some_and(|e| e == "opus") {
+                if file.path().extension().is_some_and(|e| e == extension) {
                     files.push(file.path());
                 }
             }
@@ -786,6 +795,35 @@ mod retention {
         assert_eq!(files.len(), 1, "{files:?}");
         assert_eq!(files[0].file_name().unwrap().to_string_lossy(), format!("{}.opus", decision.utterance_id));
         assert_eq!(std::fs::metadata(&files[0]).unwrap().len(), 32000);
+        rig.finish().await;
+    }
+
+    #[tokio::test]
+    async fn a_recording_is_marked_while_it_is_made_and_no_longer() {
+        let dir = tempfile::tempdir().unwrap();
+        let command = r#""sh", "-c", 'head -c 32000 /dev/zero | tr "\0" "a"; exec sleep 30'"#;
+        let mut rig = rig_with(&[("audio", Stub::new(true))], command, &settings(dir.path(), false)).await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+
+        press(&mut rig.client, &session).await.expect("press should succeed");
+        let marked = markers(dir.path());
+        assert_eq!(marked.len(), 1, "marked as soon as the press returns: {marked:?}");
+        assert!(stored(dir.path()).is_empty());
+        let stub = rig.stub.clone();
+        wait_until("backend received the whole second", || stub.chunk_bytes() >= 32000).await;
+        release(&mut rig.client, &session).await;
+        events_until(&mut events, "speech segment ended", is_ended).await;
+        wait_until("the marker gives way to the audio", || markers(dir.path()).is_empty()).await;
+        assert_eq!(stored(dir.path())[0].file_stem(), marked[0].file_stem(), "the same utterance id");
+
+        // A cancelled recording leaves neither.
+        press(&mut rig.client, &session).await.expect("press should succeed");
+        assert_eq!(markers(dir.path()).len(), 1);
+        let reply = bounded("SpeechCancel", rig.client.speech_cancel(pb::SpeechCancelRequest { session_id: session.clone() })).await;
+        reply.expect("SpeechCancel transport");
+        wait_until("the marker goes with the cancelled recording", || markers(dir.path()).is_empty()).await;
+        assert_eq!(stored(dir.path()).len(), 1);
         rig.finish().await;
     }
 
@@ -908,6 +946,35 @@ mod dictation {
         press(&mut rig.client, &session).await.expect("hold to speak after dictation");
         release(&mut rig.client, &session).await;
         events_until(&mut events, "speech segment ended", is_ended).await;
+        rig.finish().await;
+    }
+
+    /// Decision 0082: a dictation captures all the time, so the marker follows the sentences, not the capture.
+    #[tokio::test]
+    async fn a_sentence_being_spoken_is_marked_and_silence_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = super::retention::settings(dir.path(), false);
+        // Silence only: the capture runs, nothing is marked.
+        let quiet = Speech::new("quiet", &[(false, 1000)]);
+        let mut silent = rig_with(&[("audio", Stub::new(true))], &quiet.command(), &settings).await;
+        let session = open(&mut silent.client).await;
+        let _events = subscribe(&mut silent.client, &session).await;
+        start(&mut silent.client, &session).await.expect("dictation starts");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(super::retention::markers(dir.path()).is_empty());
+        release(&mut silent.client, &session).await;
+        silent.finish().await;
+
+        // A sentence still being spoken: marked until the dictation is switched off.
+        let speech = Speech::new("marked", &[(false, 500), (true, 1000)]);
+        let mut rig = rig_with(&[("audio", Stub::new(true))], &speech.command(), &settings).await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+        start(&mut rig.client, &session).await.expect("dictation starts");
+        wait_until("the sentence is marked", || super::retention::markers(dir.path()).len() == 1).await;
+        release(&mut rig.client, &session).await;
+        events_until(&mut events, "dictation ended", is_ended).await;
+        wait_until("no marker is left", || super::retention::markers(dir.path()).is_empty()).await;
         rig.finish().await;
     }
 

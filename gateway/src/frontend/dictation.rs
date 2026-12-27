@@ -9,12 +9,13 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::time::Instant;
 
 use pinshuo_proto::client::{self as pb, session_event, SpeechPhase};
 
 use crate::audio::{AudioBuffer, AudioConfig, Capture, Read, SegmentAudio, BYTES_PER_SECOND};
+use crate::retain::{Marker, Utterance};
 use crate::vad::{Vad, VadConfig, VadEvent};
 use crate::Capability;
 
@@ -22,6 +23,7 @@ use super::error::Failure;
 use super::pinyin;
 use super::session::{Core, Session};
 use super::speech::{self, emit_phase, has_open_stream, send_event};
+use super::taps;
 
 /// How often captured audio is looked at.
 const TICK: Duration = Duration::from_millis(30);
@@ -116,6 +118,7 @@ pub(crate) async fn start(core: &Arc<Core>, session: &Arc<Session>, prefer: &[St
         vad: Vad::new(VadConfig { pause_ms, max_sentence_ms: max_sentence }),
         cursor: 0,
         live: None,
+        marker: None,
         waiting: VecDeque::new(),
         active: None,
         tries: 0,
@@ -139,6 +142,8 @@ struct Worker {
     cursor: u64,
     /// The sentence being spoken: still growing, and either waiting or already at the engines.
     live: Option<Arc<AudioBuffer>>,
+    /// Decision 0082: says in the retention store that a sentence is being spoken. Here the capture runs all the time, so it is the pauses that bound it, not the capture.
+    marker: Option<Marker>,
     /// Sentences not yet given to the engines, oldest first.
     waiting: VecDeque<Arc<AudioBuffer>>,
     /// The sentence at the engines, and its segment number.
@@ -182,6 +187,12 @@ impl Worker {
                         let buffer = AudioBuffer::new(self.audio.max_bytes);
                         self.live = Some(buffer.clone());
                         self.waiting.push_back(buffer);
+                        self.marker = self
+                            .audio
+                            .retain
+                            .as_ref()
+                            .filter(|_| taps::retention_enabled(&self.core))
+                            .and_then(|config| Marker::create(config, &Utterance::new(SystemTime::now())));
                     }
                     VadEvent::Audio(pcm) => {
                         if let Some(live) = &self.live {
@@ -192,6 +203,7 @@ impl Worker {
                         if let Some(live) = self.live.take() {
                             live.finish();
                         }
+                        self.marker = None;
                     }
                 }
             }
