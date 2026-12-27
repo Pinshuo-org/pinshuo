@@ -317,6 +317,38 @@ async fn silence_countdown_runs_down() {
     assert_ne!(frames[0], frames[1], "the end of the countdown should look different");
 }
 
+/// The silence countdown also runs while the card with several engines is up (decision 0079): a sentence is still at the engines, and the ring must not vanish.
+/// Reduced motion keeps the card still, so only the countdown can make the pictures differ.
+#[tokio::test]
+async fn silence_countdown_is_drawn_on_the_several_engines_card() {
+    let config = tempfile::tempdir().unwrap();
+    std::fs::write(config.path().join("kdeglobals"), "[KDE]\nAnimationDurationFactor=0\n").unwrap();
+    let config = config.path().to_str().unwrap();
+    let mut frames: Vec<Vec<u8>> = Vec::new();
+    for (name, left, total) in [("voice_multi_countdown_off", 0, 0), ("voice_multi_countdown_running", 24_000, 30_000), ("voice_multi_countdown_ending", 7_000, 30_000)] {
+        let helper = Helper::spawn_with_env(name, &[("PINSHUO_UI_SNAPSHOT_MS", "900"), ("XDG_CONFIG_HOME", config)]).await;
+        let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+        expect_hello(&mut inbound).await;
+        let pending = Scene {
+            seq: 1,
+            voice: Some(VoicePanel {
+                phase: SpeechPhase::Recognizing as i32,
+                dictation: DictationState::Standby as i32,
+                idle_left_ms: left,
+                idle_total_ms: total,
+                lanes: vec![lane("azurelive", LaneState::Ready, "今天天气不错"), lane("sensevoice", LaneState::Recognizing, "今天天气")],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        tx.send(scene_message(pending)).await.unwrap();
+        assert_eq!(next_result(&mut inbound).await.state, DisplayState::Shown as i32);
+        frames.push(std::fs::read(wait_for_png(&helper.shots, 1).await).unwrap());
+    }
+    assert_ne!(frames[0], frames[1], "the card should show the countdown");
+    assert_ne!(frames[1], frames[2], "the end of the countdown should look different");
+}
+
 /// Checks the animation: the draft "我想用写完输入" is corrected to "我想用豆包输入". Grab a picture at several points in the animation (inspect the `shots` output by eye),
 /// and check that these pictures really differ (sweep, strike-through, character change and result are each one frame).
 #[tokio::test]

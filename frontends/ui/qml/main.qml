@@ -462,7 +462,6 @@ Window {
         idleAnim.start()
     }
     onIdleCountingChanged: { idleInAnim.stop(); if (idleCounting) { if (calm) idleIn = 1; else idleInAnim.restart() } }
-    onIdleSecsChanged: if (ending && !calm) idleBeat.restart()
     readonly property string stateLabel: paused ? "密码框，已暂停" : standby ? (ending ? idleSecs + " 秒后结束" : "待命中") : vPhase === "listen" ? "聆听中" : vPhase === "release" ? "识别中"
                                          : vPhase === "verify" ? (swapped ? verdict : "校验中")
                                          : vPhase === "done" ? (verified ? verdict : "已输入") : vPhase === "fail" ? failLabel : ""
@@ -1290,30 +1289,7 @@ Window {
                 visible: root.dictation !== 0 && !root.finished && !root.idleCounting
                 opacity: root.standby ? 0.2 + (root.calm ? 0.2 : 0.2 * (1 + Math.sin(root.t * 2))) : 0.35
             }
-            // Silence countdown: the ring runs down clockwise, and beats once a second near the end
-            Canvas {
-                id: idleRing
-                objectName: "idleRing"
-                anchors.centerIn: parent
-                width: 28; height: 28
-                visible: root.idleCounting && !root.finished
-                // With reduced motion the ring moves in whole seconds.
-                readonly property real part: visible ? Math.min(1, (root.calm ? root.idleSecs * 1000 : root.idleLeft) / ui.voiceIdleTotal) * (root.calm ? 1 : root.idleIn) : 0
-                readonly property color stroke: root.ending ? root.warn : root.paper
-                onPartChanged: requestPaint()
-                onStrokeChanged: requestPaint()
-                onVisibleChanged: if (visible) requestPaint()
-                onPaint: {
-                    var c = getContext("2d"); c.reset(); c.clearRect(0, 0, 28, 28)
-                    c.lineWidth = 2; c.lineCap = "round"
-                    c.strokeStyle = Qt.rgba(root.paper.r, root.paper.g, root.paper.b, 0.18)
-                    c.beginPath(); c.arc(14, 14, 12.5, 0, 2 * Math.PI); c.stroke()
-                    if (part <= 0) return
-                    c.strokeStyle = stroke
-                    c.beginPath(); c.arc(14, 14, 12.5, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * part); c.stroke()
-                }
-                NumberAnimation { id: idleBeat; target: idleRing; property: "scale"; from: 1.22; to: 1; duration: root.dur(420); easing.type: Easing.OutCubic }
-            }
+            IdleRing { objectName: "idleRing"; anchors.centerIn: parent }
             // Standing by: a microphone, waiting
             Item {
                 objectName: "standby"
@@ -1753,6 +1729,30 @@ Window {
     function closeMulti() { mEnter.stop(); mExit.stop(); multiShown = false; mAppear = 0; resetFull(); cdLeft = 0 }
 
     // A light running along the channel border: only on the edge, not into the surface; the characters in the middle keep a quiet background (Taijie's EdgeLight)
+    // Silence countdown: the ring runs down clockwise, and beats once a second near the end. Both the capsule and the several-engines card draw it.
+    component IdleRing: Canvas {
+        id: idleRing
+        width: 28; height: 28
+        visible: root.idleCounting && !root.finished
+        // With reduced motion the ring moves in whole seconds.
+        readonly property real part: visible ? Math.min(1, (root.calm ? root.idleSecs * 1000 : root.idleLeft) / ui.voiceIdleTotal) * (root.calm ? 1 : root.idleIn) : 0
+        readonly property color stroke: root.ending ? root.warn : root.paper
+        onPartChanged: requestPaint()
+        onStrokeChanged: requestPaint()
+        onVisibleChanged: if (visible) requestPaint()
+        onPaint: {
+            var c = getContext("2d"); c.reset(); c.clearRect(0, 0, 28, 28)
+            c.lineWidth = 2; c.lineCap = "round"
+            c.strokeStyle = Qt.rgba(root.paper.r, root.paper.g, root.paper.b, 0.18)
+            c.beginPath(); c.arc(14, 14, 12.5, 0, 2 * Math.PI); c.stroke()
+            if (part <= 0) return
+            c.strokeStyle = stroke
+            c.beginPath(); c.arc(14, 14, 12.5, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * part); c.stroke()
+        }
+        NumberAnimation { id: idleBeat; target: idleRing; property: "scale"; from: 1.22; to: 1; duration: root.dur(420); easing.type: Easing.OutCubic }
+        Connections { target: root; function onIdleSecsChanged() { if (root.ending && !root.calm) idleBeat.restart() } }
+    }
+
     component EdgeLight: Canvas {
         id: el
         property color hue: "white"
@@ -1966,6 +1966,7 @@ Window {
                 Behavior on color { ColorAnimation { duration: root.dur(200) } }
                 Behavior on scale { NumberAnimation { duration: root.dur(220); easing.type: Easing.OutBack } }
             }
+            IdleRing { objectName: "multiIdleRing"; anchors.centerIn: parent }
         }
         // Bars: while listening they jump with text updates and volume; while recognizing, a beam of light sweeps from left to right
         Item {
@@ -1999,8 +2000,8 @@ Window {
             visible: !root.choiceOn
             x: 20 + 20 + 12 + root.barsW + 14
             y: (root.headH - height) / 2
-            text: root.laneStatusText
-            color: root.vmute
+            text: root.ending ? root.idleSecs + " 秒后结束" : root.laneStatusText
+            color: root.ending ? root.warn : root.vmute
             font.family: root.pal.family; font.pixelSize: 15; font.weight: Font.Medium; font.letterSpacing: 0.6
         }
         Text {   // Some channels are ready and others still working: progress
