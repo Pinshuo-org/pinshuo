@@ -83,3 +83,4 @@ Each record contains: context, decision, and consequences (including what was gi
 | [0080](0080-continuous-recording-own-engines.md) | Continuous recording can use its own speech engines (`speech-engines-continuous`); unset, it follows `speech-engines` (Accepted) |
 | [0081](0081-continuous-recording-stop-keys.md) | More keys end a continuous recording (`voice-stop-keys`, default Return, at most ten counting the voice key); a stop key is kept from the application (Accepted) |
 | [0082](0082-recording-marker.md) | The audio retention store holds an empty `.recording` file while something is being recorded, so a reader can react before the audio is written (Accepted) |
+| [0083](0083-choose-microphone.md) | The microphone for voice input is a setting, `default` or one capture device, applied by the Gateway from the next recording (Accepted) |
