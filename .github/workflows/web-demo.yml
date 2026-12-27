@@ -1,0 +1,45 @@
+# Checks the web demo (web-demo/): it compiles records/web into one of its pages and reads the built-in themes, so a change
+# to either can break it. Publishing is separate, see web-demo/README.md.
+name: web-demo
+
+on:
+  push:
+    branches: [main]
+    paths: ['web-demo/**', 'records/web/**', 'crates/pinshuo-config/themes/**', '.github/workflows/web-demo.yml']
+  pull_request:
+    paths: ['web-demo/**', 'records/web/**', 'crates/pinshuo-config/themes/**', '.github/workflows/web-demo.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: web-demo-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    # Runs on GitHub only; the relay repository does not run it.
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: npm install --global pnpm@12.16.1
+      - name: Install
+        run: |
+          pnpm --dir records/web install --frozen-lockfile
+          pnpm --dir web-demo install --frozen-lockfile
+      - name: Test
+        run: pnpm --dir web-demo test
+      - name: Build
+        run: pnpm --dir web-demo build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-demo
+          path: web-demo/dist

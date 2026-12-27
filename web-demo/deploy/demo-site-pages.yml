@@ -1,0 +1,50 @@
+# For a repository of its own (proposed: Pinshuo-org/pinshuo-demo), as .github/workflows/pages.yml. It builds web-demo from
+# the public product repository and publishes it with that repository's GitHub Pages, so it needs no secret and leaves the
+# product repository's Pages site (the APT repository) alone. In the repository: Settings > Pages > Source: GitHub Actions.
+name: pages
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 9 * * *' # daily: picks up what changed in the product repository
+  workflow_dispatch:
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: Pinshuo-org/pinshuo
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: npm install --global pnpm@12.16.1
+      - name: Build and test
+        run: |
+          pnpm --dir records/web install --frozen-lockfile
+          pnpm --dir web-demo install --frozen-lockfile
+          pnpm --dir web-demo test
+          pnpm --dir web-demo build
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web-demo/dist
+      - id: deploy
+        uses: actions/deploy-pages@v4
