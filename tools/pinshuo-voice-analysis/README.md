@@ -15,3 +15,29 @@ Options: `--audio-dir` (default `$PINSHUO_AUDIO_DIR` or `~/.local/share/pinshuo/
 Output (directory 0700, files 0600): `utterances.jsonl` (one row per utterance), `summary.json`, `report.md`. They hold recognised text and voice-derived figures: do not commit or upload them.
 
 The numbers are signals, not a score. A low signal-to-noise ratio or a repeated misheard word may be the microphone, the room or the engine. Thresholds are constants at the top of `voice_analysis.py`.
+
+## Offline English speaking coach prototype
+
+`voice_coach.py` reviews clips you select, without reading the collector or changing what Pinshuo types. It uses local Qwen3-ASR in source-language mode. The report keeps the original-language transcript and replay together. English clips get pace, pauses, rough pitch span when measurable, and two suggestions for the next take. `--work` tailors the wording suggestions to a work setting. Chinese clips, detected Chinese–English mixtures, and unclear results don't get English feedback. Language detection can miss code-switching; check the transcript against the audio. This prototype doesn't grade pronunciation, grammar, professionalism, or proficiency.
+
+Run from this directory with the existing local Qwen image and model installed. Put the WAV clips you choose in a separate directory. Each clip must be 16 kHz, mono, 16-bit PCM, up to 30 seconds. Convert a chosen recording first if needed (including an Opus file from `pinshuo voice-audio export`):
+
+```sh
+ffmpeg -nostdin -i /path/to/chosen.opus -ar 16000 -ac 1 -c:a pcm_s16le /path/to/clips/take.wav
+```
+
+```sh
+clips=/path/to/clips
+model="${HOME}/.local/share/qwen-asr-service/models/qwen3-asr-0.6b"
+out="${XDG_STATE_HOME:-$HOME/.local/state}/pinshuo/voice-coach"
+install -d -m 700 "$out"
+podman run --rm --pull=never --network none --userns=keep-id --cap-drop=all \
+  --read-only --tmpfs /tmp:rw,size=256m --env NUMBA_CACHE_DIR=/tmp/numba \
+  --security-opt label=disable \
+  -v "$PWD:/tool:ro" -v "$model:/models:ro" -v "$clips:/clips:ro" -v "$out:/out:rw" \
+  --env PYTHONPATH=/opt/asr --entrypoint /opt/asr/venv/bin/python \
+  localhost/pinshuo-backend-asr-qwen:local \
+  -B /tool/voice_coach.py --model-dir /models --out /out/report.html --work /clips/take.wav
+```
+
+Open `report.html` from the output directory in a browser, replay a clip, then try one of the suggestions aloud. Use a fresh output filename for each run; the tool refuses to overwrite a report. The report embeds the private recording, so don't commit or upload it.
