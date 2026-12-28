@@ -1,0 +1,21 @@
+# The tinyasr speech decoder (experimental, decision 0084). An independent Cargo workspace, not part of the root workspace:
+# it links tinyasr (GPL-3.0-or-later), so this program is distributed under GPL-3.0-or-later and stays apart from the
+# Apache-2.0 programs, which talk to it through a pipe.
+[workspace]
+
+[package]
+name = "pinshuo-tinyasr-decode"
+description = "Speech decoder process over tinyasr: hotwords and PCM on stdin, recognized text on stdout."
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+# Checked out at TINYASR_REF with patches/ applied by scripts/fetch-tinyasr.sh (ignored, not committed).
+tinyasr = { path = "../tinyasr-src" }
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1

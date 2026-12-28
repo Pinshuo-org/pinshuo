@@ -1,0 +1,81 @@
+diff --git a/src/context.rs b/src/context.rs
+index b207410..4f10fa4 100644
+--- a/src/context.rs
++++ b/src/context.rs
+@@ -19,6 +19,10 @@ pub const DEFAULT_CONTEXT_SCORE: f32 = 1.3;
+ /// Maximum number of extracted phrases kept in a context graph.
+ const MAX_PHRASES: usize = 32;
+ 
++/// Maximum number of explicit phrases read by [`ContextGraph::from_phrases`] (Pinshuo sends at most 1000). At 3 case
++/// variants of 12 tokens each, this stays within the `u16` node ids.
++const MAX_EXPLICIT_PHRASES: usize = 1000;
++
+ #[derive(Clone, Debug)]
+ struct Node {
+     edges: Vec<(u32, u16)>, // sorted by token id
+@@ -53,7 +57,7 @@ impl ContextGraph {
+         let score = if score > 0.0 && score.is_finite() { score } else { DEFAULT_CONTEXT_SCORE };
+         let bpe = BpeEncoder::new(pieces, allowed_ids);
+         let mut seqs: Vec<Vec<u32>> = Vec::new();
+-        for &raw in phrases.iter().take(MAX_PHRASES * 2) {
++        for &raw in phrases.iter().take(MAX_EXPLICIT_PHRASES) {
+             let trimmed = raw.trim();
+             if trimmed.is_empty() {
+                 continue;
+@@ -299,6 +303,12 @@ impl<'a> BpeEncoder<'a> {
+             cur = prev;
+         }
+         out.reverse();
++        // Chinese is written without spaces, so mid-sentence the model emits a CJK word without the word-start marker.
++        // A leading lone marker would keep the phrase from matching anywhere but the start.
++        let cjk = word.starts_with(|c| ('\u{3400}'..='\u{9fff}').contains(&c));
++        if cjk && out.len() > 1 && self.pieces.get(out[0] as usize).is_some_and(|p| p == "▁") {
++            out.remove(0);
++        }
+         Some(out)
+     }
+ 
+diff --git a/src/file.rs b/src/file.rs
+index d761668..28502ae 100644
+--- a/src/file.rs
++++ b/src/file.rs
+@@ -77,6 +77,12 @@ impl<'m> Transcription<'m> {
+         self.ctx_graph = self.m.asr.build_context(self.lang, sources, score);
+     }
+ 
++    /// Use a graph built once by [`Models::build_hotwords`], so a long hotword list is not encoded again for every
++    /// recording. The graph must be for this transcription's language.
++    pub fn set_context_graph(&mut self, graph: Option<crate::context::ContextGraph>) {
++        self.ctx_graph = graph;
++    }
++
+     /// Bias beam search toward explicit hotword phrases. Pass empty `phrases` to clear biasing.
+     pub fn set_context_phrases(&mut self, phrases: &[&str], score: f32) {
+         if phrases.is_empty() {
+diff --git a/src/lib.rs b/src/lib.rs
+index 1928d30..df14cbf 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -67,7 +67,7 @@ use alloc::boxed::Box;
+ use alloc::string::String;
+ use alloc::vec::Vec;
+ 
+-pub use context::DEFAULT_CONTEXT_SCORE;
++pub use context::{ContextGraph, DEFAULT_CONTEXT_SCORE};
+ pub use file::Transcription;
+ pub use session::Session;
+ pub use vad::{Vad, VadState};
+@@ -225,6 +225,13 @@ impl Models {
+         r
+     }
+ 
++    /// Build the hotword graph of `lang` once, for [`Transcription::set_context_graph`]. `None`: no phrase can be
++    /// biased, or the model has no such language.
++    pub fn build_hotwords(&self, lang: &str, phrases: &[&str], score: f32) -> Option<ContextGraph> {
++        let lang = self.one_lang(lang).ok()?;
++        self.asr.build_context_phrases(lang, phrases, score)
++    }
++
+     /// The languages of the recognizer: the codes its file names, in its order. A recognition takes one of them; to
+     /// find out which, hand them to tinylid ([`lid::Model::detect`]).
+     pub fn langs(&self) -> Vec<&str> {

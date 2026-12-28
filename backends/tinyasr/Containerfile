@@ -1,0 +1,52 @@
+# Pinshuo tinyasr speech backend (experimental, decision 0084): the adapter backend, the recognition service and the
+# decoder process in one container, like the engines in backends/asr/services.
+#
+# Build (run in the repository root repos/pinshuo; the context is the repository root; rootless podman):
+#   podman build -f backends/tinyasr/Containerfile -t pinshuo-backend-asr-tinyasr:local .
+#
+# tinyasr is checked out in the build stage at backends/tinyasr/TINYASR_REF (needs network access) and patched.
+# License: the decoder /usr/local/bin/pinshuo-tinyasr-decode is GPL-3.0-or-later; this image is for local use and is not
+# published. Models are not in the image; they are mounted read-only at /models (scripts/fetch-tinyasr.sh --models).
+
+ARG BUILDER_IMAGE=docker.io/library/rust:1-bookworm
+ARG RUNTIME_IMAGE=docker.io/library/python:3.12-slim-bookworm
+
+FROM ${BUILDER_IMAGE} AS build
+WORKDIR /src
+COPY . .
+RUN backends/tinyasr/scripts/fetch-tinyasr.sh
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    cargo build --release --locked -p pinshuo-backend-asr -p pinshuo-healthcheck -p pinshuo-init \
+    && install -D -m 0755 target/release/pinshuo-backend-asr /out/pinshuo-backend-asr \
+    && install -D -m 0755 target/release/pinshuo-healthcheck /out/pinshuo-healthcheck \
+    && install -D -m 0755 target/release/pinshuo-init /out/pinshuo-init
+WORKDIR /src/backends/tinyasr
+RUN cargo build --release --locked \
+    && install -D -m 0755 target/release/pinshuo-tinyasr-decode /out/pinshuo-tinyasr-decode \
+    && install -D -m 0644 ../tinyasr-src/LICENSE /out/LICENSE
+
+FROM ${RUNTIME_IMAGE}
+
+# pulseaudio-utils provides parec, used only without --audio-input (recording and the input level).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends pulseaudio-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN useradd --uid 1000 --user-group --create-home --home-dir /home/pinshuo --shell /usr/sbin/nologin pinshuo \
+    && install -d -o pinshuo -g pinshuo -m 0700 /run/pinshuo
+
+COPY --from=build /out/pinshuo-backend-asr /out/pinshuo-healthcheck /out/pinshuo-init /out/pinshuo-tinyasr-decode /usr/local/bin/
+COPY --from=build /out/LICENSE /usr/share/licenses/tinyasr/LICENSE
+COPY backends/asr/services/common/local_asr_service.py /opt/asr/
+COPY backends/asr/services/tinyasr/tinyasr_asr_service.py /opt/asr/
+COPY backends/asr/services/entrypoint.sh /usr/local/bin/pinshuo-asr-entrypoint
+
+# The service needs only the standard library, so there is no virtual environment.
+ENV ASR_ENGINE=tinyasr ASR_PYTHON=/usr/local/bin/python3
+
+USER pinshuo
+WORKDIR /home/pinshuo
+
+ENTRYPOINT ["/usr/local/bin/pinshuo-init", "--control", "auto", "--", "/usr/local/bin/pinshuo-asr-entrypoint"]
+CMD ["--help"]
