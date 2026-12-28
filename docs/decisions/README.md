@@ -84,3 +84,4 @@ Each record contains: context, decision, and consequences (including what was gi
 | [0081](0081-continuous-recording-stop-keys.md) | More keys end a continuous recording (`voice-stop-keys`, default Return, at most ten counting the voice key); a stop key is kept from the application (Accepted) |
 | [0082](0082-recording-marker.md) | The audio retention store holds an empty `.recording` file while something is being recorded, so a reader can react before the audio is written (Accepted) |
 | [0083](0083-choose-microphone.md) | The microphone for voice input is a setting, `default` or one capture device, applied by the Gateway from the next recording (Accepted) |
+| [0084](0084-tinyasr-experimental-backend.md) | tinyasr as an optional, unpublished speech engine: the GPL recognizer runs as its own process, the Gateway's vocabulary is its hotword list (Proposed) |
