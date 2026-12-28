@@ -222,6 +222,8 @@ export const en = {
   "speech.picked.empty": "No hand-decided choice cards yet",
   "speech.engineTable": "Engine comparison",
   "speech.engineByEngine": "Engine by engine",
+  "speech.byHold": "Answer time by how long the key was held",
+  "speech.byHold.note": "Median / 90th percentile after release, with the number of answers in brackets. Columns are how long the key was held. Engines that did not answer are not counted here.",
   "col.engine": "Engine",
   "col.utterances": "Utterances",
   "col.failed": "Failed",

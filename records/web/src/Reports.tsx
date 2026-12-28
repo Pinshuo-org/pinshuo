@@ -8,6 +8,7 @@ import {
   type PinyinQuality,
   type UndoFollowUp,
   type Spread,
+  type EngineReport,
   type SpeechReport,
   type Tally,
 } from "./api";
@@ -248,6 +249,45 @@ export function SpeechComparePage({ days, decisions }: { days: number; decisions
   return <Waiting load={load}>{(r) => <SpeechCompareView r={r} />}</Waiting>;
 }
 
+/** Answer times split by how long the key was held: tells a slower engine from longer speech. */
+function AnswersByHoldTable({ engines }: { engines: Array<[string, EngineReport]> }) {
+  const { t } = useI18n();
+  const rows = engines.filter(([, e]) => e.answered_by_hold?.some((b) => b.count > 0));
+  if (rows.length === 0) return null;
+  const labels = rows[0]![1].answered_by_hold!.map((b) => b.label);
+  const title = t("speech.byHold");
+  return (
+    <section className="table-section" aria-label={title}>
+      <h2>{title}</h2>
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">{t("col.engine")}</th>
+              {labels.map((label) => (
+                <th scope="col" key={label}>
+                  {label} s
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(([name, e]) => (
+              <tr key={name}>
+                <th scope="row">{name}</th>
+                {e.answered_by_hold!.map((b) => (
+                  <td key={b.label}>{b.count > 0 ? `${spread(b)} (${formatCount(b.count)})` : "—"}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="muted">{t("speech.byHold.note")}</p>
+    </section>
+  );
+}
+
 export function SpeechCompareView({ r }: { r: SpeechReport }) {
   const { t, rich } = useI18n();
   if (r.decisions + r.undone === 0 && lostUtterances(r) + r.partial === 0) {
@@ -355,6 +395,7 @@ export function SpeechCompareView({ r }: { r: SpeechReport }) {
           </table>
         </div>
       </section>
+      <AnswersByHoldTable engines={engines} />
       <p className="muted">{t("speech.footnote")}</p>
     </>
   );

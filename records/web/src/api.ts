@@ -201,6 +201,8 @@ export interface EngineReport {
   pending: number;
   /** How long this engine took to answer, from the key release. */
   answered: Spread;
+  /** `answered` split by how long the key was held, in seconds, shortest first. Absent from servers older than this field. */
+  answered_by_hold?: Array<Spread & { label: string }>;
   /** Utterances whose chosen text came from this engine and stayed. */
   chosen: number;
   /** Utterances whose chosen text came from this engine and were undone by Backspace right after. */

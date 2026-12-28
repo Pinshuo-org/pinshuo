@@ -123,6 +123,22 @@ describe("SpeechCompareView", () => {
     expect(tile("Utterances with no text")).toContain("7"); // 4 + 1 + 2
   });
 
+  it("splits answer times by how long the key was held, and leaves the table out when the server does not send it", () => {
+    const { unmount } = render(<SpeechCompareView r={speech} />);
+    expect(screen.queryByRole("region", { name: "Answer time by how long the key was held" })).toBeNull();
+    unmount();
+    const answered_by_hold = [
+      { label: "<5", count: 90, p50_ms: 800, p90_ms: 1500 },
+      { label: "5-10", count: 0, p50_ms: 0, p90_ms: 0 },
+    ];
+    render(<SpeechCompareView r={{ ...speech, engines: { ...speech.engines, azure: { ...speech.engines.azure!, answered_by_hold } } }} />);
+    const table = screen.getByRole("region", { name: "Answer time by how long the key was held" });
+    expect(table.textContent).toContain("<5 s");
+    expect(table.textContent).toContain("0.8 s / 1.5 s (90)");
+    expect(table.textContent).toContain("—");
+    expect(table.textContent).not.toContain("funasr");
+  });
+
   it("does not recommend from too few hand-decided cards", () => {
     const few = { ...speech, engines: { azure: { ...speech.engines.azure!, human_cards: 5, human_won: 5 } } };
     render(<SpeechCompareView r={few} />);

@@ -20,6 +20,8 @@
 //! - **Timing** (decision 0054): how long the key was held and the wait after release, over the decisions and misses that say (a zero means "not said" and is left out), and for each engine
 //!   how long after release its text arrived (`answered`). They are summarised as a count, the median and the 90th percentile (nearest rank). `timeout` is an engine that did not answer
 //!   before the Gateway's time limit; before decision 0054 these were counted as `failed`, and old events still are.
+//! - **Answer time by key-hold length** (`answered_by_hold`): the same answer times split by how long the key was held, so that a slower engine can be told from longer speech.
+//!   It takes the decisions that say both times. Engines that did not answer are not in it, so it says nothing about timeouts.
 
 use std::collections::BTreeMap;
 
@@ -54,6 +56,23 @@ impl Spread {
     }
 }
 
+/// Key-hold buckets: `(label in seconds, max inclusive in milliseconds)`. The last one is open-ended.
+const HOLDS: [(&str, u32); 5] = [
+    ("<5", 4_999),
+    ("5-10", 9_999),
+    ("10-20", 19_999),
+    ("20-40", 39_999),
+    ("40+", u32::MAX),
+];
+
+/// An engine's answer times over the utterances whose key was held for the length in `label`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HoldSpread {
+    pub label: &'static str,
+    #[serde(flatten)]
+    pub answered: Spread,
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
 pub struct EngineReport {
     /// Decisions in which this engine had a lane (with or without text).
@@ -80,6 +99,8 @@ pub struct EngineReport {
     pub pending: u64,
     /// How long after release this engine's text arrived (decision 0054).
     pub answered: Spread,
+    /// `answered` split by how long the key was held: one item per bucket, shortest first.
+    pub answered_by_hold: Vec<HoldSpread>,
     /// Utterances whose chosen text came from this engine and stayed (not undone). `undone / (chosen + undone)` is the engine's undo rate (decision 0064 step 9).
     pub chosen: u64,
     /// Utterances whose chosen text came from this engine and were undone by Backspace right after they went in.
@@ -165,6 +186,7 @@ pub fn speech_report(
     };
     let (mut holds, mut waits) = (Vec::new(), Vec::new());
     let mut answered: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+    let mut by_hold: BTreeMap<String, [Vec<u32>; HOLDS.len()]> = BTreeMap::new();
     let mut note = |timing: &Timing| {
         holds.push(timing.hold_ms);
         waits.push(timing.wait_ms);
@@ -197,11 +219,17 @@ pub fn speech_report(
             r.engines.entry(engine.clone()).or_default().chosen += 1;
         }
         note(timing);
+        let bucket = (timing.hold_ms > 0)
+            .then(|| HOLDS.iter().position(|(_, max)| timing.hold_ms <= *max))
+            .flatten();
         for lane in lanes {
             answered
                 .entry(lane.engine.clone())
                 .or_default()
                 .push(lane.answered_ms);
+            if let Some(bucket) = bucket {
+                by_hold.entry(lane.engine.clone()).or_default()[bucket].push(lane.answered_ms);
+            }
         }
         add(&mut r, d, *selection, engines, lanes);
     }
@@ -232,6 +260,17 @@ pub fn speech_report(
     r.wait = Spread::of(waits);
     for (engine, values) in answered {
         r.engines.entry(engine).or_default().answered = Spread::of(values);
+    }
+    for (engine, e) in &mut r.engines {
+        let mut values = by_hold.remove(engine).unwrap_or_default();
+        e.answered_by_hold = HOLDS
+            .iter()
+            .zip(&mut values)
+            .map(|((label, _), v)| HoldSpread {
+                label,
+                answered: Spread::of(std::mem::take(v)),
+            })
+            .collect();
     }
     r
 }
@@ -570,6 +609,50 @@ mod tests {
             (r.engines["b"].timeout, r.engines["b"].failed),
             (1, 0),
             "a timeout is not a failure"
+        );
+    }
+
+    #[test]
+    fn answer_times_are_split_by_how_long_the_key_was_held() {
+        let r = report([
+            timed(1, 4_999, 100, &[("a", "甲", 100), ("b", "甲", 700)]),
+            timed(2, 5_000, 100, &[("a", "甲", 200), ("b", "甲", 0)]),
+            timed(3, 9_999, 100, &[("a", "甲", 400)]),
+            timed(4, 60_000, 100, &[("a", "甲", 900)]),
+            // A decision that does not say how long the key was held is in no bucket.
+            timed(5, 0, 100, &[("a", "甲", 5_000)]),
+        ]);
+        let counts = |engine: &str| -> Vec<(&str, u64, u32)> {
+            r.engines[engine]
+                .answered_by_hold
+                .iter()
+                .map(|b| (b.label, b.answered.count, b.answered.p90_ms))
+                .collect()
+        };
+        assert_eq!(
+            counts("a"),
+            [
+                ("<5", 1, 100),
+                ("5-10", 2, 400),
+                ("10-20", 0, 0),
+                ("20-40", 0, 0),
+                ("40+", 1, 900)
+            ]
+        );
+        assert_eq!(
+            counts("b"),
+            [
+                ("<5", 1, 700),
+                ("5-10", 0, 0),
+                ("10-20", 0, 0),
+                ("20-40", 0, 0),
+                ("40+", 0, 0)
+            ],
+            "a lane that did not say when it answered counts for nothing"
+        );
+        assert_eq!(
+            r.engines["a"].answered.count, 5,
+            "the overall spread is unchanged"
         );
     }
 

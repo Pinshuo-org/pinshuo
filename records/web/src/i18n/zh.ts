@@ -214,6 +214,8 @@ export const zh: Record<MessageKey, string> = {
   "speech.picked.empty": "还没有手动决定的选择卡片",
   "speech.engineTable": "引擎对比",
   "speech.engineByEngine": "逐个引擎",
+  "speech.byHold": "按按住时长分档的返回用时",
+  "speech.byHold.note": "松开后返回用时的中位数 / 第 90 百分位,括号里是返回次数。列是按住按键的时长。没有返回的引擎不计在内。",
   "col.engine": "引擎",
   "col.utterances": "语音数",
   "col.failed": "失败",
