@@ -4,6 +4,8 @@
 
 拼说是一款结合拼音打字和语音听写的中文输入法。在 Linux 上配置语音后，打字时也能用语音补充。默认使用万象拼音。Windows 版目前只支持拼音。
 
+**[在浏览器里试用](https://pinshuo-demo.hagicode.com/)**(不用安装,语音和数据是编好的) · [文档](https://pinshuo.hagicode.com/)
+
 ## 在 Linux 上安装
 
 在 x86_64 的 Fedora 44+、Debian 13+ 或 Ubuntu 25.04+ 上，可以用[发布页的安装脚本](https://github.com/Pinshuo-org/pinshuo/releases)搭配 fcitx5 或 IBus。先确认当前用户能运行 Podman 或 Docker。脚本会下载万象词库、启动后台服务并安装拼音输入法。

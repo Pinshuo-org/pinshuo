@@ -4,6 +4,8 @@ English · [简体中文](README.zh-CN.md)
 
 Pinshuo is a Chinese input method that combines pinyin typing and voice dictation. With voice configured on Linux, you can type and dictate in the same input session. The default pinyin setup uses Wanxiang Pinyin. The Windows edition supports pinyin only.
 
+**[Try it in your browser](https://pinshuo-demo.hagicode.com/)** (nothing to install; voice and data are made up) · [Documentation](https://pinshuo.hagicode.com/en-US/)
+
 ## Install on Linux
 
 On x86_64 Fedora 44+, Debian 13+ or Ubuntu 25.04+, use the [release installer](https://github.com/Pinshuo-org/pinshuo/releases) with fcitx5 or IBus. Make sure you can run Podman or Docker as your regular user. The script downloads the Wanxiang dictionary, starts the background services and installs the pinyin input method.
