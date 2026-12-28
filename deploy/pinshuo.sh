@@ -25,12 +25,13 @@ RECORDS_PROXY_BIND=${PINSHUO_RECORDS_PROXY_BIND:-auto}
 # Wanxiang Pinyin backend (librime + Wanxiang scheme, decision 0010): an optional second pinyin provider, enabled in gateway.toml with pinyin_engines.
 WANXIANG_IMAGE=${PINSHUO_WANXIANG_IMAGE:-pinshuo-backend-wanxiang:local}
 WANXIANG_CONTAINER=${PINSHUO_WANXIANG_CONTAINER:-pinshuo-wanxiang}
-# Speech engines: sensevoice funasr qwen azure azurelive xunfei. One container per engine; the recognition service and the adapter backend share the same container
+# Speech engines: sensevoice funasr qwen azure azurelive xunfei tinyasr. One container per engine; the recognition service and the adapter backend share the same container
 # (backends/asr/services/; xunfei uses its own Containerfile, the others choose the engine with the ENGINE build argument). No recognition service is needed on the host.
 # One image per engine, pinshuo-backend-asr-<engine>:local, which can be overridden with PINSHUO_ASR_<ENGINE>_IMAGE.
 # The container is named pinshuo-asr-<engine id>; the backend id in the Gateway config is the same as the engine id.
-ASR_ENGINES="sensevoice funasr qwen azure azurelive xunfei"
+ASR_ENGINES="sensevoice funasr qwen azure azurelive xunfei tinyasr"
 # Default start order (Gateway's priority comes from speech_engines in gateway.toml, not from this).
+# tinyasr is experimental (decision 0084): not listed here, so it starts only when named (PINSHUO_ASR_ENGINES or restart-asr).
 ASR_ENGINES_DEFAULT="sensevoice funasr azure azurelive xunfei qwen"
 
 UID_NUM=$(id -u)
@@ -52,6 +53,7 @@ COLLECTOR_DIR=${PINSHUO_COLLECTOR_DIR:-$DEFAULT_DATA_DIR/pinshuo/collector}
 SENSEVOICE_MODEL_DIR=${PINSHUO_SENSEVOICE_MODEL_DIR:-$DEFAULT_DATA_DIR/local-asr-service/models/sense-voice}
 FUNASR_MODEL_DIR=${PINSHUO_FUNASR_MODEL_DIR:-$DEFAULT_DATA_DIR/funasr-asr-service/models/funasr-nano-int8}
 QWEN_MODEL_DIR=${PINSHUO_QWEN_MODEL_DIR:-$DEFAULT_DATA_DIR/qwen-asr-service/models/qwen3-asr-0.6b}
+TINYASR_MODEL_DIR=${PINSHUO_TINYASR_MODEL_DIR:-$DEFAULT_DATA_DIR/pinshuo/tinyasr-models}
 # azure has no model; it needs a key and a vocabulary. The key directory must contain credentials.env (mounted read-only at $XDG_CONFIG_HOME/azure-speech-service in the container;
 # keys are not in the image). The vocabulary directory (phrase hints, with voice-terms/ and hotwords/) is optional: if it does not exist it is not mounted, and recognition works without a phrase list.
 AZURE_CONFIG_DIR=${PINSHUO_AZURE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/azure-speech-service}
@@ -235,7 +237,7 @@ usage() {
 Usage: bash deploy/pinshuo.sh <command> [arguments]
 
 Commands:
-  build [all|gateway|collector|records|doubao|wanxiang|qingjian|libime|asr|asr-<engine>]   build images (default all; excludes the qingjian and libime prototypes, the collector service and the records center; asr builds all speech images, while asr-sensevoice, asr-funasr, asr-qwen, asr-azure, asr-azurelive and asr-xunfei build just one)
+  build [all|gateway|collector|records|doubao|wanxiang|qingjian|libime|asr|asr-<engine>]   build images (default all; excludes the qingjian and libime prototypes, the collector service and the records center; asr builds all speech images except the experimental tinyasr, while asr-sensevoice, asr-funasr, asr-qwen, asr-azure, asr-azurelive, asr-xunfei and asr-tinyasr build just one)
   up [--gateway-only]          start the container set (--gateway-only starts only Gateway, no backends)
   down                         stop and remove the containers, and any leftover Unix sockets
   status                       show container state and socket paths
@@ -275,7 +277,7 @@ Common environment variables:
                           is the libime prototype image (default pinshuo-backend-libime:local). Build them with build qingjian and build libime
   PINSHUO_QINGJIAN_DICT_DIR Qingjian real lexicon directory (default $XDG_DATA_HOME/pinshuo/qingjian); if it contains dict.qj, it is mounted read-only into the container and used; otherwise the sample lexicon in the image is used
   PINSHUO_ASR_<engine>_IMAGE  image for a speech engine (SENSEVOICE, FUNASR, QWEN, AZURE, AZURELIVE, XUNFEI), including the recognition service and adapter backend (default pinshuo-backend-asr-<engine>:local)
-  PINSHUO_<engine>_MODEL_DIR  model directory for SENSEVOICE, FUNASR, QWEN (default $XDG_DATA_HOME/<service name>/models/<model name>, see backends/asr/services/README.md)
+  PINSHUO_<engine>_MODEL_DIR  model directory for SENSEVOICE, FUNASR, QWEN (default $XDG_DATA_HOME/<service name>/models/<model name>, see backends/asr/services/README.md) and TINYASR (default $XDG_DATA_HOME/pinshuo/tinyasr-models)
   PINSHUO_XUNFEI_RUNTIME_IMAGE  base image for xunfei, i.e. the built Xunfei runtime (default localhost/taijie-xunfei-runtime:2.0.51)
   PINSHUO_ADAPTERS_DIR    checkout directory of the commercial input method adapter repo pinshuo-ime-adapters (default ../pinshuo-ime-adapters)
   PINSHUO_AZURE_CONFIG_DIR azure key directory; it must contain credentials.env (default $XDG_CONFIG_HOME/azure-speech-service)
@@ -286,7 +288,7 @@ Common environment variables:
   PINSHUO_TRANSLATE_KEY_DIR  voice translation key directory, optional (default $XDG_CONFIG_HOME/pinshuo-translate); the file azure.key in it is the Azure Translator key. Gateway mounts it read-only (decision 0068)
   PINSHUO_LOG_MAX_SIZE    per-container log size limit (default 10mb; old content is truncated when it is exceeded; each container also has a memory limit and restart on failure, see the start of the script)
   PINSHUO_PROBE_BIN       path to the probe program (default: the one already built in target/release or target/debug; if neither exists, cargo run)
-  PINSHUO_ASR_ENGINES     speech engines to start, space-separated (sensevoice funasr azure azurelive xunfei qwen); none starts none;
+  PINSHUO_ASR_ENGINES     speech engines to start, space-separated (sensevoice funasr azure azurelive xunfei qwen, plus the experimental tinyasr, never started by default); none starts none;
                           if unset, start those whose model (azure: key; xunfei: image) is complete
 USAGE
 }
@@ -368,6 +370,7 @@ asr_model_dir() {
     sensevoice) printf '%s' "$SENSEVOICE_MODEL_DIR" ;;
     funasr) printf '%s' "$FUNASR_MODEL_DIR" ;;
     qwen) printf '%s' "$QWEN_MODEL_DIR" ;;
+    tinyasr) printf '%s' "$TINYASR_MODEL_DIR" ;;
     azure) printf '%s' "$AZURE_CONFIG_DIR" ;;
     azurelive) printf '%s' "$AZURELIVE_CONFIG_DIR" ;;
     xunfei) printf '' ;;
@@ -379,6 +382,7 @@ asr_model_marker() {
     sensevoice) printf 'model.int8.onnx' ;;
     funasr) printf 'llm.int8.onnx' ;;
     qwen) printf 'onnx_inference.py' ;;
+    tinyasr) printf 'zh.tzf' ;;
   esac
 }
 
@@ -439,13 +443,14 @@ start_asr_engine() {
   local cmd=(--listen "unix:/run/pinshuo/$id.sock" --engine-id "$id")
   # Speech priority (decisions 0029, 0035): when Gateway auto-registers, it sorts the speech engine list by this; lower numbers win.
   # One adapter program runs several engines, so it is set here. Xunfei is its own program with the priority in its own declaration, so the argument is not passed.
-  # Priorities for all backends: network recognizers first (Doubao 10, Sogou 20, azure 30, azurelive 31, Xunfei 40), local models after (sensevoice 50, funasr 60, qwen 70).
+  # Priorities for all backends: network recognizers first (Doubao 10, Sogou 20, azure 30, azurelive 31, Xunfei 40), local models after (sensevoice 50, funasr 60, qwen 70), the experimental tinyasr last (80).
   case "$id" in
     azure) cmd+=(--speech-priority 30) ;;
     azurelive) cmd+=(--speech-priority 31) ;;
     sensevoice) cmd+=(--speech-priority 50) ;;
     funasr) cmd+=(--speech-priority 60) ;;
     qwen) cmd+=(--speech-priority 70) ;;
+    tinyasr) cmd+=(--speech-priority 80) ;;
   esac
   # Xunfei's runtime already runs as root in its container, so do not use keep-id;
   # in rootless podman the container's root is the host's current user, which can still read the host audio socket and write the shared socket directory.
@@ -616,12 +621,18 @@ build_asr_engine() {
       --build-arg "XUNFEI_RUNTIME_IMAGE=$XUNFEI_RUNTIME_IMAGE" -t "$(asr_engine_image xunfei)" "$ADAPTERS_ROOT"
     return
   fi
+  if [ "$1" = "tinyasr" ]; then
+    podman build -f "$ROOT/backends/tinyasr/Containerfile" -t "$(asr_engine_image tinyasr)" "$ROOT"
+    return
+  fi
   podman build -f "$ROOT/backends/asr/services/Containerfile" --build-arg "ENGINE=$1" -t "$(asr_engine_image "$1")" "$ROOT"
 }
 
 build_asr_engines() {
   local id
   for id in $ASR_ENGINES; do
+    # Experimental and GPL (decision 0084): built only by an explicit build asr-tinyasr.
+    [ "$id" != "tinyasr" ] || continue
     # Machines without Xunfei source or its base image do not build Xunfei, so it does not block the other engines (only an explicit build asr-xunfei reports the error).
     if [ "$id" = "xunfei" ] && ! have_source "$XUNFEI_SRC"; then
       printf 'skipping xunfei: the Xunfei backend in pinshuo-ime-adapters was not found (commercial license, private repo)\n' >&2
@@ -747,11 +758,11 @@ cmd_build() {
     asr)
       build_asr_engines
       ;;
-    asr-sensevoice|asr-funasr|asr-qwen|asr-azure|asr-azurelive|asr-xunfei)
+    asr-sensevoice|asr-funasr|asr-qwen|asr-azure|asr-azurelive|asr-xunfei|asr-tinyasr)
       build_asr_engine "${target#asr-}"
       ;;
     *)
-      die_usage "unknown build target: $target (choose from all|gateway|collector|records|doubao|wanxiang|qingjian|libime|asr|asr-sensevoice|asr-funasr|asr-qwen|asr-azure|asr-azurelive|asr-xunfei)"
+      die_usage "unknown build target: $target (choose from all|gateway|collector|records|doubao|wanxiang|qingjian|libime|asr|asr-sensevoice|asr-funasr|asr-qwen|asr-azure|asr-azurelive|asr-xunfei|asr-tinyasr)"
       ;;
   esac
 }
@@ -995,10 +1006,10 @@ cmd_down() {
   for id in $PROTO_PROTOTYPES; do
     stop_and_remove_container "$(prototype_container "$id")"
   done
-  for id in $ASR_ENGINES_DEFAULT; do
+  for id in $ASR_ENGINES; do
     stop_and_remove_container "$(asr_container "$id")"
   done
-  for sock in "$RUN_DIR/gateway.sock" "$RUN_DIR/export.sock" "$RUN_DIR/doubao.sock" "$RUN_DIR/wanxiang.sock" "$RUN_DIR/rime-ice.sock" "$RUN_DIR/rime-frost.sock" "$RUN_DIR/qingjian.sock" "$RUN_DIR/libime.sock" "$RUN_DIR"/{sensevoice,funasr,azure,azurelive,xunfei,qwen}.sock; do
+  for sock in "$RUN_DIR/gateway.sock" "$RUN_DIR/export.sock" "$RUN_DIR/doubao.sock" "$RUN_DIR/wanxiang.sock" "$RUN_DIR/rime-ice.sock" "$RUN_DIR/rime-frost.sock" "$RUN_DIR/qingjian.sock" "$RUN_DIR/libime.sock" "$RUN_DIR"/{sensevoice,funasr,azure,azurelive,xunfei,qwen,tinyasr}.sock; do
     if [ -S "$sock" ]; then
       rm -f -- "$sock"
     fi
@@ -1038,7 +1049,7 @@ cmd_status() {
   podman ps -a --filter "name=^(${GATEWAY_CONTAINER}|${COLLECTOR_CONTAINER}|${RECORDS_CONTAINER}|${DOUBAO_CONTAINER}|${WANXIANG_CONTAINER}|pinshuo-rime-.*|pinshuo-qingjian|pinshuo-libime|pinshuo-asr-.*)$" \
     --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'
   printf '\nRun dir: %s\n' "$RUN_DIR"
-  for sock in gateway.sock export.sock doubao.sock wanxiang.sock rime-ice.sock rime-frost.sock qingjian.sock libime.sock sensevoice.sock funasr.sock azure.sock azurelive.sock xunfei.sock qwen.sock; do
+  for sock in gateway.sock export.sock doubao.sock wanxiang.sock rime-ice.sock rime-frost.sock qingjian.sock libime.sock sensevoice.sock funasr.sock azure.sock azurelive.sock xunfei.sock qwen.sock tinyasr.sock; do
     if [ -S "$RUN_DIR/$sock" ]; then
       printf '  %s: present (%s)\n' "$sock" "$(stat -c '%a %U:%G' "$RUN_DIR/$sock")"
     else
@@ -1073,11 +1084,11 @@ cmd_logs() {
     qingjian|libime)
       podman logs "$(prototype_container "$target")"
       ;;
-    sensevoice|funasr|azure|azurelive|xunfei|qwen)
+    sensevoice|funasr|azure|azurelive|xunfei|qwen|tinyasr)
       podman logs "$(asr_container "$target")"
       ;;
     *)
-      die_usage "specify a logs target: gateway, collector, records, doubao, wanxiang, rime-ice, rime-frost, qingjian, libime, or a speech engine (sensevoice funasr azure azurelive xunfei qwen)"
+      die_usage "specify a logs target: gateway, collector, records, doubao, wanxiang, rime-ice, rime-frost, qingjian, libime, or a speech engine (sensevoice funasr azure azurelive xunfei qwen tinyasr)"
       ;;
   esac
 }
@@ -1115,7 +1126,7 @@ probe_requires() {
     doubao|xunfei) printf '%s\n' --require "$f/pinyin=1" --require "$f/speech=1" --require "$f/exclusive=1" ;;
     wanxiang|rime-ice|rime-frost|qingjian|libime|sogou) printf '%s\n' --require "$f/pinyin=1" ;;
     sensevoice|funasr|qwen) printf '%s\n' --require "$f/speech=1" ;;
-    azure|azurelive) printf '%s\n' --require "$f/speech=1" --require "$f/vocabulary=1" ;;
+    azure|azurelive|tinyasr) printf '%s\n' --require "$f/speech=1" --require "$f/vocabulary=1" ;;
   esac
 }
 
