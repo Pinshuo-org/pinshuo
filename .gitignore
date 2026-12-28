@@ -33,3 +33,7 @@ credentials.env
 /backends/qingjian/target/
 # Build output of the libime backend (backends/libime).
 /backends/libime/target/
+
+# Patched tinyasr checkout and build output of the tinyasr decoder (backends/tinyasr).
+/backends/tinyasr-src/
+/backends/tinyasr/target/
