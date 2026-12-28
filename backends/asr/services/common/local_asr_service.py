@@ -447,12 +447,15 @@ def json_line(value):
 
 
 def make_handler(service):
+    # a service that takes a vocabulary sets a larger limit of its own
+    limit = getattr(service, "max_request_bytes", MAX_REQUEST_BYTES)
+
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):
             owner = id(self)
             try:
                 for raw in self.rfile:
-                    if len(raw) >= MAX_REQUEST_BYTES:
+                    if len(raw) >= limit:
                         self.wfile.write(json_line({"ok": False, "error": "invalid_request"}))
                         continue
                     try:

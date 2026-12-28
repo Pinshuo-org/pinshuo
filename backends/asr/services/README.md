@@ -21,6 +21,7 @@ services/
 | `qwen` | Qwen3-ASR-0.6B (ONNX Runtime, CPU) | containerized |
 | `azure` | Azure Speech SDK (cloud service, audio is uploaded) | containerized |
 | `azurelive` | `gpt-live-transcribe` over the Azure realtime WebSocket (cloud service, audio is uploaded) | containerized |
+| `tinyasr` | tinyasr, Chinese model, with hotwords (CPU) | experimental, not started by default; its own image, see [`backends/tinyasr`](../../tinyasr/README.md) |
 
 ## Origins
 
@@ -28,10 +29,11 @@ The scripts are copied from taijie-ime's recognition services (installed under `
 
 | File | Origin | Changes |
 | --- | --- | --- |
-| `common/local_asr_service.py` | `funasr-asr-service/local_asr_service.py` (the same as the one in `qwen-asr-service`, and newer than the one in `local-asr-service`: the engine can be passed in, `serve` can specify the socket and label, and no draft is made when the draft interval is 0) | None, copied as is. All three engines share this one file |
+| `common/local_asr_service.py` | `funasr-asr-service/local_asr_service.py` (the same as the one in `qwen-asr-service`, and newer than the one in `local-asr-service`: the engine can be passed in, `serve` can specify the socket and label, and no draft is made when the draft interval is 0) | A service may set `max_request_bytes` for larger request lines (tinyasr's vocabulary). All these engines share this one file |
 | `funasr/funasr_asr_service.py` | `funasr-asr-service/funasr_asr_service.py` | None |
 | `qwen/qwen_asr_service.py` | `qwen-asr-service/qwen_asr_service.py` | None |
 | `azure/azure_service.py` | `azure-speech-service/azure_service.py` | None |
+| `tinyasr/tinyasr_asr_service.py` | Written in this repository | |
 
 `azurelive/azurelive_service.py` was written in this repository (decision 0077). Its tests need no network or key: `python3 -B azurelive/test_azurelive.py`, run from this directory.
 
