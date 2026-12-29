@@ -68,7 +68,7 @@ $DataMarker = '.pinshuo-install-data'
 # Wanxiang data: keep these three lines equal to the ones in deploy/pinshuo-install.sh (deploy/tests/install-ps1-dry-run.sh checks it).
 $WanxiangVersion = 'v18.3.0'
 $WanxiangZipSha256 = if ($env:PINSHUO_WANXIANG_ZIP_SHA256) { $env:PINSHUO_WANXIANG_ZIP_SHA256 } else { 'b27218b5f5a417c5f18324d0a02f94e9b51aa9069564c400f435e07077febf9a' }
-$WanxiangGramSha256 = if ($env:PINSHUO_WANXIANG_GRAM_SHA256) { $env:PINSHUO_WANXIANG_GRAM_SHA256 } else { '8faf066988a00fdd31e0d80f231e0b8db8ea78f3412b3214c700fd3ebb53af0e' }
+$WanxiangGramSha256 = if ($env:PINSHUO_WANXIANG_GRAM_SHA256) { $env:PINSHUO_WANXIANG_GRAM_SHA256 } else { 'f524299e34277883f36068ec2cd036bac91d16656c39f66279c91408aa0a742b' }
 $WanxiangZipUrl = if ($env:PINSHUO_WANXIANG_ZIP_URL) { $env:PINSHUO_WANXIANG_ZIP_URL } else { "https://github.com/amzxyz/rime_wanxiang/releases/download/$WanxiangVersion/rime-wanxiang-base.zip" }
 $WanxiangGramUrl = if ($env:PINSHUO_WANXIANG_GRAM_URL) { $env:PINSHUO_WANXIANG_GRAM_URL } else { 'https://github.com/amzxyz/rime-wanxiang-data/releases/download/LTS/wanxiang-lts-zh-hans.gram' }
 
