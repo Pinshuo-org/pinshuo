@@ -184,6 +184,9 @@ fn run() -> ExitCode {
         );
         return ExitCode::from(1);
     };
+    // IMKServer looks the class up by the name in Info.plist when it is created. Registering it any later leaves the server with no controller
+    // class: applications still activate the input method, but every key passes through as a Latin letter.
+    controller::register_class();
     // SAFETY: plain initialisers with valid, non-nil arguments, on the main thread.
     let server = unsafe {
         IMKServer::initWithName_bundleIdentifier(
@@ -236,7 +239,6 @@ fn run() -> ExitCode {
     APP.with(|cell| {
         let _ = cell.set(app);
     });
-    controller::register_class();
     log(LogLevel::Info, &format!("serving {connection_name}"));
     NSApplication::sharedApplication(mtm).run();
     ExitCode::SUCCESS

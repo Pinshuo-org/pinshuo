@@ -146,8 +146,7 @@ impl Controller {
     }
 }
 
-/// Makes sure the class is registered with the Objective-C runtime before IMK looks it up by name.
-/// Registers the controller class with the Objective-C runtime before IMK looks it up by name.
+/// Registers the controller class with the Objective-C runtime. Must run before `IMKServer` is created, which looks it up by name.
 pub fn register_class() {
     let name = Controller::class().name().to_string_lossy();
     debug_assert_eq!(
