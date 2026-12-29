@@ -3,7 +3,7 @@
 An InputMethodKit (IMK) input method in Rust that links `frontends/core` directly (decision [0074](../../docs/decisions/0074-macos-frontend.md), plan [0074](../../docs/plans/0074-macos-frontend.md)).
 First version: pinyin only, with the system candidate window (`IMKCandidates`). The Gateway and the Wanxiang backend run in containers (`deploy/macos/pinshuo-install.sh`), and the app reaches the Gateway over loopback TCP.
 
-**Not yet run on a Mac.** The logic is tested on Linux against the fake Gateway. The IMK glue is type-checked for `aarch64-apple-darwin` and `x86_64-apple-darwin`. CI on `macos-15` links it and builds the bundle and the package. Nobody has typed with it yet.
+**Partly accepted on a Mac** (2026-12-29, Apple silicon, macOS 27.3, `scripts/install-dev.sh`, Colima): typing pinyin in TextEdit works, with the system candidate window. The rest of decision item 9 has not been run (see below). The logic is tested against the fake Gateway, and CI on `macos-15` links the app and builds the bundle and the package.
 
 ## Layout
 
@@ -66,11 +66,13 @@ Release builds are unsigned until the macOS signing secrets are set (see the `ma
 - The key path is `inputText:key:modifiers:client:`. The candidate window has `IMKCandidatesSendServerKeyEventFirst` set, so the controller sees digits, arrows and space before the window does. The window does not dismiss itself.
 - Each controller (one per client text field) owns an `Engine` keyed by the controller's address. Engines share one `Client` and one `SessionTable`. Gateway calls time out after 700 ms. When the Gateway is down, keys go back to the app.
 - `IMKCandidates` asks for its contents (`candidates:`) while a key is still being handled. The surface caches the texts it last showed and answers from that cache, so the engine is not re-entered.
+- The controller class is registered before `IMKServer` is created. Registered any later, the system still activates the input method but no controller is ever made, and every key passes through as a Latin letter.
 - Panics are caught at every Objective-C entry point and logged. The key goes back to the app.
 - Timers from core hold non-`Send` callbacks. They stay in a main-thread table, and only an id crosses the dispatch queue.
 
 ## Not done yet
 
-- Acceptance on a real Mac (decision item 9): typing in TextEdit, Safari, Terminal and a Qt or Electron app; secure input; switching input sources mid-composition; first-install registration without logging out.
+- The rest of acceptance (decision item 9): selection by number, Backspace, Enter and Escape on a Mac; Safari, Terminal and a Qt or Electron app; secure input; switching input sources mid-composition; a stopped Gateway; the `.pkg` on a clean Mac.
+- Punctuation is half-width English by default, as on Linux. There is no toolbar on macOS to switch it: write `chinese` to `~/.config/pinshuo/punctuation`.
 - Signing and notarization: the code paths exist, but no Developer ID is configured.
 - Candidate cards from the Qt helper, the toolbar, voice.
