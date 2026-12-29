@@ -1,10 +1,10 @@
 //! Connects to the management service of the running Gateway (decision 0041).
 //!
-//! Address sources, first match wins: `--gateway`, the environment variable `PINSHUO_GATEWAY_ADDR` (the same one the frontend uses), `$PINSHUO_RUN_DIR/gateway.sock`,
+//! Address sources, first match wins: `--gateway`, the environment variable `PINSHUO_GATEWAY_ADDR` (the same one the frontend uses), `gateway-addr` in the config directory, `$PINSHUO_RUN_DIR/gateway.sock`,
 //! `$XDG_RUNTIME_DIR/pinshuo/gateway.sock` (the default location used by `deploy/pinshuo.sh`). Syntax: `unix:/absolute/path` or `127.0.0.1:port`.
 //! Not finding an address, or failing to connect, is not an error: the caller falls back to the file.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hyper_util::rt::TokioIo;
@@ -42,12 +42,18 @@ pub fn parse(raw: &str) -> Result<Target, String> {
     }
 }
 
-/// Finds the address by priority. A wrong `flag` or environment variable is an error (never silently ignored); when neither is set, `Ok(None)`.
-pub fn target(flag: Option<&str>) -> Result<Option<Target>, String> {
+/// Finds the address by priority. A wrong `flag`, environment variable or `gateway-addr` file is an error (never silently ignored);
+/// when there is no address at all, `Ok(None)`. The file is the one the macOS setup script writes into the config directory.
+pub fn target(flag: Option<&str>, config_dir: Option<&Path>) -> Result<Option<Target>, String> {
     let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let file = || {
+        let text = std::fs::read_to_string(config_dir?.join("gateway-addr")).ok()?;
+        text.lines().next().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string)
+    };
     if let Some(raw) = flag
         .map(str::to_string)
         .or_else(|| var("PINSHUO_GATEWAY_ADDR"))
+        .or_else(file)
     {
         return parse(&raw).map(Some);
     }
@@ -123,6 +129,18 @@ async fn connect(target: &Target) -> Result<Channel, tonic::transport::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gateway_addr_file_is_read_from_the_config_directory() {
+        let dir = std::env::temp_dir().join(format!("pinshuo-cli-addr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("gateway-addr"), "127.0.0.1:50151\n").unwrap();
+        // The environment variable ranks above the file, so skip the check when the caller's shell sets it.
+        if std::env::var_os("PINSHUO_GATEWAY_ADDR").is_none() {
+            assert_eq!(target(None, Some(&dir)), Ok(Some(Target::Tcp("127.0.0.1:50151".into()))));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn addresses_are_written_like_the_frontends_do() {

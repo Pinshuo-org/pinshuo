@@ -54,7 +54,7 @@ struct Cli {
     /// Picture gallery directory (default: the PINSHUO_IMAGES_DIR environment variable, otherwise $XDG_DATA_HOME/pinshuo/images; decision 0067)
     #[arg(long, global = true, value_name = "DIR")]
     images_dir: Option<PathBuf>,
-    /// Gateway address, `unix:/absolute/path` or `127.0.0.1:port` (default: read PINSHUO_GATEWAY_ADDR, then the default socket used by deploy/pinshuo.sh)
+    /// Gateway address, `unix:/absolute/path` or `127.0.0.1:port` (default: read PINSHUO_GATEWAY_ADDR, then gateway-addr in the config directory, then the default socket used by deploy/pinshuo.sh)
     #[arg(long, global = true, value_name = "ADDR")]
     gateway: Option<String>,
     /// Do not connect to the Gateway for the personal pinyin lexicon; edit the file directly (refused by the file lock while the Gateway runs)
@@ -255,6 +255,11 @@ struct Ctx {
 }
 
 impl Ctx {
+    fn gateway_target(&self) -> Result<Option<remote::Target>, String> {
+        let dir = self.config_dir.clone().or_else(paths::config_dir);
+        remote::target(self.gateway.as_deref(), dir.as_deref())
+    }
+
     fn store(&self) -> Result<Store, ConfigError> {
         match &self.config_dir {
             Some(dir) => Ok(Store::new(dir)),
@@ -572,7 +577,7 @@ fn lexicon(ctx: &Ctx, cmd: LexiconCommand) -> Output {
     };
     let mut note = None;
     if !ctx.offline {
-        if let Some(target) = remote::target(ctx.gateway.as_deref()).map_err(Failure)? {
+        if let Some(target) = ctx.gateway_target().map_err(Failure)? {
             if let Some(remote) = Remote::connect(&target) {
                 match run(&remote, "gateway") {
                     Err(StoreError::Fallback(why)) => note = Some(why),

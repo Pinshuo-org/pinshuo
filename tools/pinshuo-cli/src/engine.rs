@@ -9,7 +9,7 @@ use pinshuo_proto::admin::{
 };
 use serde_json::{json, Value};
 
-use crate::remote::{self, Remote};
+use crate::remote::Remote;
 use crate::{Ctx, Failure, Output};
 
 fn connect(ctx: &Ctx) -> Result<Remote, Failure> {
@@ -18,7 +18,7 @@ fn connect(ctx: &Ctx) -> Result<Remote, Failure> {
             "engine commands need a running Gateway and cannot be used with --offline".into(),
         ));
     }
-    let target = remote::target(ctx.gateway.as_deref())
+    let target = ctx.gateway_target()
         .map_err(Failure)?
         .ok_or_else(|| {
             Failure(
