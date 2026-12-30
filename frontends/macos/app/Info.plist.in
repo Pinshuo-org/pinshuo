@@ -30,6 +30,8 @@
 	<true/>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Pinshuo connects to the Gateway address you set, which can be a machine on your local network.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>按住语音键说话时录音，音频只发给本机的识别服务。</string>
 	<key>NSHumanReadableCopyright</key>

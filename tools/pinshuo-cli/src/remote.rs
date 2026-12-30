@@ -1,9 +1,10 @@
 //! Connects to the management service of the running Gateway (decision 0041).
 //!
 //! Address sources, first match wins: `--gateway`, the environment variable `PINSHUO_GATEWAY_ADDR` (the same one the frontend uses), `gateway-addr` in the config directory, `$PINSHUO_RUN_DIR/gateway.sock`,
-//! `$XDG_RUNTIME_DIR/pinshuo/gateway.sock` (the default location used by `deploy/pinshuo.sh`). Syntax: `unix:/absolute/path` or `127.0.0.1:port`.
+//! `$XDG_RUNTIME_DIR/pinshuo/gateway.sock` (the default location used by `deploy/pinshuo.sh`). Syntax: `unix:/absolute/path`, or `ip:port` with `127.0.0.1` or a private IPv4 address (decision 0086).
 //! Not finding an address, or failing to connect, is not an error: the caller falls back to the file.
 
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -24,7 +25,7 @@ pub enum Target {
     Tcp(String),
 }
 
-/// Parses `unix:/absolute/path` or `127.0.0.1:port` (the same form as the frontend's `PINSHUO_GATEWAY_ADDR`).
+/// Parses `unix:/absolute/path`, `127.0.0.1:port` or a private IPv4 `address:port` (the same form as the frontend's `PINSHUO_GATEWAY_ADDR`).
 pub fn parse(raw: &str) -> Result<Target, String> {
     let raw = raw.trim();
     if let Some(path) = raw.strip_prefix("unix:") {
@@ -34,10 +35,10 @@ pub fn parse(raw: &str) -> Result<Target, String> {
             Err(format!("{raw:?} is invalid: unix: must be followed by an absolute path"))
         };
     }
-    match raw.strip_prefix("127.0.0.1:").map(str::parse::<u16>) {
-        Some(Ok(port)) if port != 0 => Ok(Target::Tcp(format!("127.0.0.1:{port}"))),
+    match raw.parse::<SocketAddrV4>() {
+        Ok(a) if a.port() != 0 && (*a.ip() == Ipv4Addr::LOCALHOST || a.ip().is_private()) => Ok(Target::Tcp(a.to_string())),
         _ => Err(format!(
-            "{raw:?} is invalid: must be unix:/absolute/path or 127.0.0.1:port"
+            "{raw:?} is invalid: must be unix:/absolute/path, 127.0.0.1:port or a private IPv4 address:port"
         )),
     }
 }

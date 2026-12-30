@@ -1,16 +1,18 @@
 //! `PINSHUO_GATEWAY_ADDR`: the single configuration entry point for the frontend's Gateway connection. Corresponds to the C++ `gateway-address.*`.
 //!
-//! Only two forms are accepted: `unix:/absolute/path` (Unix socket) and `127.0.0.1:port` (loopback TCP). Anything else is an error,
+//! Only two forms are accepted: `unix:/absolute/path` (Unix socket) and `ip:port`, where `ip` is `127.0.0.1` or a private IPv4 address
+//! (decision 0086). Anything else, including host names and public addresses, is an error,
 //! and never silently falls back to another address or transport (blocking condition of decision 0002 / ADR 0002).
+
+use std::net::Ipv4Addr;
 
 pub const GATEWAY_ADDR_ENV: &str = "PINSHUO_GATEWAY_ADDR";
 
 const UNIX_PREFIX: &str = "unix:";
-const LOOPBACK_PREFIX: &str = "127.0.0.1:";
 /// `sockaddr_un.sun_path` is 108 bytes, including the trailing NUL.
 const MAX_UNIX_PATH_LENGTH: usize = 107;
 
-const EXPECTED: &str = "expected unix:/absolute/socket/path or 127.0.0.1:port";
+const EXPECTED: &str = "expected unix:/absolute/socket/path, 127.0.0.1:port or a private IPv4 address:port";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GatewayAddress {
@@ -64,8 +66,11 @@ pub fn parse_gateway_address(raw: Option<&str>) -> Result<GatewayAddress, String
             target: value.to_string(),
         });
     }
-    if let Some(port) = value.strip_prefix(LOOPBACK_PREFIX) {
-        if parse_port(port).is_none() {
+    if let Some((host, port)) = value.split_once(':') {
+        let allowed = host
+            .parse::<Ipv4Addr>()
+            .is_ok_and(|ip| ip == Ipv4Addr::LOCALHOST || ip.is_private());
+        if !allowed || parse_port(port).is_none() {
             return Err(invalid());
         }
         return Ok(GatewayAddress {
@@ -100,6 +105,15 @@ mod tests {
         assert_eq!(ok("127.0.0.1:50051"), "127.0.0.1:50051");
         assert_eq!(ok("127.0.0.1:1"), "127.0.0.1:1");
         assert_eq!(ok("127.0.0.1:65535"), "127.0.0.1:65535");
+    }
+
+    #[test]
+    fn accepts_private_ipv4_and_rejects_public_or_named_hosts() {
+        assert_eq!(ok("192.168.50.100:50151"), "192.168.50.100:50151");
+        assert_eq!(ok("10.0.0.2:50151"), "10.0.0.2:50151");
+        for bad in ["8.8.8.8:50151", "linux01:50151", "127.0.0.2:50151", "192.168.1.2:0", "192.168.1.2"] {
+            assert!(err(Some(bad)).contains("is invalid"), "{bad}");
+        }
     }
 
     #[test]
@@ -148,7 +162,7 @@ mod tests {
         for raw in [None, Some("")] {
             assert_eq!(
                 err(raw),
-                "PINSHUO_GATEWAY_ADDR is not set or empty; expected unix:/absolute/socket/path or 127.0.0.1:port"
+                "PINSHUO_GATEWAY_ADDR is not set or empty; expected unix:/absolute/socket/path, 127.0.0.1:port or a private IPv4 address:port"
             );
         }
     }
@@ -157,7 +171,7 @@ mod tests {
     fn the_invalid_message_quotes_the_value_and_the_expectation() {
         assert_eq!(
             err(Some("localhost:50051")),
-            "PINSHUO_GATEWAY_ADDR='localhost:50051' is invalid; expected unix:/absolute/socket/path or 127.0.0.1:port"
+            "PINSHUO_GATEWAY_ADDR='localhost:50051' is invalid; expected unix:/absolute/socket/path, 127.0.0.1:port or a private IPv4 address:port"
         );
     }
 }
