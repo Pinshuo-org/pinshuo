@@ -246,9 +246,9 @@ pub fn cue(previous: Option<(i32, i32)>, next: Option<(i32, i32)>) -> Option<Kin
     }
 }
 
-/// Finds the player: `pw-play`, `paplay`, `aplay -q` in turn. `which` turns the name into the executable's path.
+/// Finds the player: `pw-play`, `paplay`, `aplay -q`, `afplay` (macOS) in turn. `which` turns the name into the executable's path.
 pub fn player_argv(wav: &Path, which: impl Fn(&str) -> Option<PathBuf>) -> Option<Vec<OsString>> {
-    for (name, extra) in [("pw-play", None), ("paplay", None), ("aplay", Some("-q"))] {
+    for (name, extra) in [("pw-play", None), ("paplay", None), ("aplay", Some("-q")), ("afplay", None)] {
         if let Some(exe) = which(name) {
             let mut argv = vec![exe.into_os_string()];
             argv.extend(extra.map(OsString::from));
