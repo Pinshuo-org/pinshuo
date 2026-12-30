@@ -53,6 +53,7 @@ use std::sync::{Mutex, OnceLock};
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
 use cxx_qt_lib::QString;
 use pinshuo_config::settings::{
+    OTEL_ENABLED, OTEL_ENDPOINT, OTEL_HEADERS,
     AUDIO_INPUT_DEVICE, Store, ENGINE_RESTART_ENGINES, ENGINE_RESTART_TIMES, TAP_AUDIO_RETENTION, TAP_DECISION_LOG, TAP_EVAL_CORPUS, TAP_OUTCOME_STATS, VOICE_POSTPROCESS, VOICE_POSTPROCESS_FILLERS,
     VOICE_POSTPROCESS_NUMBERS, VOICE_POSTPROCESS_SPACING, VOICE_SUFFIX_BLACKLIST, VOICE_SUFFIX_ENABLED, VOICE_SUFFIX_TEXT, VOICE_TRANSLATE, VOICE_TRANSLATE_AZURE_KEY, VOICE_TRANSLATE_AZURE_REGION, VOICE_TRANSLATE_DIRECTIONS,
     VOICE_TRANSLATE_AZURE_ENDPOINT, VOICE_TRANSLATE_ENABLED, VOICE_TRANSLATE_GOOGLE_ENDPOINT, VOICE_TRANSLATE_PROVIDER, MAX_STOP_KEYS, NO_KEYS, VOICE_STOP_KEYS,
@@ -436,6 +437,16 @@ fn translate_service_setting(key: &str) -> Option<pinshuo_config::settings::Sett
     })
 }
 
+/// The rows of the metrics export (decision 0087), and the setting each one is.
+fn otel_setting(key: &str) -> Option<pinshuo_config::settings::Setting> {
+    Some(match key {
+        "otel_enabled" => OTEL_ENABLED,
+        "otel_endpoint" => OTEL_ENDPOINT,
+        "otel_headers" => OTEL_HEADERS,
+        _ => return None,
+    })
+}
+
 const MACOS: bool = cfg!(target_os = "macos");
 
 /// Key names as a Mac keyboard labels them. The tables and descriptions here are written with PC names; on macOS they are rewritten
@@ -760,7 +771,35 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
     restart_engines.extra = json!({ "placeholder": "留空 = 全部", "preview": false });
     let mut restart_group = group("定时重启", vec![restart_times, restart_engines]);
     restart_group.note = "到点由 Gateway 发起；改了不用重启 Gateway，约十秒内生效。".into();
-    let mut maintenance_groups = vec![restart_group];
+    let otel_enabled = entry(
+        "otel_enabled",
+        "发送运行指标",
+        Control::Switch,
+        "",
+        "Gateway 把各后端的调用次数、结果和耗时用 OpenTelemetry 发到下面填的地址；不含输入的拼音、识别出的文字和声音。没填地址时什么也不发。",
+        "指标 监控 遥测 可观测 opentelemetry otel metrics openobserve",
+    );
+    let mut otel_endpoint = entry(
+        "otel_endpoint",
+        "接收地址",
+        Control::Text,
+        "",
+        "OTLP/HTTP 的基础地址，不带 /v1/metrics，只支持 http://。OpenObserve 填到组织名为止。",
+        "指标 监控 地址 端点 opentelemetry otel endpoint openobserve",
+    );
+    otel_endpoint.extra = json!({ "placeholder": "http://主机:端口/api/default", "preview": false });
+    let mut otel_headers = entry(
+        "otel_headers",
+        "请求头",
+        Control::Text,
+        "",
+        "名字=值，多个用英文逗号隔开，空格写成 %20。里面通常有凭据，按密码框显示，文件只有你自己能读。",
+        "指标 监控 认证 凭据 请求头 opentelemetry otel headers authorization",
+    );
+    otel_headers.extra = json!({ "placeholder": "Authorization=Basic%20…", "preview": false, "secret": true });
+    let mut otel_group = group("运行指标", vec![otel_enabled, otel_endpoint, otel_headers]);
+    otel_group.note = "改了不用重启 Gateway，约十秒内生效；Gateway 要能读到这个设置目录。".into();
+    let mut maintenance_groups = vec![restart_group, otel_group];
     // Decision 0076: the host mode exists only on Linux (Windows and macOS keep the Gateway and Wanxiang in containers).
     if cfg!(target_os = "linux") {
         let deployment = entry(
@@ -1940,6 +1979,11 @@ impl Model {
                 (value.unwrap_or_default(), false)
             }
             "translate_status" => (self.translate_status_text(), false),
+            key if otel_setting(key).is_some() => {
+                let setting = otel_setting(key).unwrap();
+                let value = base.and_then(|dir| Store::new(dir).get(&setting).ok()).map(|v| v.value);
+                (value.unwrap_or_else(|| setting.default_value().to_owned()), false)
+            }
             "sound_start" | "sound_done" => {
                 let setting = settings::sound_setting(self.env_var("PINSHUO_VOICE_SOUND"), base);
                 let kind = if entry.key == "sound_start" { sound::Kind::Start } else { sound::Kind::Done };
@@ -2668,6 +2712,16 @@ impl Model {
                         }
                         other.map_err(|e| e.to_string())
                     }
+                }
+            }
+            key if otel_setting(key).is_some() => {
+                let setting = otel_setting(key).unwrap();
+                let Some(base) = &self.base else { return self.fail(key, "没有配置文件夹") };
+                let store = Store::new(base);
+                let result = if value.is_empty() { store.unset(&setting).map(|_| ()) } else { store.set(&setting, value).map(|_| ()) };
+                match result {
+                    Err(pinshuo_config::ConfigError::InvalidValue { .. }) => return self.refuse("接收地址要以 http:// 开头，请求头只能是一行"),
+                    other => other.map_err(|e| e.to_string()),
                 }
             }
             "size" => self.write_file("voice-size", &format!("{value}\n")),
@@ -4423,6 +4477,21 @@ mod tests {
     }
 
     #[test]
+    fn the_metrics_export_is_set_on_the_maintenance_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = model_in(dir.path(), &[]);
+        assert_eq!(m.value("otel_enabled"), Some("on"));
+        m.set_value("otel_endpoint", "http://127.0.0.1:5080/api/default");
+        m.set_value("otel_headers", "Authorization=Basic%20abc");
+        assert_eq!(file(dir.path(), "otel-endpoint").as_deref(), Some("http://127.0.0.1:5080/api/default\n"));
+        m.set_value("otel_endpoint", "https://refused.example");
+        assert_eq!(file(dir.path(), "otel-endpoint").as_deref(), Some("http://127.0.0.1:5080/api/default\n"));
+        m.set_value("otel_endpoint", "");
+        assert_eq!(file(dir.path(), "otel-endpoint"), None);
+        assert_eq!(m.value("otel_headers"), Some("Authorization=Basic%20abc"));
+    }
+
+    #[test]
     fn engine_restart_schedule_is_stored_in_the_shared_files_and_cleared_by_blank() {
         let dir = tempfile::tempdir().unwrap();
         let mut m = model_in(dir.path(), &[]);
@@ -5683,7 +5752,7 @@ mod snapshot_tests {
 
         // Engine maintenance: the scheduled restarts and, on Linux, the deployment row with its button (the stand-in installer above).
         let maintenance = state(&out, "settings-maintenance");
-        assert_eq!(group_titles(&maintenance), ["定时重启", "部署方式"]);
+        assert_eq!(group_titles(&maintenance), ["定时重启", "运行指标", "部署方式"]);
         let deployment: Value = serde_json::from_str(maintenance["values"][deployment_panel::KEY].as_str().unwrap()).unwrap();
         assert_eq!((deployment["available"].as_bool(), deployment["mode"].as_str(), deployment["target"].as_str()), (Some(true), Some("container"), Some("host")), "{deployment}");
 

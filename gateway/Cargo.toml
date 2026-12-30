@@ -35,8 +35,12 @@ tonic.workspace = true
 toml.workspace = true
 tower = { workspace = true, features = ["util"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+opentelemetry = { version = "0.33", default-features = false, features = ["metrics"] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["metrics"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["metrics", "http-proto", "reqwest-blocking-client"] }
 
 [dev-dependencies]
+opentelemetry = "0.33"
 # The fake backend used by tests is only a dev dependency; the runtime Gateway does not depend on it.
 pinshuo-backend-fake = { path = "../backends/fake" }
 tempfile.workspace = true

@@ -28,6 +28,7 @@ mod retain;
 mod restart;
 mod route;
 mod status;
+mod telemetry;
 mod traffic;
 mod vad;
 mod translate;
@@ -43,6 +44,7 @@ pub use config::{
     DEFAULT_RETRY_INITIAL_MS, DEFAULT_RETRY_MAX_MS, DEFAULT_SPEECH_FINAL_TIMEOUT_MS,
 };
 pub use discovery::DiscoveryReport;
+pub use telemetry::Telemetry;
 pub use error::{CallError, GatewayError};
 pub use frontend::{
     evaluate_file as evaluate_speech_corpus, replay_selections, EvalReport, FrontendError, FrontendListener,

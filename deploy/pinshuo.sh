@@ -74,6 +74,7 @@ SETTINGS_DIR=${PINSHUO_SETTINGS_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/pinshuo}
 # Voice translation key directory (decision 0068): the Azure Translator subscription key, in the file azure.key (one line), mounted read-only at /etc/pinshuo/translate; gateway.toml points
 # voice_translate_azure_key_file there. The key is not in gateway.toml and not in the image. If the directory does not exist it is not mounted (the Google endpoint needs no key).
 TRANSLATE_KEY_DIR=${PINSHUO_TRANSLATE_KEY_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/pinshuo-translate}
+OTEL_ENV_FILE=${PINSHUO_OTEL_ENV_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/pinshuo-otel.env}
 # Picture gallery directory (decision 0067): Gateway mounts it read-only at /images and sets PINSHUO_IMAGES_DIR=/images so it can offer prefix and keyword candidates.
 IMAGES_DIR=${PINSHUO_IMAGES_DIR:-$DEFAULT_DATA_DIR/pinshuo/images}
 # Wanxiang data directory: a dedicated copy of a Wanxiang scheme (wanxiang.schema.yaml, lua/, wanxiang-lts-zh-hans.gram, *.custom.yaml),
@@ -286,6 +287,7 @@ Common environment variables:
                           $XDG_DATA_HOME/taijie-ime/vocabulary exists, the Taijie one is used). Gateway, azure and azurelive mount it read-only
   PINSHUO_SETTINGS_DIR    settings directory, optional (default $XDG_CONFIG_HOME/pinshuo). Gateway mounts it read-only to read the scheduled restart times (decision 0051)
   PINSHUO_TRANSLATE_KEY_DIR  voice translation key directory, optional (default $XDG_CONFIG_HOME/pinshuo-translate); the file azure.key in it is the Azure Translator key. Gateway mounts it read-only (decision 0068)
+  PINSHUO_OTEL_ENV_FILE  env file with OTEL_* variables for Gateway metrics export, optional (default $XDG_CONFIG_HOME/pinshuo-otel.env; decision 0087)
   PINSHUO_LOG_MAX_SIZE    per-container log size limit (default 10mb; old content is truncated when it is exceeded; each container also has a memory limit and restart on failure, see the start of the script)
   PINSHUO_PROBE_BIN       path to the probe program (default: the one already built in target/release or target/debug; if neither exists, cargo run)
   PINSHUO_ASR_ENGINES     speech engines to start, space-separated (sensevoice funasr azure azurelive xunfei qwen, plus the experimental tinyasr, never started by default); none starts none;
@@ -933,6 +935,10 @@ cmd_up() {
       fi
       ;;
   esac
+  # OpenTelemetry metrics (decision 0087): off unless this file exists. It holds OTEL_* lines, usually with a credential (mode 0600).
+  if [ -f "$OTEL_ENV_FILE" ]; then
+    gateway_mounts+=(--env-file "$OTEL_ENV_FILE")
+  fi
   runtime_opts gateway "$GATEWAY_IMAGE"
   podman run -d --name "$GATEWAY_CONTAINER" \
     "${RUNTIME_OPTS[@]}" \

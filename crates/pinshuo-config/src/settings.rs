@@ -267,6 +267,31 @@ pub const VOICE_TRANSLATE_AZURE_KEY: Setting = Setting {
     summary: "Azure Translator only: the subscription key. A secret: the file is written readable by its owner only, the settings page shows it as a password field, the Gateway reads it on every call and never logs it; absent defers to the key file of gateway.toml or PINSHUO_TRANSLATE_AZURE_KEY (decision 0069)",
 };
 
+pub const OTEL_ENABLED: Setting = Setting {
+    key: "otel-enabled",
+    env: None,
+    kind: Kind::Choice {
+        choices: ON_OFF,
+        default: "on",
+        ignore_case: true,
+    },
+    summary: "Gateway metrics over OpenTelemetry (on, off); on sends only where otel-endpoint or the OTEL_* variables name a destination, off sends nothing (decision 0087)",
+};
+
+pub const OTEL_ENDPOINT: Setting = Setting {
+    key: "otel-endpoint",
+    env: None,
+    kind: Kind::Line,
+    summary: "OTLP/HTTP base address the Gateway sends its metrics to, without /v1/metrics (http:// only), e.g. http://host:5080/api/default; absent defers to OTEL_EXPORTER_OTLP_ENDPOINT; used within about ten seconds (decision 0087)",
+};
+
+pub const OTEL_HEADERS: Setting = Setting {
+    key: "otel-headers",
+    env: None,
+    kind: Kind::Line,
+    summary: "Headers for otel-endpoint as Name=value pairs separated by commas, %20 for a space, e.g. Authorization=Basic%20<token>. A secret: the file is written readable by its owner only (decision 0087)",
+};
+
 /// The built-in pinyin fusion strategies (decision 0072), in the order they are listed to the user; the first is the default. `gateway/src/frontend/pinyin_merge.rs`
 /// (`FusionStrategy::ALL`) must have the same names in the same order: a Gateway test checks it.
 pub const PINYIN_FUSION_STRATEGIES: &[&str] = &["coverage-majority", "rrf", "anchor", "majority", "weighted"];
@@ -622,6 +647,9 @@ pub const SETTINGS: &[Setting] = &[
     VOICE_TRANSLATE_GOOGLE_ENDPOINT,
     VOICE_TRANSLATE_AZURE_REGION,
     VOICE_TRANSLATE_AZURE_KEY,
+    OTEL_ENABLED,
+    OTEL_ENDPOINT,
+    OTEL_HEADERS,
     AUDIO_INPUT_DEVICE,
     TAP_DECISION_LOG,
     TAP_AUDIO_RETENTION,
@@ -698,7 +726,7 @@ fn first_word(text: &str) -> Option<&str> {
 impl Setting {
     /// Whether the value is a secret (an API key): the command line does not echo it back after `set`, and takes it from standard input when asked (decision 0069).
     pub fn is_secret(&self) -> bool {
-        self.key == VOICE_TRANSLATE_AZURE_KEY.key
+        self.key == VOICE_TRANSLATE_AZURE_KEY.key || self.key == OTEL_HEADERS.key
     }
 
     /// Text of the default value (for lists and free text the default is an empty string).
@@ -1154,6 +1182,10 @@ impl Store {
         if (setting.key == VOICE_TRANSLATE_AZURE_ENDPOINT.key || setting.key == VOICE_TRANSLATE_GOOGLE_ENDPOINT.key) && !(value.starts_with("https://") || value.starts_with("http://")) {
             return Err(ConfigError::InvalidValue { key: setting.key, value: input.to_string(), expected: "an address starting with http:// or https://".to_string() });
         }
+        // The exporter has no TLS (decision 0087).
+        if setting.key == OTEL_ENDPOINT.key && !value.starts_with("http://") {
+            return Err(ConfigError::InvalidValue { key: setting.key, value: input.to_string(), expected: "an address starting with http://".to_string() });
+        }
         // The current direction is `off` or one entry of the list (decision 0066 item 2).
         if setting.key == VOICE_TRANSLATE.key && value != translate::OFF {
             let list = self.get(&VOICE_TRANSLATE_DIRECTIONS)?.value;
@@ -1173,7 +1205,7 @@ impl Store {
                 return Err(ConfigError::InvalidValue { key: setting.key, value: input.to_string(), expected: format!("one of {}", ids.join(", ")) });
             }
         }
-        if setting.key == VOICE_TRANSLATE_AZURE_KEY.key {
+        if setting.is_secret() {
             crate::write_atomic_private(&self.path(setting), &format!("{value}\n"))?;
         } else {
             crate::write_atomic(&self.path(setting), &format!("{value}\n"))?;

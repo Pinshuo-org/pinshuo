@@ -87,3 +87,4 @@ Each record contains: context, decision, and consequences (including what was gi
 | [0084](0084-tinyasr-experimental-backend.md) | tinyasr as an optional, unpublished speech engine: the GPL recognizer runs as its own process, the Gateway's vocabulary is its hotword list (Proposed) |
 | [0085](0085-macos-voice.md) | Voice on macOS: the input method records and streams the audio to the Gateway (Proposed) |
 | [0086](0086-lan-gateway.md) | A Gateway on another machine of the home network, over plain TCP to a private address (Proposed) |
+| [0087](0087-opentelemetry-metrics.md) | The Gateway can export backend call metrics with OpenTelemetry (OTLP over HTTP); off by default, ids, outcomes and durations only (Proposed) |

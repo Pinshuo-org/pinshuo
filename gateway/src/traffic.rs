@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::status::Traffic;
+use crate::telemetry;
 
 /// Statistics window: only calls that finished within this long ago are considered.
 pub(crate) const WINDOW: Duration = Duration::from_secs(30);
@@ -69,14 +70,17 @@ struct State {
 /// One backend's call record.
 #[derive(Debug)]
 pub(crate) struct TrafficMeter {
+    /// Backend id, the `backend` attribute of the exported metrics.
+    backend: String,
     created: Instant,
     state: Mutex<State>,
     in_flight: AtomicU32,
 }
 
 impl TrafficMeter {
-    pub(crate) fn new(now: Instant) -> Arc<Self> {
+    pub(crate) fn new(backend: &str, now: Instant) -> Arc<Self> {
         Arc::new(Self {
+            backend: backend.to_owned(),
             created: now,
             state: Mutex::new(State::default()),
             in_flight: AtomicU32::new(0),
@@ -105,6 +109,13 @@ impl TrafficMeter {
     }
 
     pub(crate) fn record_units(&self, at: Instant, outcome: Outcome, elapsed: Duration, units: u32) {
+        let name = match outcome {
+            Outcome::Ok => "ok",
+            Outcome::Error => "error",
+            Outcome::Timeout => "timeout",
+            Outcome::Abandoned => "abandoned",
+        };
+        telemetry::call(&self.backend, name, units > 0, elapsed);
         let mut state = self.lock();
         if outcome != Outcome::Abandoned {
             state.total += 1;
@@ -118,6 +129,7 @@ impl TrafficMeter {
 
     /// Records one speech segment: `audio` is the press-to-release duration, `wait` is the time from release until the final text is received.
     pub(crate) fn record_segment(&self, at: Instant, audio: Duration, wait: Duration) {
+        telemetry::speech_segment(&self.backend, audio, wait);
         let mut state = self.lock();
         state.segments.push_back(Segment { at, audio, wait });
         if state.segments.len() > MAX_SEGMENTS {
@@ -292,7 +304,7 @@ mod tests {
 
     fn meter() -> (Arc<TrafficMeter>, Instant) {
         let start = Instant::now();
-        (TrafficMeter::new(start), start)
+        (TrafficMeter::new("test", start), start)
     }
 
     #[test]
@@ -373,7 +385,7 @@ mod tests {
 
     #[test]
     fn dropping_a_call_records_it_as_abandoned_and_clears_in_flight() {
-        let meter = TrafficMeter::new(Instant::now());
+        let meter = TrafficMeter::new("test", Instant::now());
         let call = meter.begin(0);
         assert_eq!(meter.summary(Instant::now()).unwrap().in_flight, 1);
         drop(call);
@@ -383,7 +395,7 @@ mod tests {
 
     #[test]
     fn finishing_a_call_records_the_outcome() {
-        let meter = TrafficMeter::new(Instant::now());
+        let meter = TrafficMeter::new("test", Instant::now());
         meter.begin(0).finish(Outcome::Ok);
         let traffic = meter.summary(Instant::now()).unwrap();
         assert_eq!((traffic.requests, traffic.abandoned, traffic.in_flight), (1, 0, 0));

@@ -168,7 +168,7 @@ impl Inner {
         let index = slots.len();
         read_vec_write(&self.configs).push(config.clone());
         read_vec_write(&self.epoch).push(Arc::new(AtomicU64::new(0)));
-        read_vec_write(&self.traffic).push(TrafficMeter::new(Instant::now()));
+        read_vec_write(&self.traffic).push(TrafficMeter::new(&config.id, Instant::now()));
         slots.push(Slot::new(&config));
         self.tx.send_replace(route::compute(&slots, &self.scope));
         Some(index)
@@ -265,8 +265,10 @@ impl Gateway {
                     .collect(),
             ),
             traffic: RwLock::new(
-                (0..config.backend.len())
-                    .map(|_| TrafficMeter::new(Instant::now()))
+                config
+                    .backend
+                    .iter()
+                    .map(|backend| TrafficMeter::new(&backend.id, Instant::now()))
                     .collect(),
             ),
             closing: AtomicBool::new(false),

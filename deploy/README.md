@@ -58,6 +58,28 @@ PINSHUO_BRIDGE="<local path>" \
 podman compose -f deploy/compose.yaml up -d
 ```
 
+## OpenTelemetry metrics (Gateway)
+
+Off by default (ADR 0087). Set the destination on the settings page (引擎维护, 运行指标) or on the command line; a Gateway that mounts the settings directory picks it up within about ten seconds:
+
+```
+pinshuo config set otel-endpoint http://<openobserve-host>:<port>/api/<organization>
+pinshuo config set otel-headers -      # reads Authorization=Basic%20<token> from standard input
+pinshuo config set otel-enabled off    # to stop
+```
+
+Environment variables work too. For `pinshuo.sh`, create `~/.config/pinshuo-otel.env` with mode 0600 (`PINSHUO_OTEL_ENV_FILE` picks another path), then recreate the Gateway container. For OpenObserve:
+
+```
+OTEL_EXPORTER_OTLP_ENDPOINT=http://<openobserve-host>:<port>/api/<organization>
+OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic%20<base64 of user:ingestion-token>
+OTEL_RESOURCE_ATTRIBUTES=host.name=<this machine>
+```
+
+The endpoint must be plain HTTP. Metrics are sent every 60 seconds (`OTEL_METRIC_EXPORT_INTERVAL`, in milliseconds); in OpenObserve their names start with `pinshuo_`. Failed exports are not logged, so check there that data arrives.
+
+`compose.yaml` and `pinshuo-install.sh` do not pass these variables.
+
 ## Memory limits and health checks
 
 ### Memory limits

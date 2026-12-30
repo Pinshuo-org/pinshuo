@@ -11,7 +11,8 @@ use std::sync::Arc;
 
 use clap::Parser;
 use pinshuo_gateway::{
-    lexicon_offline, Capability, DiscoveryReport, FrontendListener, Gateway, GatewayConfig, OfflineAction, Snapshot, Translator, VoiceFinalizer,
+    lexicon_offline, Capability, DiscoveryReport, FrontendListener, Gateway, GatewayConfig, OfflineAction, Snapshot, Telemetry, Translator,
+    VoiceFinalizer,
 };
 
 #[derive(Debug, Parser)]
@@ -133,6 +134,8 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // OpenTelemetry metrics (decision 0087).
+    let telemetry = Telemetry::start(gateway.config().gateway.settings_dir.as_deref().map(PathBuf::from));
     let server = listener.serve_with(Arc::new(gateway), finalizer);
     match (server.local_addr(), server.socket_path()) {
         (Some(addr), _) => eprintln!("Gateway started, {backend_count} backends registered, frontend listening on {addr}"),
@@ -168,7 +171,9 @@ async fn main() -> ExitCode {
     }
 
     eprintln!("received exit signal, releasing sessions and stopping service");
-    match server.shutdown().await {
+    let stopped = server.shutdown().await;
+    let _ = tokio::task::spawn_blocking(move || telemetry.shutdown()).await;
+    match stopped {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("error during shutdown: {err}");
