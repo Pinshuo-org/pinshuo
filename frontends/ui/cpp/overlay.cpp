@@ -69,7 +69,7 @@ extern "C" std::int32_t pinshuo_overlay_prepare() {
     g_mode = 3;
     return g_mode;
 #elif defined(Q_OS_MACOS)
-    // macOS: Qt's Tool + always-on-top + WindowDoesNotAcceptFocus flags give a non-activating NSPanel. Placed by global coordinates.
+    // macOS: Qt's Tool flag gives an NSPanel; KeepClientActive below keeps a click on it from activating the helper. Placed by global coordinates.
     // Offscreen (tests, snapshots) there is nothing to overlay.
     const char *qpa = std::getenv("QT_QPA_PLATFORM");
     g_mode = (qpa && !startsWith(qpa, "cocoa")) ? 0 : 4;
@@ -108,6 +108,26 @@ namespace {
 void keepShownWhenInactive(QWindow *window) {
     if (window && g_mode == 4) window->setProperty("_q_macAlwaysShowToolWindow", true);
 }
+
+#ifdef Q_OS_MACOS
+// Qt never makes its panels non-activating (WindowDoesNotAcceptFocus only refuses key status), so a click on the card would activate the helper: the
+// client's input field loses focus and the voice result is dropped. Setting the style mask after creation does not reach the window server, hence
+// AppKit's private setter.
+class KeepClientActive : public QObject {
+public:
+    using QObject::QObject;
+    bool eventFilter(QObject *object, QEvent *event) override {
+        auto *window = qobject_cast<QWindow *>(object);
+        if (event->type() != QEvent::Expose || !window || !window->handle() || !(window->flags() & Qt::WindowDoesNotAcceptFocus)) return false;
+        const id view = reinterpret_cast<id>(window->winId());
+        const id native = reinterpret_cast<id (*)(id, SEL)>(objc_msgSend)(view, sel_registerName("window"));
+        const SEL setter = sel_registerName("_setPreventsActivation:");
+        if (native && reinterpret_cast<bool (*)(id, SEL, SEL)>(objc_msgSend)(native, sel_registerName("respondsToSelector:"), setter))
+            reinterpret_cast<void (*)(id, SEL, bool)>(objc_msgSend)(native, setter, true);
+        return false;
+    }
+};
+#endif
 } // namespace
 
 extern "C" void pinshuo_overlay_attach() {
@@ -124,6 +144,7 @@ extern "C" void pinshuo_overlay_attach() {
         const auto send = reinterpret_cast<id (*)(id, SEL)>(objc_msgSend);
         const id app = send(reinterpret_cast<id>(objc_getClass("NSApplication")), sel_registerName("sharedApplication"));
         reinterpret_cast<bool (*)(id, SEL, long)>(objc_msgSend)(app, sel_registerName("setActivationPolicy:"), 1);
+        qApp->installEventFilter(new KeepClientActive(qApp));
     }
     keepShownWhenInactive(g_window);
 #endif
