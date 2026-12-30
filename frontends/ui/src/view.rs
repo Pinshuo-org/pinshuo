@@ -233,6 +233,7 @@ pub fn voice_scene_takes_clicks(scene: &Scene) -> bool {
 }
 
 /// Lane view (JSON array, one item per lane): `id`, `name`, `color`, `state`, `marks` ([text, "s"|"d"] segments, "d" for changed),
+/// `groups` (one number per segment of `marks`: the rank of its reading at that spot, so lanes that read it the same way get the same color),
 /// `diffs` (number of changes against the other lanes; None when they share too few characters).
 /// While any lane is still recognizing it is treated as "still speaking": changes at the tail are not marked.
 pub fn lanes_json(lanes: &[VoiceLane]) -> String {
@@ -245,7 +246,7 @@ pub fn lanes_json(lanes: &[VoiceLane]) -> String {
         .map(|(lane, m)| {
             let (name, color) = engines::describe(&lane.engine_id);
             let segs: Vec<Value> = m.segs.iter().map(|(t, d)| json!([t, if *d { "d" } else { "s" }])).collect();
-            json!({"id": lane.engine_id, "name": name, "color": color, "state": lane_state_name(lane.state), "marks": segs, "diffs": m.diffs})
+            json!({"id": lane.engine_id, "name": name, "color": color, "state": lane_state_name(lane.state), "marks": segs, "groups": m.groups, "diffs": m.diffs})
         })
         .collect();
     Value::Array(items).to_string()

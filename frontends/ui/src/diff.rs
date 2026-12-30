@@ -343,6 +343,155 @@ fn plain(texts: &[&str]) -> ChoiceLayout {
     ChoiceLayout { rows, cols: Vec::new(), aligned: false, repeats: 0 }
 }
 
+/// The segment most like the other segments (as in Taijie's consensus anchor; with two segments the first one is taken).
+fn consensus_anchor(toks: &[Toks], pairs: &[Vec<Vec<(usize, usize)>>]) -> usize {
+    let n = toks.len();
+    (0..n)
+        .max_by(|&x, &y| {
+            let score = |k: usize| -> f64 {
+                (0..n)
+                    .filter(|&j| j != k)
+                    .map(|j| {
+                        let shared = pairs[k][j].len() as f64;
+                        2.0 * shared / (toks[k].keys.len() + toks[j].keys.len()) as f64
+                    })
+                    .sum()
+            };
+            score(x).partial_cmp(&score(y)).unwrap_or(std::cmp::Ordering::Equal).then(y.cmp(&x))
+        })
+        .unwrap_or(0)
+}
+
+/// The columns of the texts aligned on `anchor` (`pairs[i]`: the matching of the anchor and text i). None when no column differs.
+fn columns(toks: &[Toks], anchor: usize, pairs: &[Vec<(usize, usize)>]) -> Option<Vec<Resolved>> {
+    let n = toks.len();
+    let la = toks[anchor].keys.len();
+    let mut tok_diff = vec![false; la];
+    let mut gap_diff = vec![false; la + 1];
+    let mut bnds: Vec<Bounds> = Vec::with_capacity(n);
+    for i in 0..n {
+        if i == anchor {
+            bnds.push(identity(la));
+            continue;
+        }
+        let list = ops(&pairs[i], la, toks[i].keys.len());
+        for op in &list {
+            match op.tag {
+                Tag::Insert => gap_diff[op.i1] = true,
+                Tag::Replace | Tag::Delete => (op.i1..op.i2).for_each(|p| tok_diff[p] = true),
+                Tag::Equal => {}
+            }
+        }
+        bnds.push(bounds(&list, la, toks[i].keys.len()));
+    }
+    if !tok_diff.iter().any(|&d| d) && !gap_diff.iter().any(|&d| d) {
+        return None;
+    }
+
+    // Atom sequence gap0, tok0, gap1, ..., tok(la-1), gap(la), split into regions by whether they changed.
+    let mut atoms: Vec<(Atom, bool)> = Vec::with_capacity(2 * la + 1);
+    for p in 0..la {
+        atoms.push((Atom::Gap(p), gap_diff[p]));
+        atoms.push((Atom::Tok(p), tok_diff[p]));
+    }
+    atoms.push((Atom::Gap(la), gap_diff[la]));
+    let mut kinds: Vec<Kind> = Vec::new();
+    let mut idx = 0;
+    while idx < atoms.len() {
+        let flag = atoms[idx].1;
+        let mut end = idx;
+        while end + 1 < atoms.len() && atoms[end + 1].1 == flag {
+            end += 1;
+        }
+        let group = &atoms[idx..=end];
+        if flag {
+            let (first, last) = (group[0].0, group[group.len() - 1].0);
+            // Two adjacent changes with only an unchanged gap between them (no insertion) sit right next to each other in the text, so merge them into one change column.
+            if let Some(Kind::Diff { last: prev_last, .. }) = kinds.last_mut() {
+                *prev_last = last;
+            } else {
+                kinds.push(Kind::Diff { first, last });
+            }
+        } else {
+            let toks_in: Vec<usize> = group.iter().filter_map(|(a, _)| if let Atom::Tok(p) = a { Some(*p) } else { None }).collect();
+            if let (Some(&s), Some(&e)) = (toks_in.first(), toks_in.last()) {
+                kinds.push(Kind::Same { s, e: e + 1 });
+            }
+        }
+        idx = end + 1;
+    }
+    if !kinds.iter().any(|k| matches!(k, Kind::Diff { .. })) {
+        return None;
+    }
+
+    // Key range and character range of each column in each text. The character ranges join end to end and cover the whole text, so the columns together are the original text.
+    let mut cursor = vec![0usize; n];
+    let mut resolved: Vec<Resolved> = Vec::with_capacity(kinds.len());
+    for (r, &kind) in kinds.iter().enumerate() {
+        let last_col = r + 1 == kinds.len();
+        let mut spans = Vec::with_capacity(n);
+        let mut chars = Vec::with_capacity(n);
+        for i in 0..n {
+            let keys = toks[i].keys.len();
+            let (ts, te) = span(kind, &bnds[i]);
+            let (ts, te) = (ts.min(keys), te.min(keys).max(ts.min(keys)));
+            let cs = cursor[i];
+            let ce = if last_col { toks[i].chars.len() } else { toks[i].start(te) }.max(cs);
+            cursor[i] = ce;
+            spans.push((ts, te));
+            chars.push((cs, ce));
+        }
+        resolved.push(Resolved { kind, spans, chars });
+    }
+    Some(resolved)
+}
+
+/// For each text, the character ranges of the columns that differ, each with the rank of its reading in that column:
+/// 0 for the reading most texts give, ties in text order. Texts that share too little with the consensus take no part (they get no ranges).
+fn reading_groups(toks: &[Toks]) -> Vec<Vec<(usize, usize, usize)>> {
+    let mut out = vec![Vec::new(); toks.len()];
+    let usable: Vec<usize> = (0..toks.len()).filter(|&i| !toks[i].keys.is_empty() && toks[i].chars.len() <= MAX_CHARS).collect();
+    if usable.len() < 2 {
+        return out;
+    }
+    let part: Vec<Toks> = usable.iter().map(|&i| toks[i].clone()).collect();
+    let n = part.len();
+    let mut pairs: Vec<Vec<Vec<(usize, usize)>>> = vec![vec![Vec::new(); n]; n];
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let Some(p) = matches(&part[i], &part[j]) else { return out };
+            let mut back: Vec<(usize, usize)> = p.iter().map(|&(a, b)| (b, a)).collect();
+            back.sort_unstable();
+            pairs[i][j] = p;
+            pairs[j][i] = back;
+        }
+    }
+    let anchor = consensus_anchor(&part, &pairs);
+    let kept: Vec<usize> = (0..n).filter(|&i| i == anchor || share_enough(&part[anchor], &part[i], &pairs[anchor][i])).collect();
+    let anchor_pairs: Vec<Vec<(usize, usize)>> = kept.iter().map(|&i| pairs[anchor][i].clone()).collect();
+    let anchor = kept.iter().position(|&i| i == anchor).unwrap_or(0);
+    let part: Vec<Toks> = kept.iter().map(|&i| part[i].clone()).collect();
+    let Some(cols) = columns(&part, anchor, &anchor_pairs) else { return out };
+    for col in cols.iter().filter(|c| matches!(c.kind, Kind::Diff { .. })) {
+        let reads: Vec<&[String]> = (0..part.len()).map(|i| &part[i].keys[col.spans[i].0..col.spans[i].1]).collect();
+        // (reading, number of texts), in order of first appearance; the empty reading has nothing to color and takes no rank
+        let mut ranked: Vec<(&[String], usize)> = Vec::new();
+        for &r in reads.iter().filter(|r| !r.is_empty()) {
+            match ranked.iter_mut().find(|(seen, _)| *seen == r) {
+                Some((_, count)) => *count += 1,
+                None => ranked.push((r, 1)),
+            }
+        }
+        ranked.sort_by(|a, b| b.1.cmp(&a.1)); // stable
+        for (i, r) in reads.iter().enumerate() {
+            if let Some(rank) = ranked.iter().position(|(seen, _)| seen == r) {
+                out[usable[kept[i]]].push((col.chars[i].0, col.chars[i].1, rank));
+            }
+        }
+    }
+    out
+}
+
 /// Layout of the choice card: the differences, alignment and folding of the texts (in UI order).
 pub fn choice_layout(texts: &[&str]) -> ChoiceLayout {
     let n = texts.len();
@@ -379,100 +528,8 @@ pub fn choice_layout(texts: &[&str]) -> ChoiceLayout {
     if pair_changes.iter().all(|r| r.iter().all(|&c| c == 0)) {
         return plain(texts);
     }
-    // Anchor: the segment most like the other segments (as in Taijie's consensus anchor; with n = 2 the first segment is taken).
-    let anchor = (0..n)
-        .max_by(|&x, &y| {
-            let score = |k: usize| -> f64 {
-                (0..n)
-                    .filter(|&j| j != k)
-                    .map(|j| {
-                        let shared = pairs[k][j].len() as f64;
-                        2.0 * shared / (toks[k].keys.len() + toks[j].keys.len()) as f64
-                    })
-                    .sum()
-            };
-            score(x).partial_cmp(&score(y)).unwrap_or(std::cmp::Ordering::Equal).then(y.cmp(&x))
-        })
-        .unwrap_or(0);
-
-    let la = toks[anchor].keys.len();
-    let mut tok_diff = vec![false; la];
-    let mut gap_diff = vec![false; la + 1];
-    let mut bnds: Vec<Bounds> = Vec::with_capacity(n);
-    for i in 0..n {
-        if i == anchor {
-            bnds.push(identity(la));
-            continue;
-        }
-        let list = ops(&pairs[anchor][i], la, toks[i].keys.len());
-        for op in &list {
-            match op.tag {
-                Tag::Insert => gap_diff[op.i1] = true,
-                Tag::Replace | Tag::Delete => (op.i1..op.i2).for_each(|p| tok_diff[p] = true),
-                Tag::Equal => {}
-            }
-        }
-        bnds.push(bounds(&list, la, toks[i].keys.len()));
-    }
-    if !tok_diff.iter().any(|&d| d) && !gap_diff.iter().any(|&d| d) {
-        return plain(texts);
-    }
-
-    // Atom sequence gap0, tok0, gap1, ..., tok(la-1), gap(la), split into regions by whether they changed.
-    let mut atoms: Vec<(Atom, bool)> = Vec::with_capacity(2 * la + 1);
-    for p in 0..la {
-        atoms.push((Atom::Gap(p), gap_diff[p]));
-        atoms.push((Atom::Tok(p), tok_diff[p]));
-    }
-    atoms.push((Atom::Gap(la), gap_diff[la]));
-    let mut kinds: Vec<Kind> = Vec::new();
-    let mut idx = 0;
-    while idx < atoms.len() {
-        let flag = atoms[idx].1;
-        let mut end = idx;
-        while end + 1 < atoms.len() && atoms[end + 1].1 == flag {
-            end += 1;
-        }
-        let group = &atoms[idx..=end];
-        if flag {
-            let (first, last) = (group[0].0, group[group.len() - 1].0);
-            // Two adjacent changes with only an unchanged gap between them (no insertion) sit right next to each other in the text, so merge them into one change column.
-            if let Some(Kind::Diff { last: prev_last, .. }) = kinds.last_mut() {
-                *prev_last = last;
-            } else {
-                kinds.push(Kind::Diff { first, last });
-            }
-        } else {
-            let toks_in: Vec<usize> = group.iter().filter_map(|(a, _)| if let Atom::Tok(p) = a { Some(*p) } else { None }).collect();
-            if let (Some(&s), Some(&e)) = (toks_in.first(), toks_in.last()) {
-                kinds.push(Kind::Same { s, e: e + 1 });
-            }
-        }
-        idx = end + 1;
-    }
-    if !kinds.iter().any(|k| matches!(k, Kind::Diff { .. })) {
-        return plain(texts);
-    }
-
-    // Key range and character range of each column in each text. The character ranges join end to end and cover the whole text, so the columns together are the original text.
-    let mut cursor = vec![0usize; n];
-    let mut resolved: Vec<Resolved> = Vec::with_capacity(kinds.len());
-    for (r, &kind) in kinds.iter().enumerate() {
-        let last_col = r + 1 == kinds.len();
-        let mut spans = Vec::with_capacity(n);
-        let mut chars = Vec::with_capacity(n);
-        for i in 0..n {
-            let keys = toks[i].keys.len();
-            let (ts, te) = span(kind, &bnds[i]);
-            let (ts, te) = (ts.min(keys), te.min(keys).max(ts.min(keys)));
-            let cs = cursor[i];
-            let ce = if last_col { toks[i].chars.len() } else { toks[i].start(te) }.max(cs);
-            cursor[i] = ce;
-            spans.push((ts, te));
-            chars.push((cs, ce));
-        }
-        resolved.push(Resolved { kind, spans, chars });
-    }
+    let anchor = consensus_anchor(&toks, &pairs);
+    let Some(resolved) = columns(&toks, anchor, &pairs[anchor]) else { return plain(texts) };
 
     // Repeated difference: the reading of this column in each row is exactly the same as some earlier column; only the first is kept.
     let mut seen_reads: std::collections::HashSet<Vec<String>> = std::collections::HashSet::new();
@@ -554,6 +611,8 @@ pub fn choice_layout(texts: &[&str]) -> ChoiceLayout {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaneMarks {
     pub segs: Vec<(String, bool)>,
+    /// For each segment, the rank of its reading among the lanes at that spot (0 for unchanged segments and for the most common reading).
+    pub groups: Vec<usize>,
     pub diffs: Option<usize>,
 }
 
@@ -561,6 +620,7 @@ pub struct LaneMarks {
 /// When `live` is true (some lanes are still recognizing), a lane's tail may not be finished yet, so tail changes are not marked, and empty lanes do not take part in the comparison.
 pub fn lane_marks(texts: &[&str], live: bool) -> Vec<LaneMarks> {
     let toks: Vec<Toks> = texts.iter().map(|t| Toks::new(t)).collect();
+    let readings = reading_groups(&toks);
     (0..texts.len())
         .map(|i| {
             let t = &toks[i];
@@ -604,13 +664,18 @@ pub fn lane_marks(texts: &[&str], live: bool) -> Vec<LaneMarks> {
                 diffs = diffs.map(|d| d.max(reads.len()));
             }
             let mut segs: Vec<(String, bool)> = Vec::new();
+            let mut groups: Vec<usize> = Vec::new();
             for (k, &c) in t.chars.iter().enumerate() {
+                let group = if flags[k] { readings[i].iter().find(|&&(a, b, _)| a <= k && k < b).map_or(0, |r| r.2) } else { 0 };
                 match segs.last_mut() {
-                    Some(last) if last.1 == flags[k] => last.0.push(c),
-                    _ => segs.push((c.to_string(), flags[k])),
+                    Some(last) if last.1 == flags[k] && groups.last() == Some(&group) => last.0.push(c),
+                    _ => {
+                        segs.push((c.to_string(), flags[k]));
+                        groups.push(group);
+                    }
                 }
             }
-            LaneMarks { segs, diffs }
+            LaneMarks { segs, groups, diffs }
         })
         .collect()
 }
@@ -790,6 +855,15 @@ mod tests {
         assert_eq!(marks[0].diffs, Some(1));
         assert_eq!(marks[1].segs, vec![("我想用".into(), false), ("报".into(), true)]);
         assert_eq!(marks[2].segs, vec![("我想用".into(), false), ("报".into(), true)]);
+    }
+
+    #[test]
+    fn lanes_that_read_a_spot_the_same_way_share_a_group() {
+        let marks = lane_marks(&["我想用报输入", "我想用包输入", "我想用包输入", "我想用豹输入", "我想用报输入", "我想用包输入"], false);
+        let group = |i: usize| marks[i].segs.iter().zip(&marks[i].groups).find(|((_, d), _)| *d).map(|(_, g)| *g);
+        // 包 (three lanes) ranks first, 报 (two) second, 豹 (one) last
+        assert_eq!((0..6).map(group).collect::<Vec<_>>(), [Some(1), Some(0), Some(0), Some(2), Some(1), Some(0)]);
+        assert!(marks.iter().all(|m| m.groups.len() == m.segs.len()));
     }
 
     #[test]

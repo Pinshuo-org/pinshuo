@@ -666,6 +666,51 @@ async fn three_lane_choice_with_second_highlighted() {
     assert_eq!(c["rows"][1]["full"][1], json!(["d", "神"]));
 }
 
+/// Six engines, some columns read the same way by several of them: rows that agree on a column share a color, other readings get their own.
+/// Picture to inspect by eye is scene-1.png (PINSHUO_UI_TEST_SHOTS).
+#[tokio::test]
+async fn six_lane_choice_colors_by_reading() {
+    let helper = Helper::spawn("six_lane_choice_colors_by_reading").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let choice = VoiceChoice {
+        items: vec![
+            choice_item(&["doubao"], "明天上午九点半要参加产品评审会议"),
+            choice_item(&["xunfei"], "明天上午神点半要参加产品评审会议"),
+            choice_item(&["sensevoice"], "明天上午九点半要参加产品平审会议"),
+            choice_item(&["azure"], "明天上午神点半要参加产品平审会议"),
+            choice_item(&["qwen"], "明天上午九点半要参加产品评审会意"),
+            choice_item(&["funasr"], "明天上午酒点半要参加产品评审会议"),
+        ],
+        differences: 3,
+        ..Default::default()
+    };
+    let state = show(&helper, &tx, &mut inbound, voice_scene(1, SpeechPhase::Recognizing, vec![], Some(choice))).await;
+    assert_eq!(state["choice"]["rows"].as_array().map(Vec::len), Some(6));
+    assert_eq!(state["choice"]["aligned"], true);
+}
+
+/// Six engines still in the channel view: the differing characters are colored by reading, like the choice card.
+#[tokio::test]
+async fn six_lane_view_colors_by_reading() {
+    let helper = Helper::spawn("six_lane_view_colors_by_reading").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let lanes = [("doubao", "九点半评审"), ("xunfei", "神点半评审"), ("sensevoice", "九点半平审"), ("azure", "神点半平审"), ("qwen", "九点半评审"), ("funasr", "酒点半评审")]
+        .map(|(id, tail)| lane(id, LaneState::Ready, &format!("明天上午{tail}会议")))
+        .to_vec();
+    let state = show(&helper, &tx, &mut inbound, voice_scene(1, SpeechPhase::Recognizing, lanes, None)).await;
+    let group = |i: usize| {
+        let lane = &state["lanes"][i];
+        let at = lane["marks"].as_array().unwrap().iter().position(|m| m[1] == "d").unwrap();
+        lane["groups"][at].as_u64().unwrap()
+    };
+    // 九 (three lanes), 神 (two), 酒 (one)
+    assert_eq!((0..6).map(group).collect::<Vec<_>>(), [0, 1, 0, 1, 0, 2]);
+}
+
 /// Countdown past half: the remaining milliseconds are in the Scene, and the UI runs on its own clock (60 ms have already passed when the picture is taken).
 #[tokio::test]
 async fn choice_countdown_at_about_half() {

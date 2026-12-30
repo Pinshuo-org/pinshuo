@@ -1510,6 +1510,9 @@ Window {
     property bool isLong: false                 // Text too long; no aligned columns
     property var slotLevels: []                 // Column widths for each folding level (measured by recomputeSlots; the levels are FOLD_LEVELS in diff.rs, from wide to tight)
     property var cellKinds: []                  // Per row and column: whether the changed cell is the majority (0), tied (1) or an outlier (2) among the lanes
+    property var cellHues: []                   // Per row and column: the color of the changed cell's reading; lanes that read a column the same way share it
+    // Reading colors, assigned per column: the reading most engines gave is amber, the next ones follow this order
+    readonly property var readingHues: ["#ffc266", "#74c7ff", "#d5a6ff", "#ff8fb1", "#d8e36b", "#ff8a65"]
     function chromeW(folded) { return 2 * cardPad + 24 + laneLeftW + 12 + (folded ? 48 : 0) }
     // Pick the first folding level that fits: each lane stays on one line and the changes line up vertically. Only if none fits is level 0 used, and then the rows fall back to wrapped full text.
     readonly property int foldLevel: {
@@ -1563,24 +1566,26 @@ Window {
     // Annotation for a piece of text: marks is [["text", "s"|"d"], ...]; changed characters are amber with an underline. dim goes from 0 to 1: unchanged characters step back by that amount.
     // The choice card also passes kinds (each cell is majority 0, tied 1, or outlier 2): majority changed characters are one step paler and not underlined; outliers are the brightest,
     // and when bg is true, changed characters also get a background tint (wrapped full text has no cell backgrounds, so this makes them easy to spot).
-    function diffSpan(body, e, kind, bg) {
-        var css = "color:" + tint(warn, e * (kind === 0 ? 0.6 : (kind === 1 ? 0.88 : 1))) + ";font-weight:" + (kind === 0 ? 500 : 600)
+    function diffSpan(body, e, kind, bg, hue) {
+        var c = Qt.color(hue || warn)
+        var css = "color:" + tint(c, e * (kind === 0 ? 0.85 : (kind === 1 ? 0.92 : 1))) + ";font-weight:" + (kind === 0 ? 500 : 600)
         if (kind !== 0) css += ";text-decoration:underline"
-        if (bg && kind !== 0) css += ";background-color:" + surfaceTint(warn, e * (kind === 1 ? 0.2 : 0.3))
+        if (bg && kind !== 0) css += ";background-color:" + surfaceTint(c, e * (kind === 1 ? 0.2 : 0.3))
         return '<span style="' + css + '">' + body + '</span>'
     }
-    function marksToHtml(marks, e, dim, forceDim, kinds, bg) {
+    function marksToHtml(marks, e, dim, forceDim, kinds, bg, hues) {
         var out = ""
         var back = dim > 0 && (forceDim || cellsHaveDiff(marks))
         for (var i = 0; i < marks.length; ++i) {
             var m = marks[i]
-            if (m[0] === "d") out += diffSpan(m[1].length ? esc(m[1]) : "&#8194;", e, (kinds && kinds[i] !== undefined) ? kinds[i] : 2, bg === true)
+            if (m[0] === "d") out += diffSpan(m[1].length ? esc(m[1]) : "&#8194;", e, (kinds && kinds[i] !== undefined) ? kinds[i] : 2, bg === true, hues ? hues[i] : undefined)
             else if (back) out += '<span style="color:' + dimmed(dim) + '">' + esc(m[1]) + '</span>'
             else out += esc(m[1])
         }
         return out
     }
     // A channel's annotation is [text, "s"|"d"], while a choice card cell is ["s"|"d", text]: normalize to the latter
+    function laneHues(groups) { var o = []; for (var i = 0; i < (groups ? groups.length : 0); ++i) o.push(readingHues[groups[i] % readingHues.length]); return o }
     function laneMarks(segs) { var o = []; for (var i = 0; i < segs.length; ++i) o.push([segs[i][1], segs[i][0]]); return o }
     // A merged item spreads several engines' colors across columns: each engine takes one column, with smooth transitions between columns (Taijie's columnPos and columnColor)
     function columnPos(n0, idx) {
@@ -1616,6 +1621,8 @@ Window {
     function foldOf(row) { var f = row.folds; return (f && f.length > foldLevel) ? f[foldLevel] : row.fold }
     function rowKinds(r) { return cellKinds[r] || [] }
     function kindAt(r, c) { var k = cellKinds[r]; return (k && k[c] !== undefined) ? k[c] : 2 }
+    function rowHues(r) { return cellHues[r] || [] }
+    function hueAt(r, c) { var h = cellHues[r]; return Qt.color((h && h[c]) || warn) }
     function normCell(t) { return t.toLowerCase().replace(/[\s,.;:!?，。、；：！？]/g, "") }
     // One folding level: each column's width (the widest across rows), the column start positions, the total width; which columns are change columns
     function measureLevel(d, level, nCols) {
@@ -1667,18 +1674,37 @@ Window {
         }
         return kinds
     }
+    function computeHues(d, nCols) {
+        var hues = []
+        for (var r = 0; r < d.rows.length; ++r) hues.push([])
+        for (var c = 0; c < nCols; ++c) {
+            var vals = [], order = [], weight = {}
+            for (var q = 0; q < d.rows.length; ++q) {
+                var cell = d.rows[q].full[c]
+                var v = "=" + (cell ? normCell(cell[1]) : "")
+                vals.push(v)
+                if (weight[v] === undefined) { weight[v] = 0; order.push(v) }
+                weight[v] += d.rows[q].ids.length
+            }
+            // Stable sort: equal weights keep the order of the rows
+            var ranked = order.slice().sort(function (a, b) { return weight[b] - weight[a] })
+            for (var r2 = 0; r2 < d.rows.length; ++r2) hues[r2].push(readingHues[ranked.indexOf(vals[r2]) % readingHues.length])
+        }
+        return hues
+    }
     function recomputeSlots() {
         var d = choiceData
         var longest = 0
         if (d !== null) for (var r = 0; r < d.rows.length; ++r) longest = Math.max(longest, cellsText(d.rows[r].full).length)
         isLong = longest > 48
-        if (d === null || !d.aligned || d.rows.length === 0) { slotLevels = []; cellKinds = []; return }
+        if (d === null || !d.aligned || d.rows.length === 0) { slotLevels = []; cellKinds = []; cellHues = []; return }
         var nCols = d.rows[0].full.length
         var nLevels = d.rows[0].folds ? d.rows[0].folds.length : 1
         var levels = []
         for (var l = 0; l < nLevels; ++l) levels.push(measureLevel(d, l, nCols))
         slotLevels = levels
         cellKinds = computeKinds(d, nCols)
+        cellHues = computeHues(d, nCols)
     }
     onChoiceDataChanged: { recomputeSlots(); noteEngaged() }
     onSizeIdxChanged: recomputeSlots()
@@ -2139,6 +2165,7 @@ Window {
                     required property var modelData
                     readonly property string st: modelData.state
                     readonly property var marks: root.laneMarks(modelData.marks)
+                    readonly property var hues: root.laneHues(modelData.groups)
                     readonly property color laneColor: Qt.color(modelData.color)
                     readonly property bool ready: st === "ready"
                     readonly property bool dormant: st === "failed" || st === "no_speech"
@@ -2294,7 +2321,7 @@ Window {
                             id: ltxt
                             width: parent.width
                             y: height <= lvp.height + 6 ? (lvp.height - height) / 2 : lvp.height - height
-                            text: lane.plain.length ? root.marksToHtml(lane.marks, 0.8, 0, false) : '<span style="color:' + root.vmute + '">' + root.esc(root.laneHint(lane.st)) + '</span>'
+                            text: lane.plain.length ? root.marksToHtml(lane.marks, 0.8, 0, false, undefined, false, lane.hues) : '<span style="color:' + root.vmute + '">' + root.esc(root.laneHint(lane.st)) + '</span>'
                             textFormat: Text.RichText
                             wrapMode: Text.Wrap
                             color: root.paper
@@ -2429,9 +2456,9 @@ Window {
                             width: root.slotInfo.w[index]
                             height: crow.height + (crow.index > 0 ? root.laneGap : 0)
                             radius: 8
-                            color: Qt.rgba(root.warn.r, root.warn.g, root.warn.b, 0.03 * root.emph)
+                            color: Qt.rgba(root.paper.r, root.paper.g, root.paper.b, 0.02 * root.emph)
                             border.width: 1
-                            border.color: Qt.rgba(root.warn.r, root.warn.g, root.warn.b, 0.10 * root.emph)
+                            border.color: Qt.rgba(root.paper.r, root.paper.g, root.paper.b, 0.08 * root.emph)
                         }
                     }
 
@@ -2490,7 +2517,8 @@ Window {
                                 readonly property bool isPureGap: isDiff && modelData[1].length === 0
                                 readonly property bool isFoldMark: !isDiff && modelData[1] === "…"
                                 readonly property int kind: root.kindAt(crow.index, index)
-                                readonly property real kScale: kind === 2 ? 1 : (kind === 1 ? 0.8 : 0.45)
+                                readonly property real kScale: kind === 2 ? 1 : (kind === 1 ? 0.85 : 0.75)
+                                readonly property color hue: root.hueAt(crow.index, index)
                                 x: index < root.slotInfo.off.length ? root.slotInfo.off[index] : 0
                                 width: index < root.slotInfo.w.length ? root.slotInfo.w[index] : 0
                                 height: parent.height
@@ -2500,9 +2528,9 @@ Window {
                                     width: parent.width
                                     height: root.laneLineH + 6
                                     radius: 6
-                                    color: Qt.rgba(root.warn.r, root.warn.g, root.warn.b, (0.08 + 0.08 * crow.lift) * root.emph * kScale)
+                                    color: Qt.rgba(hue.r, hue.g, hue.b, (0.10 + 0.08 * crow.lift) * root.emph * kScale)
                                     border.width: 1
-                                    border.color: Qt.rgba(root.warn.r, root.warn.g, root.warn.b, (0.24 + 0.30 * crow.lift) * root.emph * kScale)
+                                    border.color: Qt.rgba(hue.r, hue.g, hue.b, (0.32 + 0.30 * crow.lift) * root.emph * kScale)
                                 }
                                 Rectangle {
                                     visible: isPureGap
@@ -2510,14 +2538,14 @@ Window {
                                     width: Math.min(14, Math.max(8, parent.width - 8))
                                     height: 2
                                     radius: 1
-                                    color: root.tint(root.warn, root.emph * (kind === 0 ? 0.6 : 1))
+                                    color: root.tint(parent.hue, root.emph * (kind === 0 ? 0.85 : 1))
                                 }
                                 Text {
                                     visible: !isPureGap
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: parent.width
                                     horizontalAlignment: (isDiff || isFoldMark) ? Text.AlignHCenter : Text.AlignLeft
-                                    text: root.marksToHtml([modelData], root.emph, root.emph * (1 - 0.75 * crow.lift), true, [kind], false)
+                                    text: root.marksToHtml([modelData], root.emph, root.emph * (1 - 0.75 * crow.lift), true, [kind], false, [String(hue)])
                                     textFormat: Text.RichText
                                     color: root.paper
                                     font.family: root.pal.family
@@ -2552,7 +2580,7 @@ Window {
                                 id: ctxt
                                 width: cflick.width - 6
                                 y: height < cflick.height ? (cflick.height - height) / 2 : 0
-                                text: root.marksToHtml(crow.plainCells, root.emph, root.emph * (1 - 0.75 * crow.lift), false, root.rowKinds(crow.index), true)
+                                text: root.marksToHtml(crow.plainCells, root.emph, root.emph * (1 - 0.75 * crow.lift), false, root.rowKinds(crow.index), true, root.rowHues(crow.index))
                                 textFormat: Text.RichText
                                 wrapMode: Text.Wrap
                                 color: root.paper
@@ -2683,7 +2711,7 @@ Window {
                     id: rtxt
                     width: parent.width
                     y: contentHeight <= parent.height ? (parent.height - contentHeight) / 2 : 0
-                    text: readStrip.row ? root.marksToHtml(readStrip.row.full, root.emph, root.emph * 0.3, false, root.rowKinds(root.pickRow), true) : ""
+                    text: readStrip.row ? root.marksToHtml(readStrip.row.full, root.emph, root.emph * 0.3, false, root.rowKinds(root.pickRow), true, root.rowHues(root.pickRow)) : ""
                     textFormat: Text.RichText
                     wrapMode: Text.Wrap
                     color: root.paper
