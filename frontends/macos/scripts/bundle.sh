@@ -10,6 +10,7 @@
 # Environment:
 #   PINSHUO_VERSION             version written into Info.plist (default 0.1.0; release.yml passes the tag's version)
 #   PINSHUO_MACOS_SIGN_IDENTITY "Developer ID Application: …" to sign with the hardened runtime and a timestamp; unset signs ad hoc (runs on this Mac only)
+#   PINSHUO_MACOS_LOCAL_SIGN_IDENTITY  without the above: sign with this certificate of this Mac instead of ad hoc (scripts/local-signing-cert.sh)
 #   QMAKE                       qmake of the Qt that --ui builds against and bundles
 #
 # Needs macOS (cargo, lipo, sips, iconutil, codesign, plutil; macdeployqt with --ui).
@@ -129,7 +130,7 @@ sign() {
   if [ -n "${PINSHUO_MACOS_SIGN_IDENTITY:-}" ]; then
     codesign --force --options runtime --timestamp --sign "$PINSHUO_MACOS_SIGN_IDENTITY" "$@"
   else
-    codesign --force --sign - "$@"
+    codesign --force --sign "${PINSHUO_MACOS_LOCAL_SIGN_IDENTITY:--}" "$@"
   fi
 }
 if [ "$ui" = 1 ]; then
@@ -142,8 +143,8 @@ fi
 if [ -n "${PINSHUO_MACOS_SIGN_IDENTITY:-}" ]; then
   codesign --force --options runtime --timestamp --entitlements "$here/app/Pinshuo.entitlements" --sign "$PINSHUO_MACOS_SIGN_IDENTITY" "$app"
 else
-  echo "bundle.sh: PINSHUO_MACOS_SIGN_IDENTITY not set; signing ad hoc (Gatekeeper will refuse it on other Macs)" >&2
-  codesign --force --sign - "$app"
+  echo "bundle.sh: PINSHUO_MACOS_SIGN_IDENTITY not set; signing for this Mac only (Gatekeeper will refuse it on other Macs)" >&2
+  sign "$app"
 fi
 codesign --verify --deep --strict --verbose=2 "$app"
 lipo -info "$app/Contents/MacOS/pinshuo-macos"
