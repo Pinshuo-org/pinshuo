@@ -18,7 +18,7 @@ Decision: [0074](../decisions/0074-macos-frontend.md). Updated 2026-12-22. A pla
 | `.pkg` build, signing, notarization | **Written, signing not configured.** `bundle.sh` and `build-pkg.sh`; `release.yml` has a `macos` job that attaches `pinshuo-<version>-macos-universal.pkg`. Without the signing secrets the app is signed ad hoc and the package is unsigned. A real release needs an Apple Developer ID (secrets listed in the job) |
 | Acceptance on a real Mac (item 9) | **Partly done (2026-12-29).** Apple silicon, macOS 27.3, developer install, Colima, release 0.19.0 arm64 images: pinyin typed in TextEdit. Found and fixed: the controller class was registered after `IMKServer` was created, so no key reached Pinshuo; the pinned Wanxiang grammar model digest was out of date (upstream re-uploaded it on 2026-12-22). Not run: the other keys and applications of item 9, secure input, the `.pkg` |
 | Qt helper on macOS | Not done. Checks from ADR 0005 and 0006 first |
-| Voice on macOS | Out of scope for the first version; needs a decision on host-side microphone capture |
+| Voice on macOS | Decision 0085 (Proposed): the input method records and uploads the audio; hold-to-talk is written and checked with synthesized audio, not yet tried with a real microphone |
 | `Pinshuo.Docs` page | Not done |
 
 ## Order
@@ -29,7 +29,7 @@ Decision: [0074](../decisions/0074-macos-frontend.md). Updated 2026-12-22. A pla
 4. `linux/arm64` images for Gateway and Wanxiang.
 5. Setup script, then the `.pkg`.
 6. Acceptance run on a clean Mac (decision item 9).
-7. Qt helper, then voice, each after its own checks or decision.
+7. Qt helper, then voice, each after its own checks or decision. Both are written (2026-12-29) and await acceptance inside real applications; the helper is not yet in the `.pkg`.
 
 Items 1 to 5 are written (2026-12-22). What is left before 6: a green `macos` job in `frontends.yml`, and the first release run that builds the arm64 images and attaches the `.pkg`.
 
