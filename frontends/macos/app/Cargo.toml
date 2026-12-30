@@ -20,6 +20,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSScreen"] }
 objc2-input-method-kit = "0.3"
 dispatch2 = "0.3"
+block2 = "0.6"
 
 [dev-dependencies]
 tempfile = "3"
