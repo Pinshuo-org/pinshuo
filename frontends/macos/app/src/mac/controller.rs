@@ -78,9 +78,9 @@ define_class!(
                 let Some(engine) = engine.as_ref() else { return false };
                 let (key_code, flags) = (event.keyCode(), event.modifierFlags().0 as u64);
                 if event.r#type() == NSEventType::FlagsChanged {
-                    let (voice_key, down_bit) = voice_modifier(&read_voice_key_name().0);
+                    let (voice_key, down_flag) = voice_modifier(&read_voice_key_name().0);
                     if key_code == voice_key {
-                        engine.voice_key(flags & down_bit != 0);
+                        engine.voice_key(flags & down_flag != 0);
                     }
                     return false;
                 }

@@ -67,15 +67,16 @@ pub mod keysym {
     pub const DELETE: u32 = 0xffff;
 }
 
-/// The virtual key code of the voice key and the device-dependent flag bit that says it is down (`IOLLEvent.h`), for a key name of the `voice-key` setting
+/// The virtual key code of the voice key and the `NSEventModifierFlags` bit that says it is down, for a key name of the `voice-key` setting
 /// (X11 names). Only modifiers can be held on macOS; an empty or unsupported name means right Option.
+/// IMK events carry no left/right device bits, so the key code tells the sides apart. Releasing one side while the other is held reads as still down.
 pub fn voice_modifier(name: &str) -> (u16, u64) {
     match name {
-        "Alt_L" => (58, 0x20),
-        "Control_R" => (62, 0x2000),
-        "Shift_R" => (60, 0x04),
-        "Super_R" | "Meta_R" => (54, 0x10),
-        _ => (61, 0x40),
+        "Alt_L" => (58, 0x8_0000),
+        "Control_R" => (62, 0x4_0000),
+        "Shift_R" => (60, 0x2_0000),
+        "Super_R" | "Meta_R" => (54, 0x10_0000),
+        _ => (61, 0x8_0000),
     }
 }
 
@@ -274,5 +275,18 @@ mod tests {
         assert_eq!(r(0x0A, "§", 0), Route::App, "non-ASCII character");
         assert_eq!(r(0x00, "", 0), Route::App, "dead key: no characters");
         assert_eq!(r(0x00, "ab", 0), Route::App, "more than one character");
+    }
+}
+
+#[cfg(test)]
+mod voice_modifier_tests {
+    use super::voice_modifier;
+
+    #[test]
+    fn right_control_is_the_default_and_right_option_can_still_be_chosen() {
+        assert_eq!(voice_modifier(""), (61, 0x8_0000));
+        assert_eq!(voice_modifier("F13"), (61, 0x8_0000));
+        assert_eq!(voice_modifier("Alt_R"), (61, 0x8_0000));
+        assert_eq!(voice_modifier("Control_R"), (62, 0x4_0000));
     }
 }
