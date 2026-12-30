@@ -1,4 +1,5 @@
 #!/bin/sh
 # Runs as root before the files are copied: stop a running Pinshuo server so the new binary is the one macOS starts next.
 pkill -x pinshuo-macos 2>/dev/null || true
+pkill -x pinshuo-ui 2>/dev/null || true
 exit 0

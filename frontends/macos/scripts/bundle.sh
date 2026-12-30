@@ -1,23 +1,30 @@
 #!/usr/bin/env bash
 # Builds Pinshuo.app (decision 0074): a universal (arm64 + x86_64) binary, Info.plist, icons and localized names, then signs it.
 #
-#   scripts/bundle.sh [--arch universal|arm64|x86_64] [--out DIR]     (default: universal, dist/)
+#   scripts/bundle.sh [--arch universal|arm64|x86_64] [--out DIR] [--ui]     (default: universal, dist/, no helper)
+#
+# --ui also builds the Qt helper (frontends/ui) and puts it, with its own copy of Qt, at Contents/Helpers/pinshuo-ui.app. It draws the candidate
+# card, the voice panel, the toolbar and the settings panel. The Qt used (QMAKE, else qmake6 on PATH) must cover every requested architecture:
+# the official Qt installer is universal, Homebrew Qt is this Mac's architecture only.
 #
 # Environment:
 #   PINSHUO_VERSION             version written into Info.plist (default 0.1.0; release.yml passes the tag's version)
 #   PINSHUO_MACOS_SIGN_IDENTITY "Developer ID Application: …" to sign with the hardened runtime and a timestamp; unset signs ad hoc (runs on this Mac only)
+#   QMAKE                       qmake of the Qt that --ui builds against and bundles
 #
-# Needs macOS (cargo, lipo, sips, iconutil, codesign, plutil).
+# Needs macOS (cargo, lipo, sips, iconutil, codesign, plutil; macdeployqt with --ui).
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
 arch=universal
 out="$here/dist"
+ui=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --arch) arch="$2"; shift 2 ;;
     --out) out="$2"; shift 2 ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    --ui) ui=1; shift ;;
+    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
     *) echo "bundle.sh: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -71,12 +78,73 @@ cp "$here/resources/pinshuo-512.png" "$iconset/icon_512x512.png"
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/Pinshuo.icns"
 cp "$here/../../LICENSE" "$here/../../NOTICE" "$app/Contents/Resources/"
 
+if [ "$ui" = 1 ]; then
+  ui_dir="$here/../ui"
+  qmake="${QMAKE:-$(command -v qmake6 || true)}"
+  [ -n "$qmake" ] || { echo "bundle.sh: --ui needs Qt 6; set QMAKE" >&2; exit 1; }
+  qt_bin="$("$qmake" -query QT_INSTALL_BINS)"
+  qt_libs="$("$qmake" -query QT_INSTALL_LIBS)"
+  ui_target_dir="${CARGO_TARGET_DIR:-$ui_dir/target}"
+  ui_binaries=()
+  for target in $targets; do
+    want="${target%%-*}"
+    [ "$want" = aarch64 ] && want=arm64
+    lipo "$qt_libs/QtCore.framework/QtCore" -verify_arch "$want" \
+      || { echo "bundle.sh: the Qt at $qt_libs has no $want slice; use --arch for this Mac or a universal Qt" >&2; exit 1; }
+    # Newer Apple clang rejects the undeclared __yield() in the arm64 headers of Qt up to 6.9; arm_acle.h declares it.
+    (cd "$ui_dir" && QMAKE="$qmake" MACOSX_DEPLOYMENT_TARGET=12.0 CXXFLAGS_aarch64_apple_darwin="-include arm_acle.h" cargo build --release --locked --target "$target")
+    ui_binaries+=("$ui_target_dir/$target/release/pinshuo-ui")
+  done
+  helper="$app/Contents/Helpers/pinshuo-ui.app"
+  mkdir -p "$helper/Contents/MacOS" "$helper/Contents/Resources"
+  if [ "${#ui_binaries[@]}" -gt 1 ]; then
+    lipo -create -output "$helper/Contents/MacOS/pinshuo-ui" "${ui_binaries[@]}"
+  else
+    cp "${ui_binaries[0]}" "$helper/Contents/MacOS/pinshuo-ui"
+  fi
+  sed "s/@VERSION@/$version/g" "$ui_dir/packaging/macos/Info.plist.in" > "$helper/Contents/Info.plist"
+  plutil -lint "$helper/Contents/Info.plist"
+  "$qt_bin/macdeployqt" "$helper" -qmldir="$ui_dir/qml" -verbose=1
+  # macdeployqt takes every plugin of the modules it sees. The helper has no database and talks only over a local socket, and the SQL and TLS
+  # plugins would point at libraries that are not in the package.
+  rm -rf "$helper/Contents/PlugIns/sqldrivers" "$helper/Contents/PlugIns/tls" "$helper/Contents/Frameworks/QtSql.framework" \
+    "$helper/Contents/Frameworks/QtQmlLocalStorage.framework" "$helper/Contents/PlugIns/quick/libqmllocalstorageplugin.dylib" \
+    "$helper/Contents/Resources/qml/QtQuick/LocalStorage"
+  # Only LGPL modules may ship (docs/compliance/qt-lgpl.md, the "GPL-only" list).
+  gpl="$(find "$helper" | grep -E 'Qt(CanvasPainter|Coap|Graphs|Grpc|HttpServer|Lottie|Mqtt|NetworkAuth|QmlCompiler|Quick3D|QuickTimeline|VirtualKeyboard|WaylandCompositor)|virtualkeyboard' || true)"
+  [ -z "$gpl" ] || { echo "bundle.sh: GPL-only Qt files in the helper:" >&2; echo "$gpl" >&2; exit 1; }
+  # LGPL notices and license texts, with Qt's own SBOM for the third-party code inside it.
+  legal="$helper/Contents/Resources"
+  cp "$ui_dir/packaging/THIRD-PARTY-NOTICES-macos.md" "$ui_dir/packaging/licenses/"*.txt "$here/../../LICENSE" "$legal/"
+  echo "Qt $("$qmake" -query QT_VERSION)" > "$legal/QT-VERSION.txt"
+  sbom="$("$qmake" -query QT_INSTALL_PREFIX)/sbom"
+  if [ -d "$sbom" ]; then
+    mkdir -p "$legal/sbom"
+    find "$sbom" \( -name 'qtbase-*.spdx' -o -name 'qtdeclarative-*.spdx' -o -name 'qtsvg-*.spdx' \) ! -name '*.source.spdx' -exec cp {} "$legal/sbom/" \;
+  fi
+fi
+
+# codesign, inside out: the libraries and frameworks macdeployqt copied, then the helper, then the input method.
+sign() {
+  if [ -n "${PINSHUO_MACOS_SIGN_IDENTITY:-}" ]; then
+    codesign --force --options runtime --timestamp --sign "$PINSHUO_MACOS_SIGN_IDENTITY" "$@"
+  else
+    codesign --force --sign - "$@"
+  fi
+}
+if [ "$ui" = 1 ]; then
+  while IFS= read -r item; do sign "$item"; done < <(find "$helper/Contents/PlugIns" "$helper/Contents/Resources" "$helper/Contents/Frameworks" -type f -name '*.dylib')
+  while IFS= read -r item; do sign "$item"; done < <(find "$helper/Contents/Frameworks" -type d -name '*.framework')
+  # QML compiles JavaScript at run time, which the hardened runtime allows only with this entitlement.
+  sign --entitlements "$ui_dir/packaging/macos/pinshuo-ui.entitlements" "$helper"
+fi
+
 if [ -n "${PINSHUO_MACOS_SIGN_IDENTITY:-}" ]; then
   codesign --force --options runtime --timestamp --entitlements "$here/app/Pinshuo.entitlements" --sign "$PINSHUO_MACOS_SIGN_IDENTITY" "$app"
 else
   echo "bundle.sh: PINSHUO_MACOS_SIGN_IDENTITY not set; signing ad hoc (Gatekeeper will refuse it on other Macs)" >&2
   codesign --force --sign - "$app"
 fi
-codesign --verify --strict --verbose=2 "$app"
+codesign --verify --deep --strict --verbose=2 "$app"
 lipo -info "$app/Contents/MacOS/pinshuo-macos"
 echo "$app"

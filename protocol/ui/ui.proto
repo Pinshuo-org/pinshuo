@@ -289,7 +289,7 @@ message HelperFeatures {
   bool locates_system_popup = 5;
   bool toolbar = 6;          // can show the floating toolbar (handles Toolbar)
   bool settings_panel = 7;   // can show the settings panel (handles OpenSettings)
-  bool tray = 8;             // can show service status in the system tray (handles ServiceOverview). False when the user has turned it off (PINSHUO_UI_TRAY=off); when the desktop has no tray the helper draws no icon, and this still stays true
+  bool tray = 8;             // can show service status in the system tray (handles ServiceOverview). False when the user has turned it off (PINSHUO_UI_TRAY=off); when the desktop has no tray the helper draws no icon, and this still stays true. The macOS helper always reports true: its settings panel reads the engine list from the same message
 }
 
 message SceneResult {

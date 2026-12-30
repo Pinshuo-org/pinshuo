@@ -2,3 +2,6 @@ Pinshuo
 Copyright 2026 Pinshuo-org
 
 This product includes software developed by Pinshuo-org.
+
+The macOS package contains Qt 6, used under the GNU Lesser General Public License version 3, as separate libraries inside
+Pinshuo.app/Contents/Helpers/pinshuo-ui.app. Its notices and license texts are in that bundle's Contents/Resources.

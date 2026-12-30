@@ -68,7 +68,11 @@ Each item needs matching evidence before release (a file path, a packaging scrip
 - [ ] The terms of channels such as the Microsoft Store and the Mac App Store may conflict with the LGPL (the Qt official page gives the same warning). Confirm each one before listing; until then, distribute only through our own site or package managers.
 - [x] When the Linux distribution package depends directly on the system's Qt 6, Qt is distributed by the distribution, and Pinshuo only declares the dependency and keeps the notices above. The `pinshuo-ui` RPM and DEB work this way: they do not ship Qt libraries and only declare the dependency (see `frontends/ui/README.md`). Gaps in the notices and license texts are covered in 2.2.
 
-### 2.5 Changes that trigger a re-review
+### 2.5 macOS package (2026-12-29)
+
+Unlike the Linux packages, the macOS `.pkg` ships Qt 6.9.3 (official build) inside `Pinshuo.app/Contents/Helpers/pinshuo-ui.app`, as unmodified frameworks, plugins and QML modules. `frontends/macos/scripts/bundle.sh --ui` fails the build on a GPL-only module name, and copies the LGPL-3.0 and GPL-3.0 texts, `THIRD-PARTY-NOTICES-macos.md`, the Qt version and Qt's SPDX files into the bundle; `NOTICE` mentions Qt. Still open: the Rust crate license scan, a recorded Qt replacement drill, how replacement works with a notarized package, and a hosted copy of (or written offer for) the matching Qt source, which today is only a link to the Qt download site.
+
+### 2.6 Changes that trigger a re-review
 
 - [ ] Introducing any new Qt module or QML `import`.
 - [ ] Upgrading the major version of Qt or PySide6.

@@ -139,7 +139,7 @@ fn unix_ui_config(frontend_id: &str, get: &dyn Fn(&str) -> Option<String>) -> Op
             format!("{}/pinshuo-ui.sock", dir.trim_end_matches('/'))
         }
     };
-    let helper_path = get("PINSHUO_UI_BIN").unwrap_or_else(|| match get("HOME") {
+    let helper_path = get("PINSHUO_UI_BIN").or_else(bundled_helper).unwrap_or_else(|| match get("HOME") {
         // An input method process gets no useful PATH on macOS; the developer install puts the helper here.
         Some(home) if cfg!(target_os = "macos") => format!("{home}/Library/Application Support/pinshuo/bin/pinshuo-ui"),
         _ => "pinshuo-ui".to_string(),
@@ -160,6 +160,21 @@ fn unix_ui_config(frontend_id: &str, get: &dyn Fn(&str) -> Option<String>) -> Op
         platform,
         preview: get("PINSHUO_UI_PREVIEW").as_deref() == Some("1"),
     })
+}
+
+/// The helper shipped inside Pinshuo.app by the macOS package (`frontends/macos/scripts/bundle.sh --ui`).
+fn bundled_helper() -> Option<String> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let helper = helper_beside(&std::env::current_exe().ok()?);
+    helper.is_file().then(|| helper.to_string_lossy().into_owned())
+}
+
+/// Where that helper sits relative to `Pinshuo.app/Contents/MacOS/<executable>`.
+fn helper_beside(exe: &std::path::Path) -> std::path::PathBuf {
+    let contents = exe.parent().and_then(std::path::Path::parent).unwrap_or(std::path::Path::new(""));
+    contents.join("Helpers/pinshuo-ui.app/Contents/MacOS/pinshuo-ui")
 }
 
 /// The default named pipe name on Windows: `\\.\pipe\pinshuo-ui-<username>`. Pipe names are shared across the whole machine,
@@ -1117,5 +1132,19 @@ mod tests {
         assert!(windows_ui_config("tsf", &vars(&[])).is_none(), "without a username there is no default pipe name that cannot collide");
         assert_eq!(windows_default_pipe_name(""), r"\\.\pipe\pinshuo-ui-user");
         assert_eq!(windows_default_pipe_name(r"a\b"), r"\\.\pipe\pinshuo-ui-a_b", "backslashes cannot go into a pipe name");
+    }
+}
+
+#[cfg(test)]
+mod bundled_helper_tests {
+    use super::helper_beside;
+    use std::path::Path;
+
+    #[test]
+    fn the_bundled_helper_sits_in_contents_helpers() {
+        assert_eq!(
+            helper_beside(Path::new("/L/Pinshuo.app/Contents/MacOS/pinshuo-macos")),
+            Path::new("/L/Pinshuo.app/Contents/Helpers/pinshuo-ui.app/Contents/MacOS/pinshuo-ui")
+        );
     }
 }

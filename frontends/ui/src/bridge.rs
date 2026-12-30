@@ -645,7 +645,8 @@ fn run_server(qt: CxxQtThread<qobject::UiBridge>, listen: PathBuf, overlay_mode:
             toolbar: true,
             settings_panel: true,
             // Declared when the tray is on. Without a system tray on the desktop Qt draws nothing, but sending state from the frontend is harmless.
-            tray: crate::tray::enabled(),
+            // macOS draws no tray icon by default, but the settings panel lists the engines from the same service overview, so it is still asked for.
+            tray: crate::tray::enabled() || cfg!(target_os = "macos"),
         };
         let sink = QtSink {
             qt: Mutex::new(qt),

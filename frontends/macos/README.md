@@ -32,6 +32,7 @@ cargo clippy --locked --all-targets --target aarch64-apple-darwin -- -D warnings
 # macOS only (Xcode command line tools):
 cargo test --locked                                   # everything, including the logger tests in app/
 scripts/bundle.sh --arch universal --out dist         # dist/Pinshuo.app (arm64 + x86_64 through lipo)
+QMAKE=<qt>/bin/qmake scripts/bundle.sh --ui           # the same with the Qt helper and its Qt inside, as released
 scripts/build-pkg.sh --app dist/Pinshuo.app           # dist/pinshuo-<version>-macos-universal.pkg
 scripts/install-dev.sh                                # build for this Mac, copy to ~/Library/Input Methods, register
 scripts/uninstall.sh [--system]                       # disable and remove (--system also removes /Library/Input Methods/Pinshuo.app)
@@ -64,7 +65,8 @@ Release builds are unsigned until the macOS signing secrets are set (see the `ma
 ## How it works
 
 - Voice: hold right Option (the `voice-key` setting changes it), speak, release. The app records the default input device and streams it to the Gateway; listening and recognizing show as marked text. macOS asks for microphone access the first time. It needs the SenseVoice container: `deploy/macos/pinshuo-install.sh data --voice`, then `build --voice`, then `up --local`.
-- Panel: `scripts/install-dev.sh` builds the helper when Qt 6 is installed (`brew install qtbase qtdeclarative`) and copies it to `~/Library/Application Support/pinshuo/bin/`. The app starts it with a socket in `$TMPDIR`. Settings open from the input menu (打开设置…) or the toolbar gear. The panel shows Mac key names, offers only the four right-hand modifiers as the voice key, and leaves out the continuous recording settings, which the Mac app does not have. The helper links Homebrew's Qt, so it is not part of the `.pkg`.
+- Panel: `scripts/install-dev.sh` builds the helper when Qt 6 is installed (`brew install qtbase qtdeclarative`) and copies it to `~/Library/Application Support/pinshuo/bin/`. The package does not use that build: `bundle.sh --ui` puts the helper and its own copy of Qt at `Pinshuo.app/Contents/Helpers/pinshuo-ui.app`, about 170 MB installed and 60 MB as a package. CI builds it with the official universal Qt 6.9 (`aqt install-qt mac desktop 6.9.3 clang_64 --archives qtbase qtdeclarative qtsvg`). The app prefers the bundled helper, then the one in `Application Support`; `PINSHUO_UI_BIN` overrides both. The socket is in `$TMPDIR`. Settings open from the input menu (打开设置…) or the toolbar gear. The panel shows Mac key names, offers only the four right-hand modifiers as the voice key, and leaves out the continuous recording settings, which the Mac app does not have. The app forwards the Gateway's service status to the helper, so the panel lists the engines the Gateway actually runs. The helper draws no tray icon on macOS.
+- User data sits where Linux keeps it, so files copied from a Linux home directory work: settings in `~/.config/pinshuo`, hot words and voice terms in `~/.local/share/pinshuo/vocabulary`, the personal pinyin lexicon in `~/.local/share/pinshuo/history`, pictures in `~/.local/share/pinshuo/images`. The setup script mounts the first three into the Gateway container. Wanxiang's learned words (`*.userdb`) live in `~/Library/Application Support/pinshuo/wanxiang` instead. Copy them with the Wanxiang containers stopped on both sides.
 - The key path is `handleEvent:client:` (key down and modifier changes). The candidate window has `IMKCandidatesSendServerKeyEventFirst` set, so the controller sees digits, arrows and space before the window does. The window does not dismiss itself.
 - Each controller (one per client text field) owns an `Engine` keyed by the controller's address. Engines share one `Client` and one `SessionTable`. Gateway calls time out after 700 ms. When the Gateway is down, keys go back to the app.
 - `IMKCandidates` asks for its contents (`candidates:`) while a key is still being handled. The surface caches the texts it last showed and answers from that cache, so the engine is not re-entered.
@@ -79,4 +81,5 @@ Release builds are unsigned until the macOS signing secrets are set (see the `ma
 - Signing and notarization: the code paths exist, but no Developer ID is configured.
 - Voice with a real microphone and the permission prompt.
 - The panel was checked with a stand-in text field, not inside real applications: where the card lands next to the caret, that no panel takes focus, the toolbar over full-screen apps, and the multi-engine choice card.
-- Shipping the helper in the `.pkg` (bundling Qt). The tray and status panel are off on macOS: the app sends no service overview, so the settings panel shows its fixed engine list.
+- The tray icon and status panel on macOS.
+- The bundled Qt still has open compliance items (`docs/compliance/qt-lgpl.md`), and the signed, notarized form of the bundle has never been built.

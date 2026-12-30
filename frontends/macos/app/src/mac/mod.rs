@@ -24,6 +24,8 @@ use objc2_input_method_kit::{
 };
 use pinshuo_frontend_core::client::Client;
 use pinshuo_frontend_core::connection::Connection;
+use pinshuo_frontend_core::status_watcher::{StatusWatcher, DEFAULT_POLL_INTERVAL, DEFAULT_RETRY_DELAY};
+use pinshuo_frontend_core::ui_client::UiClient;
 use pinshuo_macos_logic::address::{self, AddressSource};
 use pinshuo_macos_logic::engine::{LogFn, LogLevel, CALL_TIMEOUT, CAPABILITY_TIMEOUT};
 use pinshuo_macos_logic::main_thread::{Dispatcher, MainThread};
@@ -185,6 +187,17 @@ fn run() -> ExitCode {
         );
         return ExitCode::from(1);
     };
+    // Service status for the settings panel's engine lists; watched for as long as the process runs. The first status also starts the helper.
+    let _status_watcher = UiClient::shared(FRONTEND_ID).and_then(|ui| {
+        StatusWatcher::new(
+            &gateway,
+            move |overview| ui.set_service_overview(&overview),
+            DEFAULT_RETRY_DELAY,
+            DEFAULT_POLL_INTERVAL,
+        )
+        .map_err(|error| log(LogLevel::Warn, &format!("status watch: {error}")))
+        .ok()
+    });
     // IMKServer looks the class up by the name in Info.plist when it is created. Registering it any later leaves the server with no controller
     // class: applications still activate the input method, but every key passes through as a Latin letter.
     controller::register_class();

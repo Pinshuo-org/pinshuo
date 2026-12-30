@@ -259,7 +259,12 @@ jobs:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: frontends/macos
+          workspaces: |
+            frontends/macos
+            frontends/ui
+      # The official Qt is universal (arm64 + x86_64); Homebrew's is not. The helper in the package carries its own copy (scripts/bundle.sh --ui).
+      - name: Install Qt
+        run: pipx run --spec aqtinstall==3.3.0 aqt install-qt mac desktop 6.9.3 clang_64 --archives qtbase qtdeclarative qtsvg -O "$RUNNER_TEMP/qt"
       - name: Import signing certificates
         env:
           P12: ${{ secrets.MACOS_CERTIFICATES_P12 }}
@@ -293,7 +298,7 @@ jobs:
         run: |
           set -euo pipefail
           export PINSHUO_VERSION="${PINSHUO_VERSION/-dev/}"
-          scripts/bundle.sh --arch universal --out dist
+          QMAKE="$RUNNER_TEMP/qt/6.9.3/macos/bin/qmake" scripts/bundle.sh --arch universal --ui --out dist
           lipo -info dist/Pinshuo.app/Contents/MacOS/pinshuo-macos
           dist/Pinshuo.app/Contents/MacOS/pinshuo-macos --version
           scripts/build-pkg.sh --app dist/Pinshuo.app --out dist/pinshuo-macos-universal.pkg
