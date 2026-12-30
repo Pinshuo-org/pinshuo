@@ -15,6 +15,7 @@
 #   logs [gateway|wanxiang] [runtime logs options, e.g. -f]
 #   update      pull new images and recreate the containers (re-downloads the Wanxiang data if its pinned version changed)
 #   build       build images from source (run inside the repo; tag :local); then start with --local
+#   data --voice, build --voice   also the SenseVoice model (about 160 MB) and the local speech image (decision 0085)
 #   uninstall   stop containers and delete the Gateway address file and generated config; --purge also deletes the Wanxiang data this script downloaded, the user lexicon and the images
 #   version     versions of the script and images
 #
@@ -24,6 +25,7 @@
 #   --wanxiang-dir DIR        Wanxiang data directory (default: ~/Library/Application Support/pinshuo/wanxiang)
 #   --local                   use the locally built images (pinshuo-gateway:local, pinshuo-backend-wanxiang:local), no pull
 #   --no-data                 do not download Wanxiang data (the data directory must be prepared; without the schema file the backend will not start)
+#   --voice                   data and install also download the SenseVoice model; build also builds the speech image. up starts the speech container whenever both are present
 #   --refresh-data            data and update download the Wanxiang data again, even if it is already there
 #   --no-wait                 do not wait for Gateway to be ready after up
 #   --purge                   with uninstall, also delete the Wanxiang data (only data this script downloaded), the user lexicon and the images
@@ -34,6 +36,7 @@
 #   PINSHUO_RUNTIME (docker or podman)  PINSHUO_VERSION  PINSHUO_REGISTRY (default ghcr.io/pinshuo-org)  PINSHUO_GATEWAY_IMAGE  PINSHUO_WANXIANG_IMAGE
 #   PINSHUO_WANXIANG_DIR  PINSHUO_WAIT_SECONDS (default 240)  PINSHUO_MEM_GATEWAY (default 256m)  PINSHUO_MEM_WANXIANG (default 1536m)
 #   PINSHUO_WANXIANG_AUTO_PHRASE (default false; recreate the container after changing it)
+#   PINSHUO_SENSEVOICE_MODEL_DIR  PINSHUO_ASR_SENSEVOICE_IMAGE (default pinshuo-backend-asr-sensevoice:local)  PINSHUO_MEM_SENSEVOICE (default 1g)
 #   PINSHUO_WANXIANG_ZIP_URL  PINSHUO_WANXIANG_GRAM_URL  PINSHUO_WANXIANG_ZIP_SHA256  PINSHUO_WANXIANG_GRAM_SHA256 (the same overrides as deploy/pinshuo-install.sh)
 #
 # What it does and does not do:
@@ -44,7 +47,8 @@
 #   - The Wanxiang data and the generated Gateway config live under ~/Library/Application Support/pinshuo. The data directory is bind-mounted into the VM; the runtimes share /Users by default.
 #   - It does not install a container runtime, and it does not make Docker Desktop or OrbStack start at sign-in: turn that on in their settings. Podman needs podman machine start.
 #   - It does not touch the input method: the app is installed and enabled by the package and the user.
-#   - Pinyin only (Gateway + Wanxiang backend). Speech backends are not here.
+#   - Speech is optional and local: the SenseVoice container runs when its model and locally built image are there (no arm64 image is published). The app sends the microphone audio
+#     through the Gateway, which needs a Gateway with that upload path (decision 0085): until a release has it, use build --voice and then --local.
 #   - Containers carry the label io.pinshuo.installer=1. A container with the same name but without the label is left alone, and the script stops.
 #   - Docker Desktop 29 refuses --log-opt max-file=1, so the docker branch uses max-file=2 (the same finding as deploy/windows/pinshuo-install.ps1).
 #   - Nothing here has been run on a Mac yet. deploy/tests/install-macos-dry-run.sh runs it on Linux with a fake uname, docker and podman.
@@ -59,12 +63,14 @@ REPO_URL="https://github.com/Pinshuo-org/pinshuo"
 # Container names, labels, socket volume and images match deploy/pinshuo-install.sh and deploy/windows/pinshuo-install.ps1.
 GATEWAY_CONTAINER=pinshuo-gateway
 BACKEND_CONTAINER=pinshuo-wanxiang
+VOICE_CONTAINER=pinshuo-asr-sensevoice
 GATEWAY_IMAGE_NAME=pinshuo-gateway
 BACKEND_IMAGE_NAME=pinshuo-backend-wanxiang
 RUN_VOLUME=pinshuo-run
 LABEL_KEY=io.pinshuo.installer
 HOST_PORT=50151
 BACKEND_SOCKET_IN_CONTAINER=/run/pinshuo/wanxiang.sock
+VOICE_SOCKET_IN_CONTAINER=/run/pinshuo/sensevoice.sock
 HEALTH_BIN=/usr/local/bin/pinshuo-healthcheck
 DATA_MARKER=".pinshuo-install-data"
 
@@ -74,6 +80,11 @@ WANXIANG_ZIP_SHA256="${PINSHUO_WANXIANG_ZIP_SHA256:-b27218b5f5a417c5f18324d0a02f
 WANXIANG_GRAM_SHA256="${PINSHUO_WANXIANG_GRAM_SHA256:-f524299e34277883f36068ec2cd036bac91d16656c39f66279c91408aa0a742b}"
 WANXIANG_ZIP_URL="${PINSHUO_WANXIANG_ZIP_URL:-https://github.com/amzxyz/rime_wanxiang/releases/download/${WANXIANG_VERSION}/rime-wanxiang-base.zip}"
 WANXIANG_GRAM_URL="${PINSHUO_WANXIANG_GRAM_URL:-https://github.com/amzxyz/rime-wanxiang-data/releases/download/LTS/wanxiang-lts-zh-hans.gram}"
+
+# SenseVoice int8 model from the sherpa-onnx releases; the SHA-256 is the digest GitHub reports for the asset.
+SENSEVOICE_NAME=sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17
+SENSEVOICE_URL="${PINSHUO_SENSEVOICE_URL:-https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$SENSEVOICE_NAME.tar.bz2}"
+SENSEVOICE_SHA256="${PINSHUO_SENSEVOICE_SHA256:-7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e}"
 
 SELF="${BASH_SOURCE[0]:-}"
 APP_SUPPORT="$HOME/Library/Application Support/pinshuo"
@@ -110,7 +121,7 @@ act_q() {
 
 # ---------- settings ----------
 
-RUNTIME_SETTING="" OPT_RUNTIME="" OPT_VERSION="" OPT_WANXIANG_DIR="" OPT_LOCAL="" OPT_NO_DATA=0 OPT_REFRESH_DATA=0 OPT_PURGE=0 NO_WAIT=0
+RUNTIME_SETTING="" OPT_RUNTIME="" OPT_VERSION="" OPT_WANXIANG_DIR="" OPT_LOCAL="" OPT_NO_DATA=0 OPT_REFRESH_DATA=0 OPT_PURGE=0 OPT_VOICE=0 NO_WAIT=0
 CMD="" ARGS=()
 
 resolve_settings() {
@@ -120,13 +131,17 @@ resolve_settings() {
   VERSION="${VERSION#v}"
   WANXIANG_DIR="${OPT_WANXIANG_DIR:-${PINSHUO_WANXIANG_DIR:-$DEFAULT_WANXIANG_DIR}}"
   case "$WANXIANG_DIR" in /*) ;; *) WANXIANG_DIR="$PWD/$WANXIANG_DIR" ;; esac
+  SENSEVOICE_DIR="${PINSHUO_SENSEVOICE_MODEL_DIR:-$APP_SUPPORT/sense-voice}"
+  case "$SENSEVOICE_DIR" in /*) ;; *) SENSEVOICE_DIR="$PWD/$SENSEVOICE_DIR" ;; esac
+  VOICE_IMAGE="${PINSHUO_ASR_SENSEVOICE_IMAGE:-pinshuo-backend-asr-sensevoice:local}"
+  VOICE_MEMORY="${PINSHUO_MEM_SENSEVOICE:-1g}"
   LOCAL="${OPT_LOCAL:-0}"
   REGISTRY="${PINSHUO_REGISTRY:-ghcr.io/pinshuo-org}"
   WAIT_SECONDS="${PINSHUO_WAIT_SECONDS:-240}"
   GATEWAY_MEMORY="${PINSHUO_MEM_GATEWAY:-256m}"
   BACKEND_MEMORY="${PINSHUO_MEM_WANXIANG:-1536m}"
   AUTO_PHRASE="${PINSHUO_WANXIANG_AUTO_PHRASE:-false}"
-  case "$GATEWAY_MEMORY$BACKEND_MEMORY" in *[!0-9kKmMgG]*) die "invalid memory limit format (use values like 512m or 1g): PINSHUO_MEM_GATEWAY=$GATEWAY_MEMORY PINSHUO_MEM_WANXIANG=$BACKEND_MEMORY" ;; esac
+  case "$GATEWAY_MEMORY$BACKEND_MEMORY$VOICE_MEMORY" in *[!0-9kKmMgG]*) die "invalid memory limit format (use values like 512m or 1g): PINSHUO_MEM_GATEWAY=$GATEWAY_MEMORY PINSHUO_MEM_WANXIANG=$BACKEND_MEMORY PINSHUO_MEM_SENSEVOICE=$VOICE_MEMORY" ;; esac
   if [ "$LOCAL" = 1 ]; then
     GATEWAY_IMAGE="${PINSHUO_GATEWAY_IMAGE:-$GATEWAY_IMAGE_NAME:local}"
     BACKEND_IMAGE="${PINSHUO_WANXIANG_IMAGE:-$BACKEND_IMAGE_NAME:local}"
@@ -260,6 +275,41 @@ EOF
   say "Wanxiang data ready: $WANXIANG_DIR"
 }
 
+# ---------- speech model ----------
+
+voice_model_ready() { [ -f "$SENSEVOICE_DIR/model.int8.onnx" ] && [ -f "$SENSEVOICE_DIR/tokens.txt" ]; }
+# Speech runs when both the model and the image are there; asked after the runtime has been chosen.
+voice_wanted() { voice_model_ready && image_exists "$VOICE_IMAGE"; }
+
+cmd_voice_data() {
+  need_macos
+  if voice_model_ready; then say "SenseVoice model is already in $SENSEVOICE_DIR, not downloading."; return 0; fi
+  [ "$OPT_NO_DATA" = 1 ] && { say "--no-data given, not downloading the SenseVoice model."; return 0; }
+  step "Downloading the SenseVoice model (about 160 MB)"
+  if [ "$DRY_RUN" = 1 ]; then
+    say "[dry-run] curl $SENSEVOICE_URL"
+    say "[dry-run] check the SHA-256; extract model.int8.onnx and tokens.txt to $SENSEVOICE_DIR"
+    return 0
+  fi
+  local tmp
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/pinshuo-voice.XXXXXX")
+  # shellcheck disable=SC2064
+  trap "rm -rf '$tmp'" EXIT
+  curl -fL --retry 5 --retry-delay 3 --progress-bar -o "$tmp/model.tar.bz2" "$SENSEVOICE_URL" \
+    || die "download failed: $SENSEVOICE_URL"
+  [ "$(sha256_of "$tmp/model.tar.bz2")" = "$SENSEVOICE_SHA256" ] \
+    || die "SHA-256 mismatch for the SenseVoice model (expected $SENSEVOICE_SHA256), not using it."
+  tar -xjf "$tmp/model.tar.bz2" -C "$tmp" || die "failed to extract the SenseVoice model"
+  mkdir -p "$SENSEVOICE_DIR"
+  local f
+  for f in tokens.txt LICENSE README.md model.int8.onnx; do
+    if [ -f "$tmp/$SENSEVOICE_NAME/$f" ]; then cp "$tmp/$SENSEVOICE_NAME/$f" "$SENSEVOICE_DIR/$f"; fi
+  done
+  voice_model_ready || die "the package has no model.int8.onnx and tokens.txt; did the upstream layout change?"
+  echo "name=$SENSEVOICE_NAME" >"$SENSEVOICE_DIR/$DATA_MARKER"
+  say "SenseVoice model ready: $SENSEVOICE_DIR"
+}
+
 # ---------- images ----------
 
 cmd_pull() {
@@ -282,6 +332,9 @@ cmd_build() {
   step "Building images"
   act "$RT" build -f "$repo/backends/wanxiang/Containerfile" -t "$BACKEND_IMAGE_NAME:local" "$repo"
   act "$RT" build -f "$repo/gateway/Containerfile" -t "$GATEWAY_IMAGE_NAME:local" "$repo"
+  if [ "$OPT_VOICE" = 1 ]; then
+    act "$RT" build -f "$repo/backends/asr/services/Containerfile" --build-arg ENGINE=sensevoice -t "$VOICE_IMAGE" "$repo"
+  fi
   say "Build complete. Start with the local images: pinshuo-install.sh up --local"
 }
 
@@ -290,7 +343,7 @@ cmd_build() {
 # Anything not started by this script is left alone: a same-named container without the label stops the script before anything is changed.
 refuse_foreign_containers() {
   local c
-  for c in "$GATEWAY_CONTAINER" "$BACKEND_CONTAINER"; do
+  for c in "$GATEWAY_CONTAINER" "$BACKEND_CONTAINER" "$VOICE_CONTAINER"; do
     if container_exists "$c" && ! container_ours "$c"; then
       die "container $c already exists but was not started by this script (no label $LABEL_KEY). If deploy/pinshuo.sh started it, first run bash deploy/pinshuo.sh down in the repo; the scripts manage the same set of services and cannot run at the same time."
     fi
@@ -299,7 +352,7 @@ refuse_foreign_containers() {
 
 stop_and_remove() {
   local c
-  for c in "$GATEWAY_CONTAINER" "$BACKEND_CONTAINER"; do
+  for c in "$GATEWAY_CONTAINER" "$BACKEND_CONTAINER" "$VOICE_CONTAINER"; do
     if container_exists "$c"; then
       container_ours "$c" || die "container $c was not started by this script (no label $LABEL_KEY)."
       act_q "$RT" stop -t 10 "$c" 2>/dev/null || true
@@ -337,9 +390,10 @@ wait_ready() {
   [ "$DRY_RUN" = 1 ] && return 0
   [ "$NO_WAIT" = 1 ] && return 0
   say "Waiting for Gateway and the Wanxiang backend to be ready (the first run deploys the Wanxiang scheme, which can take a minute or two; waiting up to ${WAIT_SECONDS} seconds)..."
-  local waited=0 c
+  local waited=0 c voice=""
+  if voice_wanted; then voice="$VOICE_CONTAINER"; fi
   while [ "$waited" -lt "$WAIT_SECONDS" ]; do
-    for c in "$BACKEND_CONTAINER" "$GATEWAY_CONTAINER"; do
+    for c in "$BACKEND_CONTAINER" "$GATEWAY_CONTAINER" $voice; do
       if ! container_running "$c"; then
         warn "container $c is not running. Recent logs:"
         "$RT" logs --tail 20 "$c" >&2 2>&1 || true
@@ -401,8 +455,8 @@ cmd_up() {
   need_runtime
   step "Starting Gateway and the Wanxiang backend"
   refuse_foreign_containers
-  if container_running "$GATEWAY_CONTAINER" && container_running "$BACKEND_CONTAINER"; then
-    say "Both containers are already running."
+  if container_running "$GATEWAY_CONTAINER" && container_running "$BACKEND_CONTAINER" && { ! voice_wanted || container_running "$VOICE_CONTAINER"; }; then
+    say "The containers are already running."
     [ "$DRY_RUN" = 1 ] || write_addr_file
     return 0
   fi
@@ -435,6 +489,12 @@ cmd_up() {
     "$GATEWAY_IMAGE" --config /etc/pinshuo/gateway.toml)
 
   act_q "$RT" run "${backend[@]}"
+  if voice_wanted; then
+    local -a voice
+    voice=("${common[@]}" --name "$VOICE_CONTAINER" --memory "$VOICE_MEMORY" --memory-swap "$VOICE_MEMORY" -v "$SENSEVOICE_DIR:/models:ro"
+      "$VOICE_IMAGE" --listen "unix:$VOICE_SOCKET_IN_CONTAINER" --engine-id sensevoice --speech-priority 50 --audio-input)
+    act_q "$RT" run "${voice[@]}"
+  fi
   act_q "$RT" run "${gateway[@]}"
   [ "$DRY_RUN" = 1 ] || say "Containers started."
   write_addr_file
@@ -466,6 +526,14 @@ cmd_status() {
       ok=0
     fi
   done
+  if container_running "$VOICE_CONTAINER"; then
+    printf '%-18s running  %s\n' "$VOICE_CONTAINER" "$("$RT" inspect -f '{{.Config.Image}}' "$VOICE_CONTAINER")"
+    out=$("$RT" exec "$VOICE_CONTAINER" "$HEALTH_BIN" "$VOICE_SOCKET_IN_CONTAINER" 2>&1) || ok=0
+    printf 'sensevoice: %s\n' "$out"
+  elif voice_wanted; then
+    printf '%-18s not running\n' "$VOICE_CONTAINER"
+    ok=0
+  fi
   printf 'Wanxiang data dir  %s\n' "$WANXIANG_DIR"
   printf 'address file       %s\n' "$ADDR_FILE"
   if container_running "$GATEWAY_CONTAINER"; then
@@ -484,6 +552,7 @@ cmd_logs() {
   case "$which" in
     gateway) shift; "$RT" logs "$@" "$GATEWAY_CONTAINER" ;;
     wanxiang|backend) shift; "$RT" logs "$@" "$BACKEND_CONTAINER" ;;
+    sensevoice) shift; "$RT" logs "$@" "$VOICE_CONTAINER" ;;
     *) "$RT" logs "$@" "$GATEWAY_CONTAINER"; echo "---- wanxiang ----"; "$RT" logs "$@" "$BACKEND_CONTAINER" ;;
   esac
 }
@@ -509,12 +578,13 @@ cmd_install() {
   step "Environment"
   say "$RT: $("$RT" --version 2>/dev/null | head -n 1); image version: $([ "$LOCAL" = 1 ] && echo 'local build' || echo "$VERSION")"
   cmd_data
+  if [ "$OPT_VOICE" = 1 ]; then cmd_voice_data; fi
   cmd_up
   step "Done"
   [ "$DRY_RUN" = 1 ] || say "Gateway and Wanxiang backend: $(container_running "$GATEWAY_CONTAINER" && container_running "$BACKEND_CONTAINER" && echo running || echo 'not running')"
   say "Common commands: pinshuo-install.sh status | logs wanxiang -f | down | update"
   say "Docker Desktop and OrbStack start their containers at sign-in only if you turn that on in their settings; Podman needs podman machine start."
-  say "The speech recognition backends are not here; see $REPO_URL/blob/main/deploy/README.md."
+  say "Speech (optional): pinshuo-install.sh data --voice && pinshuo-install.sh build --voice && pinshuo-install.sh up --local"
 }
 
 cmd_uninstall() {
@@ -530,7 +600,8 @@ cmd_uninstall() {
     elif [ -d "$WANXIANG_DIR" ]; then
       say "Did not delete $WANXIANG_DIR: the data in it was not downloaded by this script (no $DATA_MARKER); please handle it yourself."
     fi
-    act "$RT" rmi -f "$GATEWAY_IMAGE" "$BACKEND_IMAGE" >/dev/null 2>&1 || true
+    if [ -f "$SENSEVOICE_DIR/$DATA_MARKER" ]; then act rm -rf "$SENSEVOICE_DIR"; fi
+    act "$RT" rmi -f "$GATEWAY_IMAGE" "$BACKEND_IMAGE" "$VOICE_IMAGE" >/dev/null 2>&1 || true
     say "Deleted the images."
   else
     say "Kept the Wanxiang data, the user lexicon in $WANXIANG_DIR, and the images. To delete them too: pinshuo-install.sh uninstall --purge"
@@ -571,6 +642,7 @@ parse_args() {
       --no-data) OPT_NO_DATA=1; shift ;;
       --refresh-data) OPT_REFRESH_DATA=1; shift ;;
       --purge) OPT_PURGE=1; shift ;;
+      --voice) OPT_VOICE=1; shift ;;
       --no-wait) NO_WAIT=1; shift ;;
       --quiet) QUIET=1; shift ;;
       --dry-run) DRY_RUN=1; shift ;;
@@ -587,7 +659,10 @@ main() {
   resolve_settings
   case "$CMD" in
     install) cmd_install ;;
-    data) if [ "$OPT_REFRESH_DATA" = 1 ]; then cmd_data refresh; else cmd_data; fi ;;
+    data)
+      if [ "$OPT_REFRESH_DATA" = 1 ]; then cmd_data refresh; else cmd_data; fi
+      if [ "$OPT_VOICE" = 1 ]; then cmd_voice_data; fi
+      ;;
     up) cmd_up ;;
     down) cmd_down ;;
     restart) cmd_restart ;;

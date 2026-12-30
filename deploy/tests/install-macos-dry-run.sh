@@ -207,6 +207,18 @@ run env FAKE_CONTAINER=ours FAKE_RUNNING=0 bash "$SCRIPT" up --no-wait
 expect_code "our own stopped containers are replaced, not refused" 0
 log_has "rm -f pinshuo-gateway" && ok "old Gateway container removed before the new one starts" || bad "old containers not removed" "$(cat "$LOG")"
 
+echo "== speech (decision 0085)"
+run bash "$SCRIPT" up --dry-run
+expect_not_contains "without the SenseVoice model, no speech container" "$OUT" "pinshuo-asr-sensevoice"
+voice_dir="$HOME_DIR/Library/Application Support/pinshuo/sense-voice"
+mkdir -p "$voice_dir" && : >"$voice_dir/model.int8.onnx" && : >"$voice_dir/tokens.txt"
+run bash "$SCRIPT" up --dry-run
+expect_contains "with model and image, up starts the speech container" "$OUT" "--name pinshuo-asr-sensevoice"
+expect_contains "the speech container takes pushed audio" "$OUT" "--audio-input"
+run bash "$SCRIPT" build --voice --dry-run
+expect_contains "build --voice builds the speech image" "$OUT" "ENGINE=sensevoice"
+rm -rf "$voice_dir"
+
 echo "== down, uninstall"
 run env FAKE_CONTAINER=ours bash "$SCRIPT" down
 expect_code "down exit code 0" 0
