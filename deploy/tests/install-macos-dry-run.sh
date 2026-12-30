@@ -84,7 +84,7 @@ chmod +x "$STUBS/docker-fake" "$STUBS/uname" "$STUBS/sudo" "$LINUXBIN/uname"
 
 export FAKE_LOG="$LOG"
 export HOME="$HOME_DIR"
-unset XDG_CONFIG_HOME PINSHUO_RUNTIME PINSHUO_VERSION PINSHUO_WANXIANG_DIR PINSHUO_MEM_WANXIANG PINSHUO_MEM_GATEWAY
+unset XDG_CONFIG_HOME PINSHUO_RUNTIME PINSHUO_VERSION PINSHUO_WANXIANG_DIR PINSHUO_MEM_WANXIANG PINSHUO_MEM_GATEWAY XDG_DATA_HOME PINSHUO_VOCABULARY_DIR PINSHUO_HISTORY_DIR
 
 PASS=0
 FAIL=0
@@ -185,6 +185,12 @@ if [ -f "$gateway_toml" ]; then
   done
   if grep -q $'\r' "$gateway_toml"; then bad "Gateway config has CR line ends"; else ok "Gateway config has LF line ends"; fi
 fi
+for needle in "-v $HOME_DIR/.local/share/pinshuo/vocabulary:/vocabulary:ro" "-v $HOME_DIR/.config/pinshuo:/settings:ro" "-v $HOME_DIR/.local/share/pinshuo/history:/var/lib/pinshuo/history"; do
+  log_has "$needle" && ok "the user's data is mounted: ${needle##*:}" || bad "docker call lacks: $needle" "$(cat "$LOG")"
+done
+for line in 'vocabulary_dir = "/vocabulary"' 'settings_dir = "/settings"' 'lexicon_path = "/var/lib/pinshuo/history/lexicon.jsonl"'; do
+  grep -qxF "$line" "$gateway_toml" && ok "Gateway config has: $line" || bad "Gateway config lacks: $line"
+done
 addr="$HOME_DIR/.config/pinshuo/gateway-addr"
 if [ -f "$addr" ] && [ "$(cat "$addr")" = "127.0.0.1:50151" ] && no_bom "$addr"; then ok "address file (no XDG_CONFIG_HOME): 127.0.0.1:50151, no BOM"; else bad "address file under ~/.config wrong"; fi
 [ "$(wc -l <"$addr" | tr -d ' ')" = 1 ] && ok "address file has one line" || bad "address file has more than one line"

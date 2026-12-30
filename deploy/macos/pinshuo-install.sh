@@ -94,6 +94,11 @@ DEFAULT_WANXIANG_DIR="$APP_SUPPORT/wanxiang"
 # The config directory of pinshuo-config on non-Windows systems: $XDG_CONFIG_HOME/pinshuo, or ~/.config/pinshuo when XDG_CONFIG_HOME is unset or empty.
 if [ -n "${XDG_CONFIG_HOME:-}" ]; then CONFIG_DIR="$XDG_CONFIG_HOME/pinshuo"; else CONFIG_DIR="$HOME/.config/pinshuo"; fi
 ADDR_FILE="$CONFIG_DIR/gateway-addr"
+# The user's data, at the paths Linux uses, so a copied home directory works: the vocabulary directory of pinshuo-config, and the Gateway's history directory
+# (personal pinyin lexicon, engine selection counts).
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+VOCABULARY_DIR="${PINSHUO_VOCABULARY_DIR:-$DATA_HOME/pinshuo/vocabulary}"
+HISTORY_DIR="${PINSHUO_HISTORY_DIR:-$DATA_HOME/pinshuo/history}"
 
 # ---------- output ----------
 
@@ -428,6 +433,11 @@ discover = "/run/pinshuo"
 discover_hosting = "container"
 discover_interval_ms = 5000
 speech_final_timeout_ms = 10000
+# The user's own data, mounted from the same places as on Linux: hot words and voice terms, settings, the personal pinyin lexicon and engine selection counts.
+vocabulary_dir = "/vocabulary"
+settings_dir = "/settings"
+lexicon_path = "/var/lib/pinshuo/history/lexicon.jsonl"
+speech_history = "/var/lib/pinshuo/history/speech-history.jsonl"
 
 # Wanxiang candidates update quickly; the 1000 ms timeout leaves room for the first session setup and occasional redeployments.
 [[backend]]
@@ -469,7 +479,8 @@ cmd_up() {
   data_ready || [ "$OPT_NO_DATA" = 1 ] || [ "$DRY_RUN" = 1 ] || die "$WANXIANG_DIR has no wanxiang.schema.yaml; the backend cannot start. First run pinshuo-install.sh data (downloads the Wanxiang data), or use --wanxiang-dir to point at prepared data."
   stop_and_remove
   remove_run_volume
-  act mkdir -p "$WANXIANG_DIR"
+  act mkdir -p "$WANXIANG_DIR" "$VOCABULARY_DIR" "$CONFIG_DIR"
+  act mkdir -p -m 700 "$HISTORY_DIR"
   write_gateway_config
 
   # The two runtimes differ only in the logging options. Both run the containers as root inside the VM (--user 0:0), so the shared socket volume needs no permission setup (as on Windows).
@@ -486,6 +497,7 @@ cmd_up() {
     "$BACKEND_IMAGE" --listen "unix:$BACKEND_SOCKET_IN_CONTAINER" --engine-id wanxiang --schema wanxiang --user-data-dir /var/lib/pinshuo/wanxiang)
   gateway=("${common[@]}" --name "$GATEWAY_CONTAINER" --memory "$GATEWAY_MEMORY" --memory-swap "$GATEWAY_MEMORY"
     -p "127.0.0.1:$HOST_PORT:$HOST_PORT" -v "$GATEWAY_CONFIG:/etc/pinshuo/gateway.toml:ro"
+    -v "$VOCABULARY_DIR:/vocabulary:ro" -v "$CONFIG_DIR:/settings:ro" -v "$HISTORY_DIR:/var/lib/pinshuo/history"
     "$GATEWAY_IMAGE" --config /etc/pinshuo/gateway.toml)
 
   act_q "$RT" run "${backend[@]}"
@@ -601,6 +613,7 @@ cmd_uninstall() {
       say "Did not delete $WANXIANG_DIR: the data in it was not downloaded by this script (no $DATA_MARKER); please handle it yourself."
     fi
     if [ -f "$SENSEVOICE_DIR/$DATA_MARKER" ]; then act rm -rf "$SENSEVOICE_DIR"; fi
+    act rm -f "$HISTORY_DIR/lexicon.jsonl" "$HISTORY_DIR/speech-history.jsonl"
     act "$RT" rmi -f "$GATEWAY_IMAGE" "$BACKEND_IMAGE" "$VOICE_IMAGE" >/dev/null 2>&1 || true
     say "Deleted the images."
   else
