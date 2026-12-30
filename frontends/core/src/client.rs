@@ -297,21 +297,27 @@ impl Client {
     /// `field_kind` is the kind of the focused input field; `Sensitive` makes the Gateway refuse with `SpeechNotAllowed` (decision 0037 addendum).
     /// `translate` is the translation direction for this utterance (`zh-en`, ...); empty is off (decision 0066).
     pub fn speech_press(&self, session_id: &str, engines: &[String], field_kind: pb::InputFieldKind, translate: &str) -> Result<(), CallResult> {
-        self.press(session_id, engines, field_kind, translate, false)
+        self.press(session_id, engines, field_kind, translate, false, false)
     }
 
     /// Starts continuous recording (decision 0078): sentences are cut at pauses until [`Client::speech_release`].
     pub fn speech_press_continuous(&self, session_id: &str, engines: &[String], field_kind: pb::InputFieldKind, translate: &str) -> Result<(), CallResult> {
-        self.press(session_id, engines, field_kind, translate, true)
+        self.press(session_id, engines, field_kind, translate, true, false)
     }
 
-    fn press(&self, session_id: &str, engines: &[String], field_kind: pb::InputFieldKind, translate: &str, continuous: bool) -> Result<(), CallResult> {
+    /// A press whose audio this frontend records and uploads with [`AudioUpload`] (decision 0085).
+    pub fn speech_press_client_audio(&self, session_id: &str, engines: &[String], field_kind: pb::InputFieldKind, translate: &str) -> Result<(), CallResult> {
+        self.press(session_id, engines, field_kind, translate, false, true)
+    }
+
+    fn press(&self, session_id: &str, engines: &[String], field_kind: pb::InputFieldKind, translate: &str, continuous: bool, client_audio: bool) -> Result<(), CallResult> {
         let message = pb::SpeechPressRequest {
             session_id: session_id.to_string(),
             speech_engines: engines.to_vec(),
             field_kind: field_kind as i32,
             translate: translate.to_string(),
             continuous,
+            client_audio,
         };
         let response = call_with_deadline(
             self.speech_timeout,
@@ -569,6 +575,34 @@ impl StreamCore {
 impl Drop for StreamCore {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// The audio of one segment on its way to the Gateway (`SpeechAudioUpload`, decision 0085). Chunks sent into the channel before the upload starts are kept, so nothing said while
+/// `SpeechPress` was running is lost. Dropping it without [`AudioUpload::finish`] lets the stream end by itself; the Gateway drops audio of a segment that has ended.
+pub struct AudioUpload {
+    done: std::sync::mpsc::Receiver<bool>,
+}
+
+impl AudioUpload {
+    /// `chunks` carries 16 kHz s16le mono PCM; the upload ends when its sender is dropped.
+    pub fn start(connection: &Connection, session_id: &str, chunks: tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>) -> Self {
+        let mut stub = connection.stub();
+        let session_id = session_id.to_string();
+        let requests = tokio_stream::StreamExt::map(tokio_stream::wrappers::UnboundedReceiverStream::new(chunks), move |pcm| pb::SpeechAudioUploadRequest {
+            session_id: session_id.clone(),
+            pcm,
+        });
+        let (done_tx, done) = std::sync::mpsc::channel();
+        crate::connection::runtime().spawn(async move {
+            let _ = done_tx.send(stub.speech_audio_upload(requests).await.is_ok());
+        });
+        Self { done }
+    }
+
+    /// Waits until the Gateway has all the audio (the sender must have been dropped). `false`: it failed or did not finish in time.
+    pub fn finish(self, timeout: Duration) -> bool {
+        self.done.recv_timeout(timeout).unwrap_or(false)
     }
 }
 

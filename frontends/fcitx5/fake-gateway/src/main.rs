@@ -451,6 +451,13 @@ impl ClientService for Svc {
         }))
     }
 
+    async fn speech_audio_upload(
+        &self,
+        _request: tonic::Request<tonic::Streaming<pb::SpeechAudioUploadRequest>>,
+    ) -> Result<tonic::Response<pb::SpeechAudioUploadResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented("SpeechAudioUpload"))
+    }
+
     async fn speech_cancel(
         &self,
         request: Request<pb::SpeechCancelRequest>,

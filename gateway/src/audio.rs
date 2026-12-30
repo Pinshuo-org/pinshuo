@@ -475,6 +475,8 @@ async fn feed(
 pub(crate) struct SegmentAudio {
     capture: Capture,
     feeders: Vec<Feeder>,
+    /// Decision 0085: the audio comes from the frontend's upload.
+    from_client: bool,
     /// Decision 0056: present when audio retention is on. The utterance is handed over once, on release.
     retain: Option<(RetainConfig, Utterance)>,
     retained: std::sync::atomic::AtomicBool,
@@ -497,6 +499,7 @@ impl SegmentAudio {
         Self {
             capture,
             feeders: Vec::new(),
+            from_client: false,
             retain: config.retain.clone().map(|retain| (retain, Utterance::new(std::time::SystemTime::now()))),
             retained: std::sync::atomic::AtomicBool::new(false),
             marker: Mutex::new(None),
@@ -529,6 +532,23 @@ impl SegmentAudio {
     /// Current input level, 0 to 1.
     pub(crate) fn level(&self) -> f32 {
         self.capture.level()
+    }
+
+    /// Audio the frontend records and uploads (decision 0085): nothing is captured here.
+    pub(crate) fn client(config: &AudioConfig) -> Self {
+        let mut audio = Self::fed(config, AudioBuffer::new(config.max_bytes));
+        audio.from_client = true;
+        audio
+    }
+
+    /// Appends uploaded audio (whole samples). Returns `false` when this segment does not take uploads or has finished.
+    pub(crate) fn push_client(&self, pcm: &[u8]) -> bool {
+        if !self.from_client || self.capture.buffer.is_finished() {
+            return false;
+        }
+        self.capture.level.store(level_of(pcm).to_bits(), Ordering::Relaxed);
+        self.capture.buffer.push(pcm);
+        true
     }
 
     /// Release, first half: stops capture and waits for the buffer to finish. Returns whether it finished in time. The lifecycle then leaves `Captured` (a tap edge, decision 0064) and the caller goes on

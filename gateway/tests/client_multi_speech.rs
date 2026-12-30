@@ -296,6 +296,7 @@ async fn press_translating(
             field_kind: 0,
             translate: translate.to_string(),
             continuous: false,
+            client_audio: false,
         }),
     )
     .await

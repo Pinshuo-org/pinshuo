@@ -466,6 +466,13 @@ impl ClientService for Service {
         self.0.answer("SpeechRelease", &self.0.speech_release).await
     }
 
+    async fn speech_audio_upload(
+        &self,
+        _request: tonic::Request<tonic::Streaming<pb::SpeechAudioUploadRequest>>,
+    ) -> Result<tonic::Response<pb::SpeechAudioUploadResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented("SpeechAudioUpload"))
+    }
+
     async fn speech_cancel(
         &self,
         request: Request<pb::SpeechCancelRequest>,

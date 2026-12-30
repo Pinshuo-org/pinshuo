@@ -223,7 +223,7 @@ impl Segment {
 // ---------------------------------------------------------------------------
 
 /// Starts speech (SpeechPress). `prefer` is the engine the frontend wants for this press (empty means no preference); it takes effect only for multi-engine, see `speech_multi::press`.
-pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[String], field_kind: i32, translate: &str) -> Result<(), Failure> {
+pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[String], field_kind: i32, translate: &str, client_audio: bool) -> Result<(), Failure> {
     // Decision 0037 addendum: voice is refused in a password or other sensitive input field, before anything starts: no capture, no engine press, no retained audio, nothing exported.
     if field_kind == pb::InputFieldKind::Sensitive as i32 {
         return Err(Failure::speech_not_allowed());
@@ -246,10 +246,25 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[St
 
     // A press reads the engine list only once: it decides between the single-engine and multi-engine paths, and for multi-engine it also decides the engines.
     let engines = core.gateway.engine_list(crate::status::Capability::Speech);
+    // Decision 0085: uploaded audio can only reach engines that declare audio-input; the others would read a microphone of their own.
+    let (engines, fed) = if client_audio {
+        let multi = engines.len() >= 2;
+        let usable: Vec<String> = engines.into_iter().filter(|id| core.gateway.audio_input_declared_by(id)).collect();
+        if (multi && usable.is_empty()) || (!multi && !core.gateway.audio_input_declared()) {
+            return Err(Failure::speech_unavailable());
+        }
+        let audio = SegmentAudio::client(&AudioConfig::from_gateway(&core.gateway.config().gateway));
+        if taps::retention_enabled(core) {
+            audio.mark_recording();
+        }
+        (usable, Some(audio))
+    } else {
+        (engines, None)
+    };
     if engines.len() >= 2 {
-        return super::speech_multi::press(core, session, &mut st, prefer, engines, direction_code(translate), None).await;
+        return super::speech_multi::press(core, session, &mut st, prefer, engines, direction_code(translate), fed).await;
     }
-    begin_single(core, session, &mut st, translate, None).await
+    begin_single(core, session, &mut st, translate, fed).await
 }
 
 /// Starts a segment on the single speech engine. `fed` is audio the caller supplies (a dictation sentence, decision 0078); without it the Gateway captures, or the engine reads its own microphone.

@@ -58,6 +58,7 @@ const FROZEN_RPCS: &[(&str, &str, &str)] = &[
     ("SpeechPress", "SpeechPressRequest", "SpeechPressResponse"),
     ("SpeechRelease", "SpeechReleaseRequest", "SpeechReleaseResponse"),
     ("SpeechCancel", "SpeechCancelRequest", "SpeechCancelResponse"),
+    ("SpeechAudioUpload", "SpeechAudioUploadRequest", "SpeechAudioUploadResponse"),
     ("SpeechReopenChoice", "SpeechReopenChoiceRequest", "SpeechReopenChoiceResponse"),
     ("SpeechOutcome", "SpeechOutcomeRequest", "SpeechOutcomeResponse"),
     ("SessionEvents", "SessionEventsRequest", "SessionEvent"),
@@ -98,6 +99,8 @@ const FROZEN_MESSAGES: &[&str] = &[
     "SpeechReleaseResponse",
     "SpeechCancelRequest",
     "SpeechCancelResponse",
+    "SpeechAudioUploadRequest",
+    "SpeechAudioUploadResponse",
     "SpeechReopenChoiceRequest",
     "SpeechReopenChoiceResponse",
     "SpeechOutcomeRequest",
@@ -188,6 +191,10 @@ const FROZEN_FIELDS: &[(&str, &str, i32, &str)] = &[
     ("SpeechPressRequest", "field_kind", 3, "InputFieldKind"),
     ("SpeechPressRequest", "translate", 4, "string"),
     ("SpeechPressRequest", "continuous", 5, "bool"),
+    ("SpeechPressRequest", "client_audio", 6, "bool"),
+    ("SpeechAudioUploadRequest", "session_id", 1, "string"),
+    ("SpeechAudioUploadRequest", "pcm", 2, "bytes"),
+    ("SpeechAudioUploadResponse", "received_bytes", 1, "uint64"),
     ("SpeechPressResponse", "result", 1, "Empty"),
     ("SpeechPressResponse", "error", 2, "ClientError"),
     ("SpeechReleaseRequest", "session_id", 1, "string"),
@@ -878,6 +885,13 @@ impl ClientService for FakeGateway {
         }))
     }
 
+    async fn speech_audio_upload(
+        &self,
+        _request: tonic::Request<tonic::Streaming<pinshuo_proto::client::SpeechAudioUploadRequest>>,
+    ) -> Result<tonic::Response<pinshuo_proto::client::SpeechAudioUploadResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented("SpeechAudioUpload"))
+    }
+
     async fn speech_cancel(
         &self,
         request: Request<SpeechCancelRequest>,
@@ -1084,6 +1098,7 @@ async fn loopback_grpc_round_trip_keeps_fields() {
             field_kind: 0,
             translate: String::new(),
             continuous: false,
+            client_audio: false,
         })
         .await
         .expect("SpeechPress")

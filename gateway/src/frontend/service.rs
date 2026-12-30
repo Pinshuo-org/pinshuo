@@ -15,7 +15,7 @@ use pinshuo_proto::client::{
     PageDirection,
 };
 use pinshuo_proto::CLIENT_PROTOCOL_VERSION;
-use tonic::{Request, Response, Status};
+use tonic::{Request, Response, Status, Streaming};
 
 use super::error::Failure;
 use super::events::{self, EventStream, PinyinEventStream};
@@ -224,7 +224,7 @@ impl ClientService for ClientServiceImpl {
         let req = request.into_inner();
         let outcome = match self.session(&req.session_id) {
             Ok(session) if req.continuous => super::dictation::start(&self.core, &session, &req.speech_engines, req.field_kind, &req.translate).await,
-            Ok(session) => speech::press(&self.core, &session, &req.speech_engines, req.field_kind, &req.translate).await,
+            Ok(session) => speech::press(&self.core, &session, &req.speech_engines, req.field_kind, &req.translate, req.client_audio).await,
             Err(failure) => Err(failure),
         };
         let outcome = match outcome {
@@ -234,6 +234,27 @@ impl ClientService for ClientServiceImpl {
         Ok(Response::new(pb::SpeechPressResponse {
             outcome: Some(outcome),
         }))
+    }
+
+    async fn speech_audio_upload(
+        &self,
+        request: Request<Streaming<pb::SpeechAudioUploadRequest>>,
+    ) -> Result<Response<pb::SpeechAudioUploadResponse>, Status> {
+        let mut inbound = request.into_inner();
+        let mut received_bytes = 0u64;
+        while let Some(message) = inbound.message().await? {
+            if message.pcm.len() % 2 != 0 {
+                return Err(Status::invalid_argument("pcm must hold whole 16-bit samples"));
+            }
+            let Ok(session) = self.session(&message.session_id) else {
+                break;
+            };
+            let state = session.state.lock().await;
+            if state.speech.as_ref().and_then(|segment| segment.audio.as_ref()).is_some_and(|audio| audio.push_client(&message.pcm)) {
+                received_bytes += message.pcm.len() as u64;
+            }
+        }
+        Ok(Response::new(pb::SpeechAudioUploadResponse { received_bytes }))
     }
 
     async fn speech_release(

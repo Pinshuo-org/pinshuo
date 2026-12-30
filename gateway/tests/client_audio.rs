@@ -444,6 +444,7 @@ async fn press(client: &mut Client, session_id: &str) -> Result<(), pb::ClientEr
             field_kind: 0,
             translate: String::new(),
             continuous: false,
+            client_audio: false,
         }),
     )
     .await
@@ -1041,4 +1042,28 @@ mod dictation {
         assert!(rig.stub.lines().is_empty(), "{:?}", rig.stub.lines());
         rig.finish().await;
     }
+}
+
+/// Decision 0085: with `client_audio` the Gateway captures nothing (a broken capture command does not matter) and pushes what the frontend uploads.
+#[tokio::test]
+async fn uploaded_audio_reaches_the_backend_without_any_gateway_capture() {
+    let mut rig = rig(Stub::new(true), r#""/nonexistent/pinshuo-capture""#).await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    let request = SpeechPressRequest { session_id: session.clone(), client_audio: true, ..Default::default() };
+    let reply = bounded("SpeechPress", rig.client.speech_press(request)).await.expect("transport").into_inner();
+    assert!(matches!(reply.outcome, Some(speech_press_response::Outcome::Result(()))), "press should succeed");
+    let chunks = vec![pb::SpeechAudioUploadRequest { session_id: session.clone(), pcm: vec![b'a'; 3200] }; 2];
+    let uploaded = bounded("SpeechAudioUpload", rig.client.speech_audio_upload(tokio_stream::iter(chunks)))
+        .await
+        .expect("upload")
+        .into_inner();
+    assert_eq!(uploaded.received_bytes, 6400);
+    release(&mut rig.client, &session).await;
+    events_until(&mut events, "end", is_ended).await;
+    let lines = rig.stub.log.lock().unwrap().clone();
+    assert!(lines.iter().any(|l| l == "end@6400"), "{lines:?}");
+    assert!(covers_from_zero(&chunk_spans(&lines), 6400), "{lines:?}");
+    assert!(rig.stub.content_ok.load(Ordering::SeqCst));
+    rig.finish().await;
 }

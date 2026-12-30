@@ -365,7 +365,7 @@ async fn say(world: &mut World, direction: &str) -> Said {
     let mut stream = bounded("SessionEvents", world.client.session_events(SessionEventsRequest { session_id: session.clone() })).await.expect("SessionEvents").into_inner();
     let press = bounded(
         "SpeechPress",
-        world.client.speech_press(SpeechPressRequest { session_id: session.clone(), speech_engines: Vec::new(), field_kind: 0, translate: direction.to_string(), continuous: false }),
+        world.client.speech_press(SpeechPressRequest { session_id: session.clone(), speech_engines: Vec::new(), field_kind: 0, translate: direction.to_string(), continuous: false, client_audio: false }),
     )
     .await
     .expect("SpeechPress")
@@ -683,7 +683,7 @@ async fn a_sensitive_field_never_starts_voice_so_nothing_is_sent() {
     let _stream = bounded("SessionEvents", w.client.session_events(SessionEventsRequest { session_id: session.clone() })).await.expect("SessionEvents");
     let press = bounded(
         "SpeechPress",
-        w.client.speech_press(SpeechPressRequest { session_id: session, speech_engines: Vec::new(), field_kind: pb::InputFieldKind::Sensitive as i32, translate: "zh-en".into(), continuous: false }),
+        w.client.speech_press(SpeechPressRequest { session_id: session, speech_engines: Vec::new(), field_kind: pb::InputFieldKind::Sensitive as i32, translate: "zh-en".into(), continuous: false, client_audio: false }),
     )
     .await
     .expect("SpeechPress")

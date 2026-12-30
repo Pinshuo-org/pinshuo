@@ -563,6 +563,7 @@ async fn press_in_field(
             field_kind: kind as i32,
             translate: String::new(),
             continuous: false,
+            client_audio: false,
         }),
     )
     .await

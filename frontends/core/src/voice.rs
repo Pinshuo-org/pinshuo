@@ -32,7 +32,7 @@ use pinshuo_proto::client::{
 };
 use pinshuo_proto::ui::VoiceOutcome;
 
-use crate::client::SessionEventStream;
+use crate::client::{AudioUpload, SessionEventStream};
 use crate::commit_ledger::{commit_text, CommitKind};
 use crate::commit_watch::SETTLE_WINDOW;
 use crate::host::{TimerHandle, UiHost};
@@ -115,6 +115,15 @@ impl Hook for SuffixHook {
     }
 }
 
+/// Where recorded audio goes (see [`VoiceHost::start_recording`]).
+pub type AudioSink = Box<dyn FnMut(&[u8]) + Send>;
+
+/// A running recording; dropping it stops the microphone.
+pub trait Recording {}
+
+/// How long a release waits for the Gateway to take the last of the uploaded audio.
+const UPLOAD_LIMIT: Duration = Duration::from_millis(1500);
+
 /// Framework adapter. All methods are called on the main thread (except the function returned by `main_thread_poster`, which may be called from any thread).
 /// Timers, returning to the main thread and logging come from [`UiHost`], shared with the pinyin adapter.
 ///
@@ -132,6 +141,15 @@ pub trait VoiceHost: UiHost {
     /// Identifier of the program owning the current input field (app_id on Wayland, WM_CLASS on X11), used by the voice suffix blacklist. Returns `None` when unavailable
     /// (the default is unavailable: IBus's interface does not provide it). Content does not go to logs.
     fn program(&self) -> Option<String> {
+        None
+    }
+    /// True when this frontend records the microphone itself and uploads the audio (decision 0085, macOS). The default is false: the Gateway or the engine records.
+    fn captures_audio(&self) -> bool {
+        false
+    }
+    /// Starts recording; `sink` receives 16 kHz s16le mono PCM, possibly on another thread. Recording stops when the returned value is dropped, which also drops `sink`.
+    /// `None`: the microphone cannot be opened.
+    fn start_recording(&self, _sink: AudioSink) -> Option<Box<dyn Recording>> {
         None
     }
     /// Kind of the input field that has focus (decision 0037 addendum). `Sensitive` (password and the like) makes voice refuse to start: nothing is captured, recognised or recorded.
@@ -354,6 +372,8 @@ struct Inner {
     last_event_seq: Cell<u64>,
     /// When this press began (after `SpeechPress` succeeded).
     pressed_at: Cell<Option<Instant>>,
+    /// Decision 0085: the microphone and its upload, while this frontend records itself.
+    capture: RefCell<Option<(Box<dyn Recording>, AudioUpload)>>,
     /// The moment of the most recent tap release (held no longer than [`TAP_MAX_HOLD`] and no recognized content); a second press within the window [`DOUBLE_TAP_WINDOW`] is a double tap.
     last_tap: Cell<Option<Instant>>,
     /// Asked the Gateway to reopen the choice card and has not yet received its `SpeechChoice`. Events arriving in this time come from the segment it ended (opened by the tap),
@@ -429,6 +449,7 @@ impl VoiceController {
                 lane_pending: Cell::new(false),
                 last_event_seq: Cell::new(0),
                 pressed_at: Cell::new(None),
+                capture: RefCell::new(None),
                 last_tap: Cell::new(None),
                 awaiting_reopen: Cell::new(false),
                 stream_session_id: RefCell::new(String::new()),
@@ -625,6 +646,13 @@ impl Inner {
         if self.lane_pending.get() {
             return true; // a channel was tapped while held: this segment is already ended by the selection; the release no longer sends SpeechRelease, only the release is swallowed
         }
+        let capture = self.capture.borrow_mut().take();
+        if let Some((mic, upload)) = capture {
+            drop(mic); // stops the microphone and closes the channel
+            if !upload.finish(UPLOAD_LIMIT) {
+                self.host.log_warn("pinshuo: audio upload did not finish");
+            }
+        }
         if let Err(res) = self.session.client().speech_release(&self.session.id()) {
             self.warn(&res);
             if unknown_session(&res) {
@@ -733,6 +761,7 @@ impl Inner {
 
     /// The local record of the voice input is over: it leaves `last`, and `active` turns false. Whatever is still in flight is `Lost` (focus left, the stream ended, the Gateway ended it).
     fn drop_life(&self) {
+        drop(self.capture.borrow_mut().take()); // whatever ended the input, the microphone goes off
         let Some(mut life) = self.life.borrow_mut().take() else { return };
         if life.stage().is_some_and(|stage| stage != Stage::Committed) {
             self.end_taken(&mut life, Outcome::Lost);
@@ -819,14 +848,34 @@ impl Inner {
         // The translation direction is a setting too (decision 0066): read on every press, so a change on the toolbar affects only the next press; empty is off.
         let translate = read_translate_direction();
         let kind = self.host.field_kind();
-        let mut result = self.session.client().speech_press(&self.session.id(), &engines, kind, &translate);
+        // Decision 0085: recording starts before the press, so nothing said while the engines start is lost.
+        let mut recording = None;
+        if self.host.captures_audio() {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let sink: AudioSink = Box::new(move |pcm: &[u8]| {
+                let _ = tx.send(pcm.to_vec());
+            });
+            let Some(mic) = self.host.start_recording(sink) else {
+                return false;
+            };
+            recording = Some((mic, rx));
+        }
+        let client_audio = recording.is_some();
+        let press = |id: String| {
+            if client_audio {
+                self.session.client().speech_press_client_audio(&id, &engines, kind, &translate)
+            } else {
+                self.session.client().speech_press(&id, &engines, kind, &translate)
+            }
+        };
+        let mut result = press(self.session.id());
         if matches!(&result, Err(res) if unknown_session(res)) {
             self.close_event_stream();
             self.session.forget();
             if !self.session.ensure_open() || !self.ensure_event_stream() {
                 return false;
             }
-            result = self.session.client().speech_press(&self.session.id(), &engines, kind, &translate);
+            result = press(self.session.id());
         }
         if let Err(res) = result {
             self.warn(&res);
@@ -836,6 +885,10 @@ impl Inner {
             return false;
         }
         self.begin(Lifecycle::new(""));
+        if let Some((mic, rx)) = recording {
+            let upload = AudioUpload::start(self.session.client().connection(), &self.session.id(), rx);
+            *self.capture.borrow_mut() = Some((mic, upload));
+        }
         self.pressed_at.set(Some(Instant::now()));
         self.shown.set(false);
         self.stop_awaiting_reopen();

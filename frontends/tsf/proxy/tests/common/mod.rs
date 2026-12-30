@@ -108,6 +108,13 @@ impl ClientService for Fake {
     async fn speech_release(&self, _r: Request<cpb::SpeechReleaseRequest>) -> Result<Response<cpb::SpeechReleaseResponse>, Status> {
         Err(Status::unimplemented("SpeechRelease"))
     }
+    async fn speech_audio_upload(
+        &self,
+        _request: tonic::Request<tonic::Streaming<cpb::SpeechAudioUploadRequest>>,
+    ) -> Result<tonic::Response<cpb::SpeechAudioUploadResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented("SpeechAudioUpload"))
+    }
+
     async fn speech_cancel(&self, _r: Request<cpb::SpeechCancelRequest>) -> Result<Response<cpb::SpeechCancelResponse>, Status> {
         Err(Status::unimplemented("SpeechCancel"))
     }

@@ -61,6 +61,9 @@ service ClientService {
   rpc SpeechPress(SpeechPressRequest) returns (SpeechPressResponse);
   rpc SpeechRelease(SpeechReleaseRequest) returns (SpeechReleaseResponse);
   rpc SpeechCancel(SpeechCancelRequest) returns (SpeechCancelResponse);
+  // Audio of a segment pressed with client_audio (decision 0085): the frontend streams it while the key is held, closes the stream, waits for the response, and only then calls SpeechRelease.
+  // Audio that arrives after the segment has ended is dropped. Audio is never logged.
+  rpc SpeechAudioUpload(stream SpeechAudioUploadRequest) returns (SpeechAudioUploadResponse);
   // Multi-engine voice: when results disagree, Gateway pushes SpeechChoice, and the frontend uses it to move the highlight (which stops the countdown) or confirm an item.
   rpc SpeechChoose(SpeechChooseRequest) returns (SpeechChooseResponse);
   // Multi-engine voice: reopens the previous choice card (the frontend calls this on a double-press of the record key). Gateway ends the in-progress voice segment (if any),
@@ -512,6 +515,9 @@ message SpeechPressRequest {
   // LISTENING once at the start and ENDED once at the end; no `no_speech`, `speech_error` for a single sentence or choice card is pushed, `dictation` reports the state instead, and a choice among engines
   // is made at once. Only engines that declare audio-input take part. New field; field number 5 is newly assigned.
   bool continuous = 5;
+  // The frontend records the microphone itself and sends the audio with SpeechAudioUpload (decision 0085); the Gateway captures nothing for this segment. Only engines that declare audio-input take part;
+  // with none, the press fails with ENGINE_UNAVAILABLE. Not combined with continuous. New field; field number 6 is newly assigned.
+  bool client_audio = 6;
 }
 
 message SpeechPressResponse {
@@ -530,6 +536,15 @@ message SpeechReleaseResponse {
     google.protobuf.Empty result = 1;
     ClientError error = 2;
   }
+}
+
+message SpeechAudioUploadRequest {
+  string session_id = 1; // the same in every message of a stream
+  bytes pcm = 2;         // 16 kHz, signed 16-bit little-endian, mono; an even number of bytes
+}
+
+message SpeechAudioUploadResponse {
+  uint64 received_bytes = 1; // bytes that reached the segment
 }
 
 message SpeechCancelRequest {

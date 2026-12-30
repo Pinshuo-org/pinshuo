@@ -1715,6 +1715,7 @@ async fn speech_rpcs_reject_unknown_sessions_with_client_errors() {
             field_kind: 0,
             translate: String::new(),
             continuous: false,
+            client_audio: false,
         }),
     )
     .await
@@ -1764,6 +1765,7 @@ async fn speech_rpcs_reject_unknown_sessions_with_client_errors() {
             field_kind: 0,
             translate: String::new(),
             continuous: false,
+            client_audio: false,
         }),
     )
     .await
