@@ -436,12 +436,40 @@ fn translate_service_setting(key: &str) -> Option<pinshuo_config::settings::Sett
     })
 }
 
+const MACOS: bool = cfg!(target_os = "macos");
+
+/// Key names as a Mac keyboard labels them. The tables and descriptions here are written with PC names; on macOS they are rewritten
+/// where the panel builds its text. Only display text goes through this, never the key names written to files.
+fn key_names(text: &str) -> String {
+    if !MACOS {
+        return text.to_owned();
+    }
+    [
+        ("右 Alt", "右 ⌥ Option"),
+        ("右 Ctrl", "右 ⌃ Control"),
+        ("右 Shift", "右 ⇧ Shift"),
+        ("右 Super", "右 ⌘ Command"),
+        ("Ctrl+F", "⌘+F"),
+        ("Ctrl+V", "⌘V"),
+        ("Shift+Tab", "⇧Tab"),
+        ("PgUp / PgDn", "fn ↑ / fn ↓"),
+    ]
+    .iter()
+    .fold(text.to_owned(), |text, (pc, mac)| text.replace(pc, mac))
+}
+
+/// Whether this platform's frontend reads the key: the macOS app takes the voice key from modifier events only
+/// (`voice_modifier` in `frontends/macos/logic`), so the other keys would silently fall back to right Option there.
+fn voice_key_offered(name: &str) -> bool {
+    !MACOS || matches!(name, "Alt_R" | "Control_R" | "Shift_R" | "Super_R")
+}
+
 fn choices(list: &[(&str, &str)]) -> Vec<(String, String)> {
-    list.iter().map(|(v, l)| (v.to_string(), l.to_string())).collect()
+    list.iter().map(|(v, l)| (v.to_string(), key_names(l))).collect()
 }
 
 fn entry(key: &str, label: &str, control: Control, env: &'static str, desc: &str, keywords: &str) -> Entry {
-    Entry { key: key.into(), label: label.into(), control, env, desc: desc.into(), keywords: keywords.into(), preview: "", choices: Vec::new(), color: "", extra: Value::Null }
+    Entry { key: key.into(), label: key_names(label), control, env, desc: key_names(desc), keywords: keywords.into(), preview: "", choices: Vec::new(), color: "", extra: Value::Null }
 }
 
 /// Switch text for known speech engines: (id, name, search terms, description). Every id in the fixed list (`settings::SPEECH_ENGINE_IDS`) is here;
@@ -878,6 +906,7 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
     let voice_key_entry = |key: &str| {
         let mut e = entry(key, voice_key_row.2, Control::Shortcut, settings::VOICE_KEY_ENV, voice_key_row.3, &format!("快捷键 按键 {} 更换 修改 热键 语音 说话 录音 shortcut hotkey voice record change rebind", voice_key_row.1));
         e.choices = choices(&VOICE_KEY_CHOICES);
+        e.choices.retain(|(name, _)| voice_key_offered(name));
         e
     };
 
@@ -885,11 +914,13 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
     for (title, rows) in SHORTCUTS {
         let entries: Vec<Entry> = rows
             .iter()
+            // The macOS app has no continuous recording, so its shortcut is not listed there.
+            .filter(|(key, ..)| !(MACOS && *key == "voice_toggle"))
             .map(|(key, keys, label, desc)| {
                 if *key == "voice_key" {
                     voice_key_entry("sc_voice_key_ref")
                 } else {
-                    entry(&format!("sc_{key}"), label, Control::Shortcut, "", desc, &format!("快捷键 按键 {keys} shortcut key"))
+                    entry(&format!("sc_{key}"), label, Control::Shortcut, "", desc, &format!("快捷键 按键 {keys} {} shortcut key", key_names(keys)))
                 }
             })
             .collect();
@@ -1338,6 +1369,10 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
     terms_group.title = "语音术语".into();
 
     let mut captured_entries = vec![sc_voice_key, key_mode, stop_keys, idle_timeout, sound_start];
+    // Continuous recording (its mode, stop keys and timeout) is not in the macOS app.
+    if MACOS {
+        captured_entries.retain(|e| !matches!(e.key.as_str(), "key_mode" | "stop_keys" | "idle_timeout"));
+    }
     // Decision 0083: devices are read with `pactl`, which only Linux has.
     if cfg!(target_os = "linux") {
         captured_entries.insert(0, entry(
@@ -1377,7 +1412,11 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
                 stage_group("appearance", "外观", vec![voice_size]),
                 stage_group("appearance", "位置", vec![position, screens]),
                 stage_group("appearance", "提示音音色与音量", vec![sound_style, sound_volume]),
-            ],
+            ]
+            .into_iter()
+            // Continuous recording is not in the macOS app, so neither is its engine list.
+            .filter(|g: &Group| !(MACOS && g.title == "短按录音引擎"))
+            .collect(),
         },
         Page {
             id: "pinyin",
@@ -1968,7 +2007,9 @@ impl Model {
             key if key.starts_with("sc_") => {
                 let id = &key[3..];
                 let text = SHORTCUTS.iter().flat_map(|(_, rows)| rows.iter()).find(|r| r.0 == id).map(|r| r.1).unwrap_or("");
-                (text.to_owned(), false)
+                // The keypad and laptop Enter key is labelled Return on a Mac.
+                let text = if MACOS && text == "Enter" { "Return".to_owned() } else { key_names(text) };
+                (text, false)
             }
             _ => (String::new(), false),
         }
