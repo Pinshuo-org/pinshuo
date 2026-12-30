@@ -13,6 +13,8 @@ for app in "$HOME/Library/Input Methods/Pinshuo.app" "/Library/Input Methods/Pin
 done
 pkill -x pinshuo-macos 2>/dev/null || true
 rm -rf "$HOME/Library/Input Methods/Pinshuo.app"
+pkill -x pinshuo-ui 2>/dev/null || true
+rm -f "$HOME/Library/Application Support/pinshuo/bin/pinshuo-ui"
 if [ "$system" = 1 ]; then
   sudo rm -rf "/Library/Input Methods/Pinshuo.app"
   sudo pkgutil --forget com.hagicode.inputmethod.Pinshuo.app 2>/dev/null || true

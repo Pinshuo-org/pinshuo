@@ -604,7 +604,7 @@ Window {
     // On X11 it also bypasses the window manager, which would otherwise add borders, focus and placement policy. The layer-shell layer and keyboard interactivity are set in the C++ shell.
     flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
            | (ui.overlayMode !== 0 && !(root.multiShown && root.choiceOn) && !(root.multiShown && root.lanePickable) ? Qt.WindowTransparentForInput : 0)
-           | (ui.overlayMode === 2 ? Qt.X11BypassWindowManagerHint : (ui.overlayMode === 0 || ui.overlayMode === 3 ? Qt.Tool : 0))
+           | (ui.overlayMode === 2 ? Qt.X11BypassWindowManagerHint : (ui.overlayMode === 0 || ui.overlayMode >= 3 ? Qt.Tool : 0))
 
     // ---- Placement ----
     // Returns the global logical coordinates of the window's top-left corner.

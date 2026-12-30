@@ -27,6 +27,10 @@
 #else
 #define PINSHUO_LAYER_SHELL 0
 #endif
+#ifdef Q_OS_MACOS
+#include <objc/message.h>
+#include <objc/runtime.h>
+#endif
 
 namespace {
 
@@ -64,6 +68,12 @@ extern "C" std::int32_t pinshuo_overlay_prepare() {
     // (verified on a real desktop). The window is placed by global coordinates, as on X11.
     g_mode = 3;
     return g_mode;
+#elif defined(Q_OS_MACOS)
+    // macOS: Qt's Tool + always-on-top + WindowDoesNotAcceptFocus flags give a non-activating NSPanel. Placed by global coordinates.
+    // Offscreen (tests, snapshots) there is nothing to overlay.
+    const char *qpa = std::getenv("QT_QPA_PLATFORM");
+    g_mode = (qpa && !startsWith(qpa, "cocoa")) ? 0 : 4;
+    return g_mode;
 #else
     const char *qpa = std::getenv("QT_QPA_PLATFORM");
     const std::string platform = qpa ? qpa : "";
@@ -92,6 +102,14 @@ QWindow *findWindow(const char *name) {
 }
 } // namespace
 
+namespace {
+// The helper is never the active application, and macOS hides a tool panel of an inactive application unless told otherwise.
+// Qt reads this property when it creates the native window, so it must be set before the window is first shown.
+void keepShownWhenInactive(QWindow *window) {
+    if (window && g_mode == 4) window->setProperty("_q_macAlwaysShowToolWindow", true);
+}
+} // namespace
+
 extern "C" void pinshuo_overlay_attach() {
     // The candidate card and voice panel windows are named pinshuoOverlay in the QML; with no name (old QML), take the first window.
     g_window = findWindow("pinshuoOverlay");
@@ -100,6 +118,15 @@ extern "C" void pinshuo_overlay_attach() {
         if (windows.isEmpty()) return;
         g_window = windows.first();
     }
+#ifdef Q_OS_MACOS
+    // No Dock icon and no menu bar for the helper (NSApplicationActivationPolicyAccessory = 1); its settings window can still be activated.
+    if (g_mode == 4) {
+        const auto send = reinterpret_cast<id (*)(id, SEL)>(objc_msgSend);
+        const id app = send(reinterpret_cast<id>(objc_getClass("NSApplication")), sel_registerName("sharedApplication"));
+        reinterpret_cast<bool (*)(id, SEL, long)>(objc_msgSend)(app, sel_registerName("setActivationPolicy:"), 1);
+    }
+    keepShownWhenInactive(g_window);
+#endif
     if (g_mode != 1) return;
 #if PINSHUO_LAYER_SHELL
     auto *layer = LayerShellQt::Window::get(g_window);
@@ -164,6 +191,7 @@ void layerNoActivate(W *, long) {}
 
 extern "C" void pinshuo_panel_attach(const char *name) {
     QWindow *window = findWindow(name);
+    keepShownWhenInactive(window);
     if (!window || g_mode != 1) return;
 #if PINSHUO_LAYER_SHELL
     auto *layer = LayerShellQt::Window::get(window);
@@ -189,7 +217,7 @@ extern "C" void pinshuo_panel_place(const char *name, const char *screenName, st
     if (!target) target = QGuiApplication::primaryScreen();
     if (!target) return;
     const QRect geometry = target->geometry();
-    if (g_mode == 2 || g_mode == 3) {
+    if (g_mode >= 2) {
         window->setPosition(geometry.x() + left, geometry.y() + top);
         return;
     }
@@ -252,7 +280,7 @@ extern "C" void pinshuo_popup_attach(const char *name) {
 extern "C" void pinshuo_popup_place(const char *name, std::int32_t ax, std::int32_t ay, std::int32_t aw, std::int32_t ah) {
     QWindow *window = findWindow(name);
     if (!window || g_mode == 0) return; // Normal window: position is left to the window system (on Wayland it could not be set anyway)
-    if (g_mode == 2 || g_mode == 3) {
+    if (g_mode >= 2) {
         // The window size may not be settled yet when placing (content is laid out after it is shown; measured on a real Windows desktop: 11 pixels too tall, the bottom edge stuck 6 pixels out of the screen).
         // Record the anchor; when the size changes, place it again with the same anchor (only setPosition, which does not change the size, so there is no loop).
         static const char *kWatched = "pinshuoPopupWatched";
@@ -301,7 +329,7 @@ extern "C" void pinshuo_popup_place(const char *name, std::int32_t ax, std::int3
     int y = center.y() > screen.center().y() ? ay - h - kPopupGap : ay + ah + kPopupGap; // icon in the lower half of the screen: panel goes above it
     x = std::max(screen.left() + kPopupGap, std::min(x, screen.right() - w - kPopupGap + 1));
     y = std::max(screen.top() + kPopupGap, std::min(y, screen.bottom() - h - kPopupGap + 1));
-    if (g_mode == 2 || g_mode == 3) {
+    if (g_mode >= 2) {
         window->setPosition(x, y);
         return;
     }

@@ -67,6 +67,18 @@ pub mod keysym {
     pub const DELETE: u32 = 0xffff;
 }
 
+/// The virtual key code of the voice key and the device-dependent flag bit that says it is down (`IOLLEvent.h`), for a key name of the `voice-key` setting
+/// (X11 names). Only modifiers can be held on macOS; an empty or unsupported name means right Option.
+pub fn voice_modifier(name: &str) -> (u16, u64) {
+    match name {
+        "Alt_L" => (58, 0x20),
+        "Control_R" => (62, 0x2000),
+        "Shift_R" => (60, 0x04),
+        "Super_R" | "Meta_R" => (54, 0x10),
+        _ => (61, 0x40),
+    }
+}
+
 /// One key-down as the IMK glue reads it from `NSEvent`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MacKey {

@@ -18,11 +18,6 @@ pub struct CandidateList {
     pub highlight: Option<usize>,
 }
 
-/// Whether the system UI draws anything for this view (composing, and the UI helper has not taken over; the macOS frontend has no helper yet, decision 0074 item 4).
-fn draws(view: &PinyinView) -> bool {
-    view.composing && view.system_ui
-}
-
 /// UTF-16 length of `text[..byte_offset]`, with the offset clamped to the text and moved back to a character boundary.
 pub fn utf16_offset(text: &str, byte_offset: usize) -> usize {
     let mut end = byte_offset.min(text.len());
@@ -32,9 +27,10 @@ pub fn utf16_offset(text: &str, byte_offset: usize) -> usize {
     text[..end].encode_utf16().count()
 }
 
-/// The marked text, or `None` when there is none to show.
+/// The marked text, or `None` when there is none to show. It stays while the UI helper draws the candidate card: the application holds the composition,
+/// and the card is placed by where that text is.
 pub fn marked_text(view: &PinyinView) -> Option<Marked> {
-    if !draws(view) || view.preedit.is_empty() {
+    if !view.composing || view.preedit.is_empty() {
         return None;
     }
     Some(Marked {
@@ -45,7 +41,7 @@ pub fn marked_text(view: &PinyinView) -> Option<Marked> {
 
 /// The candidate list, or `None` when the candidate window should be hidden.
 pub fn candidate_list(view: &PinyinView) -> Option<CandidateList> {
-    if !draws(view) || view.page.texts.is_empty() {
+    if !view.composing || !view.system_ui || view.page.texts.is_empty() {
         return None;
     }
     let highlight = view.page.highlight_in_page as usize;
@@ -127,7 +123,8 @@ mod tests {
         assert_eq!(candidate_list(&v), None);
         let mut v = view("ni", 2, &["你"], 0);
         v.system_ui = false;
-        assert_eq!(marked_text(&v), None);
+        // The helper draws the card; the application keeps the composition, and only the system candidate window goes.
+        assert!(marked_text(&v).is_some());
         assert_eq!(candidate_list(&v), None);
     }
 

@@ -24,7 +24,10 @@ fn main() {
         .cpp_file("cpp/overlay.cpp")
         .build();
     // GNU ld's --as-needed requires Widgets to come after the C++ archive that calls QApplication.
-    println!("cargo:rustc-link-lib=Qt6Widgets");
+    // On macOS Qt is a set of frameworks, which cxx-qt-build already links; there is no libQt6Widgets.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+        println!("cargo:rustc-link-lib=Qt6Widgets");
+    }
     // layer-shell-qt (LGPL-3.0-or-later, dynamically linked, see docs/compliance/qt-lgpl.md) and wayland-client (MIT): Linux only.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
         println!("cargo:rustc-link-lib=LayerShellQtInterface");

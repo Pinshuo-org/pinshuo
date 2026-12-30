@@ -236,7 +236,7 @@ impl Shared {
             return false;
         }
         // X11, Windows: the caret rectangle is in global coordinates (on Windows it is screen physical pixels, which the helper converts to logical pixels); pass it straight to the helper process.
-        if matches!(ui.platform(), Platform::LinuxX11 | Platform::Windows) {
+        if matches!(ui.platform(), Platform::LinuxX11 | Platform::Windows | Platform::Macos) {
             return state.caret.is_some() && ui.can_follow_caret();
         }
         // Wayland: the rectangle the framework gives is relative to the application window and cannot be used as a global position. But if the helper process can find the system candidate window's position itself (KWin), a card can be sent;

@@ -38,6 +38,8 @@ pub enum Mode {
     X11 = 2,
     /// Windows: tool window, topmost, does not take focus; placed by global coordinates.
     Windows = 3,
+    /// macOS: tool panel, topmost, does not take focus; placed by global coordinates.
+    Mac = 4,
 }
 
 impl Mode {
@@ -46,6 +48,7 @@ impl Mode {
             1 => Mode::LayerShell,
             2 => Mode::X11,
             3 => Mode::Windows,
+            4 => Mode::Mac,
             _ => Mode::None,
         }
     }

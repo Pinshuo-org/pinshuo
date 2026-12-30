@@ -119,7 +119,9 @@ static FRONTENDS: Mutex<BTreeMap<u64, Option<ServiceOverview>>> = Mutex::new(BTr
 
 /// Whether the tray is on (environment variable `PINSHUO_UI_TRAY`).
 pub fn enabled() -> bool {
-    enabled_from(std::env::var("PINSHUO_UI_TRAY").ok().as_deref())
+    // The macOS frontend sends no service overview yet, so a menu bar icon would only say "unknown": off there unless asked for.
+    let value = std::env::var("PINSHUO_UI_TRAY").ok().or_else(|| cfg!(target_os = "macos").then(|| "off".to_string()));
+    enabled_from(value.as_deref())
 }
 
 fn enabled_from(value: Option<&str>) -> bool {

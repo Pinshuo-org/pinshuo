@@ -2,20 +2,25 @@
 //!
 //! IMK creates one `IMKInputController` per client (an application's text input connection); the glue keeps one [`Engine`] in each controller, keyed by
 //! the controller's address for the core's session table, as the IBus engine does with its engine object. All methods run on the main thread.
-//! Pinyin only, no voice and no UI helper (decision 0074 items 3 and 4).
+//! Pinyin, and push-to-talk voice with the audio recorded here (decision 0085). When the UI helper runs, it draws the candidate card, the voice panel
+//! and the floating toolbar (the core's `CardView` and `VoiceView`); without it, `IMKCandidates` and marked text do.
 
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use pinshuo_frontend_core::card_view::CardView;
 use pinshuo_frontend_core::client::Client;
 use pinshuo_frontend_core::host::{MainPoster, TimerHandle, UiHost};
-use pinshuo_frontend_core::pinyin::{PinyinController, PinyinHost};
+use pinshuo_frontend_core::pinyin::{CardSink, PinyinController, PinyinHost};
 use pinshuo_frontend_core::session::{GatewaySession, SessionTable, WarnFn};
-use pinshuo_frontend_core::types::PinyinView;
+use pinshuo_frontend_core::types::{CaretRect, PinyinView};
+use pinshuo_frontend_core::ui_client::UiClient;
+use pinshuo_frontend_core::voice::{choice_key_from_keysym, ChoiceKeyKind, VoiceController, VoiceHost};
+pub use pinshuo_frontend_core::voice::{AudioSink, Recording};
 
-use crate::keys::{route, MacKey, Route};
+use crate::keys::{flags, key_code, route, MacKey, Route};
 use crate::main_thread::MainThread;
 use crate::marked::{candidate_list, marked_text, row_of, CandidateList};
 
@@ -33,6 +38,10 @@ pub trait Surface {
     fn insert_text(&self, text: &str);
     fn show_candidates(&self, list: &CandidateList);
     fn hide_candidates(&self);
+    /// Where the composition is on screen, in global coordinates with the origin at the top left of the primary screen; the UI helper puts the candidate card there.
+    fn caret_rect(&self) -> Option<CaretRect> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,8 +50,40 @@ pub enum LogLevel {
     Warn,
 }
 
+/// The microphone, implemented with Core Audio in the app. Recording stops when the returned value is dropped.
+pub trait Microphone {
+    fn start(&self, sink: AudioSink) -> Option<Box<dyn Recording>>;
+}
+
 /// Log sink. Messages carry method names and status codes only, never input content (same rule as `UiHost::log_info`).
 pub type LogFn = Arc<dyn Fn(LogLevel, &str) + Send + Sync>;
+
+/// The candidate card: the core's `CardView` behind the controller's `CardSink`.
+struct Card(CardView);
+
+impl CardSink for Card {
+    fn warm_up(&self) {
+        self.0.warm_up();
+    }
+    fn end_run(&self) {
+        self.0.end_run(true);
+    }
+    fn show(&self, view: &PinyinView, committed: &str, caret: Option<CaretRect>) {
+        self.0.show(view, committed, caret);
+    }
+    fn helper_showing(&self) -> bool {
+        self.0.helper_showing()
+    }
+    fn caret_moved(&self, caret: Option<CaretRect>) {
+        self.0.caret_moved(caret);
+    }
+    fn set_toolbar_active(&self, active: bool) {
+        self.0.set_toolbar_active(active);
+    }
+    fn open_settings(&self, page: &str) {
+        self.0.open_settings(page);
+    }
+}
 
 /// The core's adapter for one client.
 pub struct MacHost {
@@ -52,11 +93,15 @@ pub struct MacHost {
     /// Whether the client holds marked text from us, so clearing is only sent when there is something to clear.
     marked_shown: Cell<bool>,
     candidates_shown: Cell<bool>,
+    microphone: Rc<dyn Microphone>,
+    session: Rc<GatewaySession>,
 }
 
 impl MacHost {
-    pub fn new(surface: Rc<dyn Surface>, main: MainThread, log: LogFn) -> Self {
+    pub fn new(surface: Rc<dyn Surface>, main: MainThread, log: LogFn, microphone: Rc<dyn Microphone>, session: Rc<GatewaySession>) -> Self {
         Self {
+            microphone,
+            session,
             surface,
             main,
             log,
@@ -94,6 +139,10 @@ impl UiHost for MacHost {
 }
 
 impl PinyinHost for MacHost {
+    fn caret_rect(&self) -> Option<CaretRect> {
+        self.surface.caret_rect()
+    }
+
     fn render(&self, view: &PinyinView) {
         match marked_text(view) {
             Some(marked) => {
@@ -121,9 +170,46 @@ impl PinyinHost for MacHost {
     }
 }
 
+impl VoiceHost for MacHost {
+    fn pinyin_composing(&self) -> bool {
+        self.session.pinyin_composing()
+    }
+
+    fn show_preedit(&self, text: &str) {
+        if text.is_empty() {
+            self.clear_preedit();
+        } else {
+            self.surface.set_marked_text(text, text.encode_utf16().count());
+            self.marked_shown.set(true);
+        }
+    }
+
+    fn clear_preedit(&self) {
+        if self.marked_shown.replace(false) {
+            self.surface.clear_marked_text();
+        }
+    }
+
+    fn commit(&self, text: &str) {
+        self.surface.insert_text(text);
+        self.marked_shown.set(false);
+    }
+
+    fn captures_audio(&self) -> bool {
+        true
+    }
+
+    fn start_recording(&self, sink: AudioSink) -> Option<Box<dyn Recording>> {
+        self.microphone.start(sink)
+    }
+}
+
 /// State of one IMK client. Field order matters: the controller is dropped first (`PinyinReset` if composing), the session last (`CloseSession`).
 pub struct Engine {
     pinyin: PinyinController,
+    voice: VoiceController,
+    /// Whether the voice key is down.
+    talking: Cell<bool>,
     host: Rc<MacHost>,
     _session: Rc<GatewaySession>,
 }
@@ -136,14 +222,22 @@ impl Engine {
         surface: Rc<dyn Surface>,
         main: MainThread,
         log: LogFn,
+        microphone: Rc<dyn Microphone>,
+        ui: Option<Arc<UiClient>>,
     ) -> Self {
         let warn_log = log.clone();
         let warn: WarnFn = Rc::new(move |message: &str| warn_log(LogLevel::Warn, message));
         let session = SessionTable::acquire(key, client, &warn);
-        let host = Rc::new(MacHost::new(surface, main, log));
-        let pinyin = PinyinController::new(session.clone(), host.clone());
+        let host = Rc::new(MacHost::new(surface, main, log, microphone, session.clone()));
+        let voice = VoiceController::new(session.clone(), host.clone(), ui.clone());
+        let card_host: Rc<dyn UiHost> = host.clone();
+        let pinyin = PinyinController::with_card(session.clone(), host.clone(), move |redraw| {
+            Box::new(Card(CardView::new(card_host, ui, move || redraw())))
+        });
         Self {
             pinyin,
+            voice,
+            talking: Cell::new(false),
             host,
             _session: session,
         }
@@ -151,9 +245,42 @@ impl Engine {
 
     /// `handleEvent:client:` for a key-down. Returns whether it was consumed; `false` hands the key to the application.
     pub fn key_down(&self, key: &MacKey) -> bool {
+        // A key typed while the voice key is held makes it an ordinary modifier chord: drop the recording and let the key through.
+        if self.talking.replace(false) {
+            self.voice.cancel();
+            return false;
+        }
+        // The multi-engine choice card takes the keyboard while it is open.
+        if self.voice.choice_active() {
+            let shift = key.flags & flags::SHIFT != 0;
+            let chord = key.flags & (flags::CONTROL | flags::OPTION | flags::COMMAND) != 0;
+            let choice = match route(key) {
+                Route::Pinyin(sym) => choice_key_from_keysym(sym, shift, chord),
+                Route::App => choice_key_from_keysym(0, shift, chord),
+            };
+            if choice.kind == ChoiceKeyKind::Modifier {
+                return false;
+            }
+            self.voice.handle_choice_key(choice);
+            return true;
+        }
+        if self.voice.active() && key.key_code == key_code::ESCAPE {
+            self.voice.cancel();
+            return true;
+        }
         match route(key) {
             Route::Pinyin(sym) => self.pinyin.key(sym),
             Route::App => false,
+        }
+    }
+
+    /// The voice key went down or up (a `flagsChanged` event). Hold to talk.
+    pub fn voice_key(&self, down: bool) {
+        if down {
+            self.talking.set(self.voice.pressed());
+        } else {
+            self.talking.set(false);
+            self.voice.released();
         }
     }
 
@@ -191,8 +318,16 @@ impl Engine {
         self.host.hide_all();
     }
 
+    /// `activateServer:`: Pinshuo is the current input method, so the floating toolbar shows.
+    pub fn activate(&self) {
+        self.pinyin.set_engine_active(true);
+    }
+
     /// `deactivateServer:`: Pinshuo stops being the input method of this client, or the client lost focus. Releases the session; the next key reopens it.
     pub fn deactivate(&self) {
+        self.talking.set(false);
+        self.voice.shutdown();
+        self.pinyin.set_engine_active(false);
         self.pinyin.release();
         self.host.hide_all();
     }

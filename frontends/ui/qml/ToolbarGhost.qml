@@ -12,7 +12,7 @@ Window {
     color: "transparent"
     title: "拼说 工具栏（幽灵）"
     flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput
-           | (ToolbarBridge.mode === 0 || ToolbarBridge.mode === 3 ? Qt.Tool : 0)
+           | (ToolbarBridge.mode === 0 || ToolbarBridge.mode >= 3 ? Qt.Tool : 0)
 
     // Same as Toolbar.qml: flipping the tick marks the scene dirty, so the new margins get committed
     Rectangle {

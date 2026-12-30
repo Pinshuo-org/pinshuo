@@ -85,7 +85,10 @@ fn parse_listen() -> Result<(PathBuf, bool), String> {
 
 #[cfg(unix)]
 fn default_listen() -> Result<PathBuf, String> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or("neither --listen nor XDG_RUNTIME_DIR is set")?;
+    // Matches `unix_ui_config` in frontends/core/src/ui_client.rs: macOS has no XDG_RUNTIME_DIR and uses its per-user TMPDIR.
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .or_else(|| std::env::var_os("TMPDIR").filter(|_| cfg!(target_os = "macos")))
+        .ok_or("neither --listen nor XDG_RUNTIME_DIR is set")?;
     Ok(PathBuf::from(runtime).join("pinshuo-ui.sock"))
 }
 

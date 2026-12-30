@@ -7,15 +7,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::fake_gateway::FakeGateway;
+use common::fake_gateway::{FakeGateway, Scripted};
 use common::host::*;
-use common::{RecordingSurface, TestDispatcher};
+use common::{FakeMicrophone, RecordingSurface, TestDispatcher};
 use pinshuo_frontend_core::address::GatewayAddress;
 use pinshuo_frontend_core::client::Client;
 use pinshuo_frontend_core::connection::Connection;
 use pinshuo_macos_logic::engine::{Engine, LogFn, CALL_TIMEOUT};
 use pinshuo_macos_logic::keys::{flags, key_code, MacKey};
 use pinshuo_macos_logic::main_thread::MainThread;
+use pinshuo_proto::client as pb;
 use pinshuo_proto::client::PinyinOutcome as Out;
 
 const ANSI_N: u16 = 0x2D;
@@ -49,6 +50,8 @@ fn rig(key: usize) -> Rig {
         surface.clone(),
         MainThread::new(queue.clone()),
         log,
+        Rc::new(FakeMicrophone),
+        None,
     );
     Rig {
         gw,
@@ -215,4 +218,42 @@ fn deactivate_releases_the_session() {
         "the session is closed"
     );
     assert_eq!(marked(&r), None);
+}
+
+/// What the Gateway answers to one press and release; every call is recorded either way.
+fn script_voice(gw: &FakeGateway) {
+    gw.state().open_session.push(Scripted::ok(pb::OpenSessionResponse {
+        outcome: Some(pb::open_session_response::Outcome::Result(pb::OpenSessionResult {
+            session_id: "voice".into(),
+            protocol_version: 1,
+        })),
+    }));
+    gw.state().speech_press.push(Scripted::ok(pb::SpeechPressResponse {
+        outcome: Some(pb::speech_press_response::Outcome::Result(())),
+    }));
+    gw.state().speech_release.push(Scripted::ok(pb::SpeechReleaseResponse {
+        outcome: Some(pb::speech_release_response::Outcome::Result(())),
+    }));
+}
+
+/// Decision 0085: holding the voice key records, releasing it stops the microphone and ends the segment; the release reaches the Gateway.
+#[test]
+fn holding_the_voice_key_records_and_releases() {
+    let rig = rig(90);
+    script_voice(&rig.gw);
+    rig.engine.voice_key(true);
+    assert_eq!(rig.gw.state().count("SpeechPress"), 1);
+    rig.engine.voice_key(false);
+    assert_eq!(rig.gw.state().count("SpeechRelease"), 1);
+}
+
+#[test]
+fn a_key_typed_with_the_voice_key_held_cancels_the_recording_and_goes_to_the_application() {
+    let rig = rig(91);
+    script_voice(&rig.gw);
+    rig.engine.voice_key(true);
+    assert!(!rig.engine.key_down(&MacKey::new(ANSI_N, "n", flags::OPTION)));
+    assert_eq!(rig.gw.state().count("SpeechCancel"), 1);
+    rig.engine.voice_key(false);
+    assert_eq!(rig.gw.state().count("SpeechRelease"), 0);
 }

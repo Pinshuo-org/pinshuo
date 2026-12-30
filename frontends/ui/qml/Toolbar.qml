@@ -16,7 +16,7 @@ Window {
     color: "transparent"
     title: "拼说 工具栏"
     flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
-           | (ToolbarBridge.mode === 2 ? Qt.X11BypassWindowManagerHint : (ToolbarBridge.mode === 0 || ToolbarBridge.mode === 3 ? Qt.Tool : 0))
+           | (ToolbarBridge.mode === 2 ? Qt.X11BypassWindowManagerHint : (ToolbarBridge.mode === 0 || ToolbarBridge.mode >= 3 ? Qt.Tool : 0))
 
     // Whether it should be shown; the window itself is visible only while shown or fading out.
     // After the input method is deactivated, wait a moment before hiding (debounce): fcitx5 deactivates and then reactivates on every focus switch, so without the wait the toolbar would flash,

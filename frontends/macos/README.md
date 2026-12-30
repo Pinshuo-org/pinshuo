@@ -1,7 +1,7 @@
 # macOS frontend
 
 An InputMethodKit (IMK) input method in Rust that links `frontends/core` directly (decision [0074](../../docs/decisions/0074-macos-frontend.md), plan [0074](../../docs/plans/0074-macos-frontend.md)).
-First version: pinyin only, with the system candidate window (`IMKCandidates`). The Gateway and the Wanxiang backend run in containers (`deploy/macos/pinshuo-install.sh`), and the app reaches the Gateway over loopback TCP.
+Pinyin and hold-to-talk voice input. With the Qt helper (`frontends/ui`) installed, it draws the candidate card, the voice panel, the floating toolbar and the settings panel; without it, the system candidate window (`IMKCandidates`) and marked text are used. Voice input (decision [0085](../../docs/decisions/0085-macos-voice.md)) has not been tried with a real microphone. The Gateway and the Wanxiang backend run in containers (`deploy/macos/pinshuo-install.sh`), and the app reaches the Gateway over loopback TCP.
 
 **Partly accepted on a Mac** (2026-12-29, Apple silicon, macOS 27.3, `scripts/install-dev.sh`, Colima): typing pinyin in TextEdit works, with the system candidate window. The rest of decision item 9 has not been run (see below). The logic is tested against the fake Gateway, and CI on `macos-15` links the app and builds the bundle and the package.
 
@@ -63,7 +63,9 @@ Release builds are unsigned until the macOS signing secrets are set (see the `ma
 
 ## How it works
 
-- The key path is `inputText:key:modifiers:client:`. The candidate window has `IMKCandidatesSendServerKeyEventFirst` set, so the controller sees digits, arrows and space before the window does. The window does not dismiss itself.
+- Voice: hold right Option (the `voice-key` setting changes it), speak, release. The app records the default input device and streams it to the Gateway; listening and recognizing show as marked text. macOS asks for microphone access the first time. It needs the SenseVoice container: `deploy/macos/pinshuo-install.sh data --voice`, then `build --voice`, then `up --local`.
+- Panel: `scripts/install-dev.sh` builds the helper when Qt 6 is installed (`brew install qtbase qtdeclarative`) and copies it to `~/Library/Application Support/pinshuo/bin/`. The app starts it with a socket in `$TMPDIR`. Settings open from the input menu (打开设置…) or the toolbar gear. The panel shows Mac key names, offers only the four right-hand modifiers as the voice key, and leaves out the continuous recording settings, which the Mac app does not have. The helper links Homebrew's Qt, so it is not part of the `.pkg`.
+- The key path is `handleEvent:client:` (key down and modifier changes). The candidate window has `IMKCandidatesSendServerKeyEventFirst` set, so the controller sees digits, arrows and space before the window does. The window does not dismiss itself.
 - Each controller (one per client text field) owns an `Engine` keyed by the controller's address. Engines share one `Client` and one `SessionTable`. Gateway calls time out after 700 ms. When the Gateway is down, keys go back to the app.
 - `IMKCandidates` asks for its contents (`candidates:`) while a key is still being handled. The surface caches the texts it last showed and answers from that cache, so the engine is not re-entered.
 - The controller class is registered before `IMKServer` is created. Registered any later, the system still activates the input method but no controller is ever made, and every key passes through as a Latin letter.
@@ -73,6 +75,8 @@ Release builds are unsigned until the macOS signing secrets are set (see the `ma
 ## Not done yet
 
 - The rest of acceptance (decision item 9): selection by number, Backspace, Enter and Escape on a Mac; Safari, Terminal and a Qt or Electron app; secure input; switching input sources mid-composition; a stopped Gateway; the `.pkg` on a clean Mac.
-- Punctuation is half-width English by default, as on Linux. There is no toolbar on macOS to switch it: write `chinese` to `~/.config/pinshuo/punctuation`.
+- Punctuation is half-width English by default, as on Linux. Switch it on the toolbar, or write `chinese` to `~/.config/pinshuo/punctuation`.
 - Signing and notarization: the code paths exist, but no Developer ID is configured.
-- Candidate cards from the Qt helper, the toolbar, voice.
+- Voice with a real microphone and the permission prompt.
+- The panel was checked with a stand-in text field, not inside real applications: where the card lands next to the caret, that no panel takes focus, the toolbar over full-screen apps, and the multi-engine choice card.
+- Shipping the helper in the `.pkg` (bundling Qt). The tray and status panel are off on macOS: the app sends no service overview, so the settings panel shows its fixed engine list.

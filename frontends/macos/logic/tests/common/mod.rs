@@ -12,7 +12,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use pinshuo_macos_logic::engine::Surface;
+use pinshuo_macos_logic::engine::{AudioSink, Microphone, Recording, Surface};
 use pinshuo_macos_logic::main_thread::Dispatcher;
 use pinshuo_macos_logic::marked::CandidateList;
 
@@ -107,5 +107,20 @@ impl TestDispatcher {
                 .wait_timeout(guard, Duration::from_millis(5))
                 .unwrap();
         }
+    }
+}
+
+/// A microphone that delivers 100 ms of silence as soon as it starts.
+#[derive(Default)]
+pub struct FakeMicrophone;
+
+struct FakeRecording(#[allow(dead_code)] AudioSink);
+
+impl Recording for FakeRecording {}
+
+impl Microphone for FakeMicrophone {
+    fn start(&self, mut sink: AudioSink) -> Option<Box<dyn Recording>> {
+        sink(&[0u8; 3200]);
+        Some(Box::new(FakeRecording(sink)))
     }
 }

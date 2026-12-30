@@ -1,19 +1,23 @@
 //! `PinshuoInputController`: the `IMKInputController` subclass IMK creates for each client, holding that client's [`Engine`].
 //!
-//! Keys arrive through `inputText:key:modifiers:client:` (IMK's "unpacked" key events: the characters, the key code and the modifier flags of a
-//! key-down). Every entry point runs inside [`guard`], so a panic in Pinshuo hands the key back instead of aborting the server.
+//! Keys arrive through `handleEvent:client:`: key-downs for pinyin, and `flagsChanged` for the voice key, a modifier that is held to talk (decision 0085).
+//! Every entry point runs inside [`guard`], so a panic in Pinshuo hands the key back instead of aborting the server.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::AnyObject;
-use objc2::{define_class, msg_send, ClassType, DefinedClass};
-use objc2_foundation::{NSArray, NSAttributedString, NSInteger, NSObject, NSString, NSUInteger};
+use objc2::{define_class, msg_send, sel, ClassType, DefinedClass, MainThreadMarker};
+use objc2_app_kit::{NSEvent, NSEventMask, NSEventType, NSMenu, NSMenuItem};
+use objc2_foundation::{ns_string, NSArray, NSAttributedString, NSObject, NSUInteger};
 use objc2_input_method_kit::{IMKInputController, IMKServer};
 use pinshuo_macos_logic::engine::{Engine, LogLevel};
-use pinshuo_macos_logic::keys::MacKey;
+use pinshuo_frontend_core::ui_client::UiClient;
+use pinshuo_frontend_core::voice_key::read_voice_key_name;
+use pinshuo_macos_logic::keys::{voice_modifier, MacKey};
 
+use super::microphone::CoreAudio;
 use super::surface::ClientSurface;
 use super::{app, guard, log};
 
@@ -46,12 +50,45 @@ define_class!(
             this
         }
 
-        #[unsafe(method(inputText:key:modifiers:client:))]
-        fn input_text(&self, string: Option<&NSString>, key_code: NSInteger, flags: NSUInteger, _sender: Option<&AnyObject>) -> bool {
-            guard("inputText", false, || {
-                let characters = string.map(|s| s.to_string()).unwrap_or_default();
-                let key = MacKey::new(key_code as u16, &characters, flags as u64);
-                self.ivars().engine.borrow().as_ref().is_some_and(|engine| engine.key_down(&key))
+        #[unsafe(method_id(menu))]
+        fn menu(&self) -> Option<Retained<NSMenu>> {
+            guard("menu", None, || MainThreadMarker::new().map(input_menu))
+        }
+
+        /// The input menu item; IMK sends its action to the controller.
+        #[unsafe(method(openSettings:))]
+        fn open_settings(&self, _sender: Option<&AnyObject>) {
+            guard("openSettings", (), || {
+                if let Some(ui) = UiClient::shared(super::FRONTEND_ID) {
+                    ui.open_settings("");
+                }
+            })
+        }
+
+        #[unsafe(method(recognizedEvents:))]
+        fn recognized_events(&self, _sender: Option<&AnyObject>) -> NSUInteger {
+            (NSEventMask::KeyDown | NSEventMask::FlagsChanged).0 as NSUInteger
+        }
+
+        #[unsafe(method(handleEvent:client:))]
+        fn handle_event(&self, event: Option<&NSEvent>, _sender: Option<&AnyObject>) -> bool {
+            guard("handleEvent", false, || {
+                let Some(event) = event else { return false };
+                let engine = self.ivars().engine.borrow();
+                let Some(engine) = engine.as_ref() else { return false };
+                let (key_code, flags) = (event.keyCode(), event.modifierFlags().0 as u64);
+                if event.r#type() == NSEventType::FlagsChanged {
+                    let (voice_key, down_bit) = voice_modifier(&read_voice_key_name().0);
+                    if key_code == voice_key {
+                        engine.voice_key(flags & down_bit != 0);
+                    }
+                    return false;
+                }
+                if event.r#type() != NSEventType::KeyDown {
+                    return false;
+                }
+                let characters = event.characters().map(|s| s.to_string()).unwrap_or_default();
+                engine.key_down(&MacKey::new(key_code, &characters, flags))
             })
         }
 
@@ -92,6 +129,11 @@ define_class!(
             unsafe {
                 let _: () = msg_send![super(self), activateServer: sender];
             }
+            guard("activateServer", (), || {
+                if let Some(engine) = self.ivars().engine.borrow().as_ref() {
+                    engine.activate();
+                }
+            });
         }
 
         #[unsafe(method(deactivateServer:))]
@@ -140,6 +182,8 @@ impl Controller {
             surface.clone(),
             app.main.clone(),
             app.log.clone(),
+            Rc::new(CoreAudio),
+            UiClient::shared(super::FRONTEND_ID),
         );
         *self.ivars().surface.borrow_mut() = Some(surface);
         *self.ivars().engine.borrow_mut() = Some(engine);
@@ -154,4 +198,14 @@ pub fn register_class() {
         super::CONTROLLER_CLASS,
         "Info.plist InputMethodServerControllerClass must name this class"
     );
+}
+
+/// The items shown under Pinshuo in the system input menu.
+fn input_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
+    let menu = NSMenu::new(mtm);
+    let item = unsafe {
+        NSMenuItem::initWithTitle_action_keyEquivalent(mtm.alloc(), ns_string!("打开设置…"), Some(sel!(openSettings:)), ns_string!(""))
+    };
+    menu.addItem(&item);
+    menu
 }

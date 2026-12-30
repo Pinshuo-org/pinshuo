@@ -133,14 +133,23 @@ fn unix_ui_config(frontend_id: &str, get: &dyn Fn(&str) -> Option<String>) -> Op
     }
     let socket_path = match get("PINSHUO_UI_SOCKET").filter(|s| !s.is_empty()) {
         Some(socket) => socket,
-        // Without a safe place for the socket, there is no such layer.
-        None => format!("{}/pinshuo-ui.sock", get("XDG_RUNTIME_DIR").filter(|s| !s.is_empty())?),
+        // Without a safe place for the socket, there is no such layer. macOS has no XDG_RUNTIME_DIR; its TMPDIR is private to the user.
+        None => {
+            let dir = get("XDG_RUNTIME_DIR").filter(|s| !s.is_empty()).or_else(|| get("TMPDIR").filter(|s| cfg!(target_os = "macos") && !s.is_empty()))?;
+            format!("{}/pinshuo-ui.sock", dir.trim_end_matches('/'))
+        }
     };
-    let helper_path = get("PINSHUO_UI_BIN").unwrap_or_else(|| "pinshuo-ui".to_string());
+    let helper_path = get("PINSHUO_UI_BIN").unwrap_or_else(|| match get("HOME") {
+        // An input method process gets no useful PATH on macOS; the developer install puts the helper here.
+        Some(home) if cfg!(target_os = "macos") => format!("{home}/Library/Application Support/pinshuo/bin/pinshuo-ui"),
+        _ => "pinshuo-ui".to_string(),
+    });
     let platform = if get("XDG_SESSION_TYPE").as_deref() == Some("wayland") || get("WAYLAND_DISPLAY").is_some() {
         Platform::LinuxWayland
     } else if get("DISPLAY").is_some() {
         Platform::LinuxX11
+    } else if cfg!(target_os = "macos") {
+        Platform::Macos
     } else {
         Platform::Unspecified
     };

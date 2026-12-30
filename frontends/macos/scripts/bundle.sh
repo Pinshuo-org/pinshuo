@@ -72,7 +72,7 @@ iconutil -c icns "$iconset" -o "$app/Contents/Resources/Pinshuo.icns"
 cp "$here/../../LICENSE" "$here/../../NOTICE" "$app/Contents/Resources/"
 
 if [ -n "${PINSHUO_MACOS_SIGN_IDENTITY:-}" ]; then
-  codesign --force --options runtime --timestamp --sign "$PINSHUO_MACOS_SIGN_IDENTITY" "$app"
+  codesign --force --options runtime --timestamp --entitlements "$here/app/Pinshuo.entitlements" --sign "$PINSHUO_MACOS_SIGN_IDENTITY" "$app"
 else
   echo "bundle.sh: PINSHUO_MACOS_SIGN_IDENTITY not set; signing ad hoc (Gatekeeper will refuse it on other Macs)" >&2
   codesign --force --sign - "$app"
