@@ -14,6 +14,8 @@ Generated from `pinshuo config list --json`; consistent with the table in `crate
 | `voice-suffix-enabled` | `off` | one of on, off | — | Append a bracketed suffix when voice text is committed (on, off) |
 | `voice-suffix-text` | `(empty)` | single line of text | — | Content of the voice suffix; no brackets needed; empty = no suffix is appended |
 | `voice-suffix-blacklist` | `(empty)` | comma-separated program identifiers (one line), case-insensitive | — | Programs that get no voice suffix: comma-separated program identifiers (such as qq, case-insensitive); empty = every program gets the suffix |
+| `voice-commit-option-suffix` | `on` | one of on, off | — | Offer the voice suffix as a switch after the commit button of the voice choice card (on, off); shown only when there is suffix text (decision 0090) |
+| `voice-commit-option-translate` | `on` | one of on, off | — | Offer translation as a switch after the commit button of the voice choice card (on, off); shown only when the Gateway can translate (decision 0090) |
 | `voice-sound-start` | `on` | one of on, off | — | Prompt sound when recording starts (on, off) |
 | `voice-sound-done` | `on` | one of on, off | — | Prompt sound when recording ends (on, off) |
 | `voice-sound-style` | `woodblock` | one of woodblock, sine, drop, bell, bubble, marimba, tick, glass, soft-fifth | — | Timbre of the prompt sound |
