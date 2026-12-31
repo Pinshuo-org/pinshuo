@@ -203,14 +203,21 @@ fn windows_ui_config(frontend_id: &str, get: &dyn Fn(&str) -> Option<String>) ->
     })
 }
 
+/// What the user chose for the switches after the commit button of the choice card (decision 0090); `None` leaves the default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OptionPicks {
+    pub suffix: Option<bool>,
+    pub translate: Option<bool>,
+}
+
 // ---------------------------------------------------------------------------
 // Subscriber callbacks
 // ---------------------------------------------------------------------------
 
 type SceneResultHandler = Box<dyn Fn(u64, DisplayState, DisplayFailure)>;
 type ChoiceHandler = Box<dyn Fn(u64, u32)>;
-type ChoiceTextHandler = Box<dyn Fn(u64, u32, String)>;
-type ComposedHandler = Box<dyn Fn(u64, String)>;
+type ChoiceTextHandler = Box<dyn Fn(u64, u32, String, OptionPicks)>;
+type ComposedHandler = Box<dyn Fn(u64, String, OptionPicks)>;
 type CandidateHandler = Box<dyn Fn(u64, u32, u64)>;
 type LinkLostHandler = Box<dyn Fn(&str)>;
 
@@ -944,11 +951,12 @@ impl Inner {
                 }
                 Some(HelperBody::ChoiceComposed(composed)) => {
                     if let Some((subscription, poster)) = self.owner_target() {
+                        let picks = OptionPicks { suffix: composed.suffix, translate: composed.translate };
                         let (scene_seq, text) = (composed.scene_seq, composed.text);
                         poster(Box::new(move || {
                             with_handlers(subscription, |h| {
                                 if let Some(choice_composed) = &h.choice_composed {
-                                    choice_composed(scene_seq, text);
+                                    choice_composed(scene_seq, text, picks);
                                 }
                             })
                         }));
@@ -956,11 +964,12 @@ impl Inner {
                 }
                 Some(HelperBody::ChoicePicked(picked)) => {
                     if let Some((subscription, poster)) = self.owner_target() {
+                        let picks = OptionPicks { suffix: picked.suffix, translate: picked.translate };
                         let (scene_seq, index, text) = (picked.scene_seq, picked.index, picked.text);
                         poster(Box::new(move || {
                             with_handlers(subscription, |h| {
                                 if let Some(choice_picked) = &h.choice_picked {
-                                    choice_picked(scene_seq, index, text);
+                                    choice_picked(scene_seq, index, text, picks);
                                 }
                             })
                         }));

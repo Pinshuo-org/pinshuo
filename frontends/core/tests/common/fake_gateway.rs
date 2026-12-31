@@ -105,6 +105,8 @@ pub struct Call {
     pub index: u32,
     /// Sentence of a SpeechChoose(CONFIRM) put together from several items.
     pub text: String,
+    /// `SpeechChoose`: the translation override (decision 0090).
+    pub translate_override: Option<String>,
     /// Channel engine identifier of SpeechChoose(PICK_LANE).
     pub engine_id: String,
     pub frontend_id: String,
@@ -523,6 +525,7 @@ impl ClientService for Service {
             action: request.action,
             index: request.index,
             text: request.text,
+            translate_override: request.translate,
             engine_id: request.engine_id,
             ..Default::default()
         });

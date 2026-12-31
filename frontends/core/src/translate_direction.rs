@@ -6,7 +6,8 @@
 //!
 //! Also the one-line hint for a translation that did not happen, from the `TranslationStatus` of the final result. The reason travels as a status only, so the hint never holds text.
 
-use pinshuo_config::settings::Store;
+use pinshuo_config::settings::{Store, VOICE_TRANSLATE_DIRECTIONS};
+use pinshuo_config::translate::parse_directions;
 use pinshuo_proto::client::TranslationStatus;
 
 use crate::config_files::config_directory;
@@ -14,6 +15,12 @@ use crate::config_files::config_directory;
 /// The direction to send with a press: `<source>-<target>`, or empty for off (also when the setting cannot be read: translation is never a reason to fail a press).
 pub fn read_translate_direction() -> String {
     config_directory().map(|dir| direction_in(&Store::new(dir))).unwrap_or_default()
+}
+
+/// The direction to use when translation is switched on for one sentence while it is off (decision 0090): the first of `voice-translate-directions`.
+pub(crate) fn first_translate_direction() -> Option<String> {
+    let value = Store::new(config_directory()?).get(&VOICE_TRANSLATE_DIRECTIONS).ok()?.value;
+    parse_directions(&value).0.first().map(|d| d.code())
 }
 
 /// The same for a given settings store (tests).
@@ -35,7 +42,7 @@ pub fn untranslated_hint(status: i32) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pinshuo_config::settings::{VOICE_TRANSLATE, VOICE_TRANSLATE_DIRECTIONS};
+    use pinshuo_config::settings::VOICE_TRANSLATE;
 
     #[test]
     fn off_by_default_and_the_chosen_direction_afterwards() {

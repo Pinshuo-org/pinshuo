@@ -421,11 +421,13 @@ impl Client {
             index,
             engine_id: String::new(),
             text: String::new(),
+            translate: None,
         })
     }
 
     /// CONFIRM with a sentence put together from several items (decision 0088); an empty `text` is the plain CONFIRM of `index`.
-    pub fn speech_confirm_text(&self, session_id: &str, choice_id: u64, index: u32, text: String) -> Result<(), CallResult> {
+    /// `translate` overrides the utterance's translation direction (decision 0090; `Some("")` for none, `None` keeps it).
+    pub fn speech_confirm_text(&self, session_id: &str, choice_id: u64, index: u32, text: String, translate: Option<String>) -> Result<(), CallResult> {
         self.speech_choose_request(pb::SpeechChooseRequest {
             session_id: session_id.to_string(),
             choice_id,
@@ -433,6 +435,7 @@ impl Client {
             index,
             engine_id: String::new(),
             text,
+            translate,
         })
     }
 
@@ -445,6 +448,7 @@ impl Client {
             index: 0,
             engine_id: engine_id.to_string(),
             text: String::new(),
+            translate: None,
         })
     }
 

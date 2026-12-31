@@ -23,14 +23,14 @@ use std::time::{Duration, Instant};
 
 use pinshuo_chain::lifecycle::{Lifecycle, Outcome, Stage, State};
 use pinshuo_chain::{Chain, Ctx, Hook, Intent, Kind as ChainKind};
-use pinshuo_config::settings::{Store, VOICE_SUFFIX_BLACKLIST, VOICE_SUFFIX_ENABLED, VOICE_SUFFIX_TEXT};
+use pinshuo_config::settings::{Store, VOICE_COMMIT_OPTION_SUFFIX, VOICE_COMMIT_OPTION_TRANSLATE, VOICE_SUFFIX_BLACKLIST, VOICE_SUFFIX_ENABLED, VOICE_SUFFIX_TEXT};
 use pinshuo_config::suffix_override;
 use pinshuo_proto::client::session_event::Event;
 use pinshuo_proto::client::{
     Capability, ChooseAction, ClientErrorCode, EngineRecord, InputFieldKind, LaneState, ServiceState, SessionEvent, SpeechChoice, SpeechChoiceItem, SpeechLane,
     SpeechLanes, SpeechPhase,
 };
-use pinshuo_proto::ui::VoiceOutcome;
+use pinshuo_proto::ui::{CommitOption, CommitOptionKind, VoiceOutcome};
 
 use crate::client::{AudioUpload, SessionEventStream};
 use crate::commit_ledger::{commit_text, CommitKind};
@@ -38,7 +38,8 @@ use crate::commit_watch::SETTLE_WINDOW;
 use crate::host::{TimerHandle, UiHost};
 use crate::session::{GatewaySession, SessionLease};
 use crate::speech_engines::read_speech_engine_preference;
-use crate::translate_direction::{read_translate_direction, untranslated_hint};
+use crate::ui_client::OptionPicks;
+use crate::translate_direction::{first_translate_direction, read_translate_direction, untranslated_hint};
 use crate::types::{CallKind, CallResult};
 use crate::ui_client::UiClient;
 use crate::voice_view::{VoiceView, VoiceViewContent};
@@ -67,24 +68,57 @@ const HINT_NO_SPEECH: &str = "没听清";
 /// The switch first looks at the temporary override written by the "tail" button of the toolbar (runtime directory, cleared at logout), and if there is none, at `voice-suffix-enabled` in the settings.
 /// If the current program (`program`, `None` when the framework cannot get it) is in `voice-suffix-blacklist`, no suffix is appended, overriding the switch and override above.
 pub(crate) fn voice_suffix(program: Option<&str>) -> Option<String> {
+    voice_suffix_chosen(program, None)
+}
+
+/// The suffix text for this program, `None` when there is none to offer: no text, or the program is blacklisted.
+fn suffix_text(program: Option<&str>) -> Option<String> {
     let store = Store::from_env().ok()?;
     if let Ok(list) = store.get(&VOICE_SUFFIX_BLACKLIST) {
         if suffix_override::blacklisted(&list.value, program) {
             return None;
         }
     }
-    let setting_on = store.get(&VOICE_SUFFIX_ENABLED).ok()?.value == "on";
-    let overridden = suffix_override::read_override(suffix_override::override_path().as_deref());
-    if !suffix_override::effective(setting_on, overridden) {
-        return None;
-    }
     let suffix = store.get(&VOICE_SUFFIX_TEXT).ok()?.value;
     (!suffix.is_empty()).then_some(suffix)
 }
 
+/// Whether the suffix is on when nothing was chosen for this sentence.
+fn suffix_on() -> bool {
+    let Ok(store) = Store::from_env() else { return false };
+    let Ok(setting) = store.get(&VOICE_SUFFIX_ENABLED) else { return false };
+    let overridden = suffix_override::read_override(suffix_override::override_path().as_deref());
+    suffix_override::effective(setting.value == "on", overridden)
+}
+
+/// [`voice_suffix`], with what was chosen on the choice card for this sentence (decision 0090).
+fn voice_suffix_chosen(program: Option<&str>, chosen: Option<bool>) -> Option<String> {
+    if !chosen.unwrap_or_else(suffix_on) {
+        return None;
+    }
+    suffix_text(program)
+}
+
+/// The switches the choice card offers after its commit button (decision 0090): each only when its setting shows it and it can actually happen.
+fn commit_options(choice: &SpeechChoice, program: Option<&str>) -> Vec<CommitOption> {
+    let Ok(store) = Store::from_env() else { return Vec::new() };
+    let shown = |setting| store.get(setting).is_ok_and(|v| v.value == "on");
+    let mut options = Vec::new();
+    if shown(&VOICE_COMMIT_OPTION_SUFFIX) && suffix_text(program).is_some() {
+        options.push(CommitOption { kind: CommitOptionKind::Suffix as i32, on: suffix_on() });
+    }
+    let on = !choice.translate.is_empty();
+    if shown(&VOICE_COMMIT_OPTION_TRANSLATE) && choice.can_translate && (on || first_translate_direction().is_some()) {
+        options.push(CommitOption { kind: CommitOptionKind::Translate as i32, on });
+    }
+    options
+}
+
 /// The voice suffix as the last hook of the frontend chain (decision 0064). It appends `（suffix）` unless the text is blank, the suffix is off, or the program is blacklisted ([`voice_suffix`]).
 /// It must stay last: any hook before it must not see the suffix as text, which [`Chain::new`] enforces.
-struct SuffixHook;
+struct SuffixHook {
+    chosen: Option<bool>,
+}
 
 impl Hook for SuffixHook {
     fn name(&self) -> &'static str {
@@ -108,7 +142,7 @@ impl Hook for SuffixHook {
         if ctx.text.trim().is_empty() {
             return Intent::Skip;
         }
-        match voice_suffix(ctx.program) {
+        match voice_suffix_chosen(ctx.program, self.chosen) {
             Some(suffix) => Intent::Append(format!("（{suffix}）")),
             None => Intent::Skip,
         }
@@ -365,6 +399,9 @@ struct Inner {
     choice: RefCell<Option<SpeechChoice>>,
     /// The sentence the user put together on the choice card (decision 0088); empty when none. Confirming the highlighted item commits it instead.
     composed: RefCell<String>,
+    /// Switches set on the choice card and not yet confirmed (for Enter), and the suffix switch of the confirmed sentence, until its final result (decision 0090).
+    composed_picks: Cell<OptionPicks>,
+    confirmed_suffix: Cell<Option<bool>>,
     /// The largest `choice_id` seen in this session; smaller ones are old choices and are ignored.
     last_choice_id: Cell<u64>,
     /// CONFIRM has been sent; waiting for the Gateway to push `SpeechFinal`; keys are only swallowed in the meantime.
@@ -416,9 +453,9 @@ impl VoiceController {
                         }
                     }
                 },
-                move |index, text| {
+                move |index, text, picks| {
                     if let Some(inner) = on_pick.upgrade() {
-                        inner.choice_input(index, text);
+                        inner.choice_input(index, text, picks);
                     }
                 },
                 move |index| {
@@ -447,6 +484,8 @@ impl VoiceController {
                 record: RefCell::new(Vec::new()),
                 choice: RefCell::new(None),
                 composed: RefCell::new(String::new()),
+                composed_picks: Cell::new(OptionPicks::default()),
+                confirmed_suffix: Cell::new(None),
                 last_choice_id: Cell::new(0),
                 choice_pending: Cell::new(false),
                 lane_pending: Cell::new(false),
@@ -848,6 +887,7 @@ impl Inner {
         }
         // The engine preference is re-read on every press; if the setting changes, the next press uses it.
         let engines = read_speech_engine_preference();
+        self.confirmed_suffix.set(None); // whatever an earlier card chose does not carry over
         // The translation direction is a setting too (decision 0066): read on every press, so a change on the toolbar affects only the next press; empty is off.
         let translate = read_translate_direction();
         let kind = self.host.field_kind();
@@ -1009,8 +1049,8 @@ impl Inner {
 
     /// The text to commit for a final result: the frontend segment of the inline chain (decision 0064). Today that is the voice suffix alone, as the last hook.
     /// A hook the chain had to ignore (late, panicked) is logged by name; the text is never logged. Annotations have no display yet and are dropped.
-    fn finish_text(&self, text: &str) -> String {
-        let hook = SuffixHook;
+    fn finish_text(&self, text: &str, suffix: Option<bool>) -> String {
+        let hook = SuffixHook { chosen: suffix };
         let chain = Chain::new(vec![&hook]).expect("the suffix hook is the only one and is last");
         let sensitive = self.host.field_kind() == InputFieldKind::Sensitive;
         let report = chain.run(text, "", self.host.program().as_deref(), sensitive);
@@ -1083,6 +1123,7 @@ impl Inner {
                 }
             }
             Event::FinalResult(result) => {
+                let suffix = self.confirmed_suffix.take();
                 self.clear_choice(); // the choice result has been given (SpeechFinal); the choice card ends here
                 let last_draft = std::mem::take(&mut *self.draft.borrow_mut());
                 if !self.pinyin_composing() {
@@ -1094,7 +1135,7 @@ impl Inner {
                 } else {
                     // The frontend segment of the inline chain (ADR 0064): the voice suffix is its last hook. The ledger records the text as committed, suffix included (ADR 0062).
                     self.reach(Stage::Finalizing);
-                    let text = self.finish_text(&result.text);
+                    let text = self.finish_text(&result.text, suffix);
                     commit_text(&self.session, CommitKind::Voice, self.host.field_kind(), &text, |text| self.host.commit(text));
                     self.reach(Stage::Committed);
                     self.watch_commit(result.decision_seq);
@@ -1184,6 +1225,7 @@ impl Inner {
         };
         // The choice card replaces the lane view: when it is open, only the choice card is given.
         if let Some(choice) = &*self.choice.borrow() {
+            content.options = commit_options(choice, self.host.program().as_deref());
             content.choice = Some(choice.clone());
             content.record = self.record.borrow().clone();
         } else if self.multi_lanes() {
@@ -1231,6 +1273,7 @@ impl Inner {
         }
         if choice.choice_id != self.last_choice_id.get() {
             self.composed.borrow_mut().clear();
+            self.composed_picks.set(OptionPicks::default());
         }
         self.last_choice_id.set(choice.choice_id);
         *self.choice.borrow_mut() = Some(choice.clone());
@@ -1256,7 +1299,7 @@ impl Inner {
         match key.kind {
             ChoiceKeyKind::Digit => {
                 if key.digit >= 1 && key.digit as u32 <= count {
-                    self.confirm_choice(key.digit as u32 - 1, String::new());
+                    self.confirm_choice(key.digit as u32 - 1, String::new(), OptionPicks::default());
                 }
             }
             ChoiceKeyKind::Next => {
@@ -1271,7 +1314,7 @@ impl Inner {
             }
             ChoiceKeyKind::Confirm => {
                 let composed = self.composed.borrow().clone();
-                self.confirm_choice(highlight, composed);
+                self.confirm_choice(highlight, composed, self.composed_picks.get());
             }
             ChoiceKeyKind::Cancel => {
                 self.cancel();
@@ -1285,17 +1328,13 @@ impl Inner {
         if self.choice.borrow().is_none() || self.choice_pending.get() {
             return;
         }
-        self.confirm_choice(index, String::new());
+        self.confirm_choice(index, String::new(), OptionPicks::default());
     }
 
     /// Mouse input on a choice card with forks (decision 0088): `Some(index)` confirms, `None` only remembers the sentence and stops the countdown.
-    fn choice_input(&self, index: Option<u32>, text: String) {
+    fn choice_input(&self, index: Option<u32>, text: String, picks: OptionPicks) {
         if let Some(index) = index {
-            if text.is_empty() {
-                self.pick_choice(index);
-            } else {
-                self.confirm_choice(index, text);
-            }
+            self.confirm_choice(index, text, picks);
             return;
         }
         let (highlight, counting) = match &*self.choice.borrow() {
@@ -1303,6 +1342,7 @@ impl Inner {
             _ => return,
         };
         *self.composed.borrow_mut() = text;
+        self.composed_picks.set(picks);
         if counting {
             self.stop_countdown(highlight);
         }
@@ -1344,6 +1384,7 @@ impl Inner {
         }
         // Another item was asked for, so the sentence put together on the earlier one no longer applies.
         self.composed.borrow_mut().clear();
+        self.composed_picks.set(OptionPicks::default());
         self.stop_countdown(index);
     }
 
@@ -1359,16 +1400,24 @@ impl Inner {
         }
     }
 
-    fn confirm_choice(&self, index: u32, text: String) {
+    fn confirm_choice(&self, index: u32, text: String, picks: OptionPicks) {
         match self.choice_len() {
             Some(len) if !self.choice_pending.get() && index < len => {}
             _ => return,
         }
         self.choice_pending.set(true);
-        let sent = if text.is_empty() {
+        // The wire value for translation: absent keeps the utterance's own direction (decision 0090).
+        let current = self.choice.borrow().as_ref().map(|choice| choice.translate.clone()).unwrap_or_default();
+        let translate = match picks.translate {
+            Some(true) if current.is_empty() => first_translate_direction(),
+            Some(false) if !current.is_empty() => Some(String::new()),
+            _ => None,
+        };
+        self.confirmed_suffix.set(picks.suffix);
+        let sent = if text.is_empty() && translate.is_none() {
             self.send_choose(ChooseAction::Confirm, index)
         } else {
-            self.send(|choice_id| self.session.client().speech_confirm_text(&self.session.id(), choice_id, index, text))
+            self.send(|choice_id| self.session.client().speech_confirm_text(&self.session.id(), choice_id, index, text, translate))
         };
         if sent {
             return; // the Gateway will push SpeechFinal afterwards, which ends it

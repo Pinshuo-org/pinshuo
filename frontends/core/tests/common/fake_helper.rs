@@ -213,17 +213,23 @@ impl State {
 
     /// Pushes a `ChoicePicked` on the current stream (simulates a mouse click on item `index` of the choice card). `scene_seq` is the Scene seq. Returns whether there is a stream to push to.
     pub fn push_choice_picked(&self, scene_seq: u64, index: u32) -> bool {
-        self.push(HelperBody::ChoicePicked(ChoicePicked { scene_seq, index, text: String::new() }))
+        self.push(HelperBody::ChoicePicked(ChoicePicked { scene_seq, index, text: String::new(), suffix: None, translate: None }))
     }
 
     /// A click on "commit" with a sentence put together from several items.
     pub fn push_choice_picked_text(&self, scene_seq: u64, index: u32, text: &str) -> bool {
-        self.push(HelperBody::ChoicePicked(ChoicePicked { scene_seq, index, text: text.to_string() }))
+        self.push(HelperBody::ChoicePicked(ChoicePicked { scene_seq, index, text: text.to_string(), suffix: None, translate: None }))
     }
 
     /// A sentence being put together, not yet confirmed.
+    /// Pushes any message, for the fields the shorthands leave out.
+    #[allow(dead_code)]
+    pub fn push_message(&self, message: HelperBody) -> bool {
+        self.push(message)
+    }
+
     pub fn push_choice_composed(&self, scene_seq: u64, text: &str) -> bool {
-        self.push(HelperBody::ChoiceComposed(ChoiceComposed { scene_seq, text: text.to_string() }))
+        self.push(HelperBody::ChoiceComposed(ChoiceComposed { scene_seq, text: text.to_string(), suffix: None, translate: None }))
     }
 
     /// Pushes a `CandidatePicked` on the current stream (simulates a mouse click on a row of the candidate page). Returns whether there is a stream to push to.

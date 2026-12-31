@@ -332,7 +332,7 @@ impl DictationController {
                         }
                     }
                 },
-                |_, _| {}, // there is no choice card: every sentence is decided at once
+                |_, _, _| {}, // there is no choice card: every sentence is decided at once
                 move |index| {
                     if let Some(inner) = on_lane.upgrade() {
                         inner.pick_lane(index);

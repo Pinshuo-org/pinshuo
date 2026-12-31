@@ -22,10 +22,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pinshuo_proto::client::{EngineRecord, LaneState, SpeechChoice, SpeechLane, SpeechPhase};
-use pinshuo_proto::ui::{DictationState, DisplayFailure, DisplayState, ExitStyle, Scene, VoiceChoice, VoiceLane, VoiceOutcome, VoicePanel};
+use pinshuo_proto::ui::{CommitOption, DictationState, DisplayFailure, DisplayState, ExitStyle, Scene, VoiceChoice, VoiceLane, VoiceOutcome, VoicePanel};
 
 use crate::host::TimerHandle;
-use crate::ui_client::{UiClient, UiHandlers, SCENE_RESULT_TIMEOUT};
+use crate::ui_client::{OptionPicks, UiClient, UiHandlers, SCENE_RESULT_TIMEOUT};
 use crate::voice::VoiceHost;
 
 /// The silence countdown of continuous recording (decision 0079). The panel is told what is left when it is drawn and counts down by itself.
@@ -48,6 +48,8 @@ pub struct VoiceViewContent {
     /// Multi-engine (decision 0007): `lanes` is present only when there are at least two lanes; `choice` being set draws the choice card. When both are empty it is a single-engine panel.
     pub lanes: Vec<SpeechLane>,
     pub choice: Option<SpeechChoice>,
+    /// Switches offered after the commit button of the choice card (decision 0090).
+    pub options: Vec<CommitOption>,
     /// Selection-rate bar: the number of times each engine was picked in the last 90 days (both the lane view and the choice card carry it); empty means the UI does not draw this bar.
     pub record: Vec<EngineRecord>,
     /// Continuous recording (decision 0078): the state the panel shows; `Unspecified` for hold to speak.
@@ -66,6 +68,7 @@ impl Default for VoiceViewContent {
             text: String::new(),
             lanes: Vec::new(),
             choice: None,
+            options: Vec::new(),
             record: Vec::new(),
             dictation: DictationState::Unspecified,
             idle: None,
@@ -95,7 +98,7 @@ struct Shared {
     host: Rc<dyn VoiceHost>,
     ui: Option<Arc<UiClient>>,
     cancel_requested: Box<dyn Fn()>,
-    choice_input: Box<dyn Fn(Option<u32>, String)>,
+    choice_input: Box<dyn Fn(Option<u32>, String, OptionPicks)>,
     lane_picked: Box<dyn Fn(u32)>,
     state: RefCell<State>,
 }
@@ -114,7 +117,7 @@ impl VoiceView {
         host: Rc<dyn VoiceHost>,
         ui: Option<Arc<UiClient>>,
         cancel_requested: impl Fn() + 'static,
-        choice_input: impl Fn(Option<u32>, String) + 'static,
+        choice_input: impl Fn(Option<u32>, String, OptionPicks) + 'static,
         lane_picked: impl Fn(u32) + 'static,
     ) -> VoiceView {
         VoiceView {
@@ -277,14 +280,14 @@ impl Shared {
                     (shared.cancel_requested)();
                 }
             })),
-            choice_picked: Some(Box::new(move |scene_seq, index, text| {
+            choice_picked: Some(Box::new(move |scene_seq, index, text, picks| {
                 if let Some(shared) = on_pick.upgrade() {
-                    shared.on_choice_input(scene_seq, Some(index), text);
+                    shared.on_choice_input(scene_seq, Some(index), text, picks);
                 }
             })),
-            choice_composed: Some(Box::new(move |scene_seq, text| {
+            choice_composed: Some(Box::new(move |scene_seq, text, picks| {
                 if let Some(shared) = on_compose.upgrade() {
-                    shared.on_choice_input(scene_seq, None, text);
+                    shared.on_choice_input(scene_seq, None, text, picks);
                 }
             })),
             lane_picked: Some(Box::new(move |scene_seq, index| {
@@ -338,6 +341,7 @@ impl Shared {
                 countdown_total_ms: choice.countdown_total_ms,
                 auto_index: choice.auto_index,
                 differences: choice.differences,
+                options: content.options.clone(),
             });
         }
         Scene { voice: Some(panel), ..Default::default() }
@@ -468,11 +472,11 @@ impl Shared {
         self.fall_back();
     }
 
-    fn on_choice_input(&self, scene_seq: u64, index: Option<u32>, text: String) {
+    fn on_choice_input(&self, scene_seq: u64, index: Option<u32>, text: String, picks: OptionPicks) {
         if scene_seq == 0 || !self.state.borrow().choice_scenes.contains(&scene_seq) {
             return;
         }
-        (self.choice_input)(index, text);
+        (self.choice_input)(index, text, picks);
     }
 
     fn on_lane_picked(&self, scene_seq: u64, index: u32) {
