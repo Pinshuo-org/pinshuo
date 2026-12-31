@@ -95,6 +95,7 @@ pub mod qobject {
         #[qproperty(i32, voice_position, cxx_name = "voicePosition")]
         #[qproperty(QString, fork_frame, cxx_name = "forkFrame")]
         #[qproperty(QString, fork_frame_color, cxx_name = "forkFrameColor")]
+        #[qproperty(bool, fork_homophone, cxx_name = "forkHomophone")]
         #[qproperty(QString, voice_screens, cxx_name = "voiceScreens")]
         #[qproperty(bool, list_screens, cxx_name = "listScreens")]
         #[qproperty(QString, snapshot_dir, cxx_name = "snapshotDir")]
@@ -210,6 +211,7 @@ pub struct UiBridgeRust {
     voice_position: i32,
     fork_frame: QString,
     fork_frame_color: QString,
+    fork_homophone: bool,
     voice_screens: QString,
     list_screens: bool,
     snapshot_dir: QString,
@@ -386,6 +388,10 @@ impl qobject::UiBridge {
         let color = settings::fork_frame_word(dir.as_deref(), "voice-fork-frame-color", &settings::FORK_FRAME_COLORS);
         if self.fork_frame_color().to_string() != color {
             self.as_mut().set_fork_frame_color(QString::from(color.as_str()));
+        }
+        let homophone = settings::fork_homophone(dir.as_deref());
+        if *self.fork_homophone() != homophone {
+            self.as_mut().set_fork_homophone(homophone);
         }
         if self.voice_screens().to_string() != screens {
             self.as_mut().set_voice_screens(QString::from(screens.as_str()));

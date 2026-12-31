@@ -617,6 +617,11 @@ async fn very_long_speech_keeps_the_lanes_apart_large() {
     very_long_speech("large").await;
 }
 
+#[tokio::test]
+async fn very_long_speech_keeps_the_lanes_apart_xlarge() {
+    very_long_speech("xlarge").await;
+}
+
 /// One lane is ready, one failed (unavailable), the rest as usual.
 #[tokio::test]
 async fn one_lane_ready_and_one_failed() {

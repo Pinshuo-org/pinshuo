@@ -20,6 +20,7 @@ Item {
     property string frameStyle: "blink"       // Settings `voice-fork-frame`: blink, slow, fast, steady or off
     property string frameColor: "yellow"      // Settings `voice-fork-frame-color`; yellow and green are the theme's
     readonly property color frameInk: ({ green: good, blue: "#4da3ff", red: "#ff5f57", white: paper })[frameColor] || warn
+    property bool homophones: false           // Settings `voice-fork-homophone`: a click on a homophone picks it at the other unpicked places too
     property int minReadings: 1               // Rows kept free, so the panel does not jump while forks appear and go
     property bool reserve: false              // Keep the room for the columns even before there is any
     readonly property int maxShown: 5         // Readings per column; the rest are only in the row list
@@ -373,6 +374,39 @@ Item {
         for (var h = 0; h < forks.length; ++h) if (forks[h].link === forks[f].link) fly(h)
         Qt.callLater(chain.requestPaint)
         return true
+    }
+    // The sounds reading `r` of `fork` shares with another spelling: the character positions where the two differ
+    function confused(fork, r) {
+        var out = {}
+        for (var i = 0; r.s && i < fork.r.length; ++i) {
+            var o = fork.r[i]
+            if (o.t === r.t || !o.s || o.s.join(" ") !== r.s.join(" ")) continue
+            var a = Array.from(r.t), b = Array.from(o.t)
+            for (var k = 0; k < a.length; ++k) if (a[k] !== b[k]) out[k] = true
+        }
+        return out
+    }
+    // A click on a homophone (她 rather than 他): every other fork not picked yet that is torn between spellings of the same sound takes the same
+    // character. Forks already picked stay as they are, and so does one where not exactly one reading fits.
+    function pickHomophones(f, i) {
+        if (!homophones || !forks[f]) return
+        var from = forks[f].r[i], want = {}, chars = Array.from(from.t)
+        for (var k in confused(forks[f], from)) want[from.s[k]] = chars[k]
+        var p = picks.slice(), t = touched.slice(), h = handPicked.slice(), moved = []
+        for (var g = 0; g < forks.length; ++g) {
+            if (t[g]) continue
+            var fits = []
+            for (var j = 0; j < forks[g].r.length; ++j) {
+                var r = forks[g].r[j], at = Object.keys(confused(forks[g], r)), word = Array.from(r.t)
+                if (at.length && at.every(function (n) { return want[r.s[n]] === word[n] })) fits.push(j)
+            }
+            if (fits.length !== 1) continue
+            for (var l = 0; l < forks.length; ++l) if (forks[l].link === forks[g].link) { p[l] = fits[0]; t[l] = true; h[l] = true; moved.push(l) }
+        }
+        if (!moved.length) return
+        picks = p; touched = t; handPicked = h
+        for (var m = 0; m < moved.length; ++m) fly(moved[m])
+        Qt.callLater(chain.requestPaint)
     }
     // The picked word leaves its column and lands on its place in the sentence
     function fly(f) {
@@ -960,6 +994,8 @@ Item {
             if (commit && first) view.commitDefaults()
             else if (commit) view.committed(view.sentence)
             else if (swept) {
+                var n = dragged ? null : view.nodeAt(e.x, e.y)     // A plain click, not a sweep
+                if (n) view.pickHomophones(n.fork, n.readingIndex)
                 view.composed(view.sentence)
                 if (view.chained) view.moveCam(view.maxCam, true)
             }

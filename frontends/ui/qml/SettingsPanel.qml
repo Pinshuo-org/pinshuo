@@ -1494,7 +1494,7 @@ Window {
                 Rectangle {
                     id: stage
                     visible: ch.entry.preview === "voice-size"
-                    readonly property var dims: [{ w: 230, h: 34 }, { w: 300, h: 104 }, { w: 340, h: 132 }]
+                    readonly property var dims: [{ w: 230, h: 34 }, { w: 300, h: 104 }, { w: 340, h: 132 }, { w: 460, h: 132 }]
                     readonly property string sample: "今天下午三点开会，记得把设置面板的设计稿发给我，另外帮我订一张明天去上海的高铁票，最好是早上九点以前到，再提醒我带上身份证和笔记本电脑的充电器，晚上回来之前别忘了取快递。"
                     width: body.width
                     height: 172
@@ -1509,7 +1509,7 @@ Window {
                         anchors.horizontalCenter: parent.horizontalCenter
                         anchors.bottom: parent.bottom
                         anchors.bottomMargin: 18
-                        width: stage.dims[ch.pidx].w
+                        width: Math.min(stage.dims[ch.pidx].w, stage.width - 24)
                         height: stage.dims[ch.pidx].h
                         radius: ch.pidx === 0 ? pill.height / 2 : 14
                         color: win.ink
@@ -1529,7 +1529,7 @@ Window {
                             font.pixelSize: 13
                             lineHeight: 1.2
                             wrapMode: Text.Wrap
-                            maximumLineCount: [1, 3, 6][ch.pidx]
+                            maximumLineCount: [1, 3, 6, 6][ch.pidx]
                             elide: ch.pidx === 0 ? Text.ElideLeft : Text.ElideRight
                             Behavior on x { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
                             Behavior on y { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }

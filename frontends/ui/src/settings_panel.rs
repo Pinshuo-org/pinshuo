@@ -566,7 +566,7 @@ const CONTINUOUS_GROUP_NOTE: &str = "不单独选时，和上面的「识别引�
 
 const ENGINE_GROUP_NOTE: &str = "只用打开的引擎识别，至少留一个。Gateway 配置里没列出的引擎，打开了也不会出现；连不上 Gateway 时先显示常见的几个。";
 
-const SIZE_CHOICES: [(&str, &str); 3] =[("small", "小"), ("medium", "中"), ("large", "大")];
+const SIZE_CHOICES: [(&str, &str); 4] = [("small", "小"), ("medium", "中"), ("large", "大"), ("xlarge", "超大")];
 const POSITION_CHOICES: [(&str, &str); 3] = [("upper-middle", "中上"), ("middle", "居中"), ("lower-middle", "中下")];
 /// Candidate window styles: the first item is the default. Values match those recognized by `frontends/core/src/candidate_ui.rs`.
 const CANDIDATE_UI_CHOICES: [(&str, &str); 2] = [("custom", "拼说自己的"), ("system", "系统自带")];
@@ -699,8 +699,8 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
         "面板大小",
         Control::Choice,
         "PINSHUO_VOICE_SIZE",
-        "小是单行胶囊，中和大会在出字时展开成卡片，识别文字在下面自动换行。",
-        "语音 面板 浮窗 胶囊 大小 小 中 大 voice size capsule",
+        "小是单行胶囊，中和大会在出字时展开成卡片，识别文字在下面自动换行。超大的卡片宽度是屏幕的 70%。",
+        "语音 面板 浮窗 胶囊 大小 小 中 大 超大 voice size capsule",
     );
     voice_size.preview = "voice-size";
     voice_size.choices = choices(&SIZE_CHOICES);
@@ -897,6 +897,15 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
         "语音 分歧 分歧点 甬道 框 颜色 黄 绿 蓝 红 白 fork lane frame color",
     );
     fork_frame_color.choices = choices(&settings::FORK_FRAME_COLORS);
+
+    let fork_homophone = entry(
+        "fork_homophone",
+        "同音字连选",
+        Control::Switch,
+        "",
+        "在分歧视图里点一个同音字（如「她」），别处还没选过、同样在这几个同音字之间分歧的地方会一起选上它；已经选过的不改。只在鼠标单击时生效，划选和方向键仍逐个选。默认关闭，下次说话时生效。",
+        "语音 分歧 分歧点 同音字 连选 批量 全选 选择卡 他她它 homophone fork pick",
+    );
 
     let mut candidate_ui = entry(
         "candidate_ui",
@@ -1487,7 +1496,7 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
                 hotwords_group,
                 terms_group,
                 node_group("merging", "vocab", "词表文件", vec![vocab_dir]),
-                stage_group("selecting", "选择 · Selecting", vec![selecting_info, sound_fork, fork_frame, fork_frame_color]),
+                stage_group("selecting", "选择 · Selecting", vec![selecting_info, fork_homophone, sound_fork, fork_frame, fork_frame_color]),
                 node_group("selecting", "decision-log", "决策导出", vec![tap_decision_log]),
                 node_group("selecting", "eval-corpus", "评测语料", vec![tap_eval_corpus]),
                 stage_group("finalizing", "定稿 · Finalizing", vec![finalizing_info]),
@@ -1980,7 +1989,7 @@ impl Model {
             "size" => {
                 let from_env = self.env_var("PINSHUO_VOICE_SIZE").and_then(settings::size_index).is_some();
                 let index = settings::voice_size(self.env_var("PINSHUO_VOICE_SIZE"), base) as usize;
-                (SIZE_CHOICES[index.min(2)].0.to_owned(), from_env)
+                (SIZE_CHOICES[index.min(3)].0.to_owned(), from_env)
             }
             "key_mode" => (settings::choice_word(base, "voice-key-mode", &["hold", "toggle"], "hold"), false),
             "idle_timeout" => (settings::choice_word(base, "voice-idle-timeout", &IDLE_TIMEOUT_CHOICES.map(|(n, _)| n), "30"), false),
@@ -2059,6 +2068,7 @@ impl Model {
             "sound_fork" => (settings::choice_word(base, "voice-sound-fork", &sound::fork_styles().map(|(n, _)| n).collect::<Vec<_>>(), sound::DEFAULT_FORK_STYLE), false),
             "fork_frame" => (settings::fork_frame_word(base, "voice-fork-frame", &settings::FORK_FRAMES), false),
             "fork_frame_color" => (settings::fork_frame_word(base, "voice-fork-frame-color", &settings::FORK_FRAME_COLORS), false),
+            "fork_homophone" => ((if settings::fork_homophone(base) { "on" } else { "off" }).to_owned(), false),
             "sound_volume" => (settings::choice_word(base, "voice-sound-volume", &sound::VOLUMES.map(|(n, _)| n), sound::DEFAULT_VOLUME), false),
             "candidate_ui" => (settings::choice_word(base, settings::CANDIDATE_UI_FILE, &CANDIDATE_UI_CHOICES.map(|(n, _)| n), CANDIDATE_UI_CHOICES[0].0), false),
             "candidate_theme" => (settings::choice_word(base, settings::CARD_THEME_FILE, &theme_ids(self.themes.themes()), theme::THEME_SYSTEM), false),
@@ -2881,6 +2891,7 @@ impl Model {
             }
             "fork_frame" => self.write_file("voice-fork-frame", &format!("{value}\n")),
             "fork_frame_color" => self.write_file("voice-fork-frame-color", &format!("{value}\n")),
+            "fork_homophone" => self.write_file("voice-fork-homophone", &format!("{value}\n")),
             "candidate_ui" => self.write_file(settings::CANDIDATE_UI_FILE, &format!("{value}\n")),
             "candidate_theme" => self.write_file(settings::CARD_THEME_FILE, &format!("{value}\n")),
             "candidate_scheme" => self.write_file(settings::CARD_SCHEME_FILE, &format!("{value}\n")),
@@ -3990,6 +4001,7 @@ mod tests {
             ("sound_style", "voice-sound-style"),
             ("sound_fork", "voice-sound-fork"),
             ("fork_frame", "voice-fork-frame"),
+            ("fork_homophone", "voice-fork-homophone"),
             ("fork_frame_color", "voice-fork-frame-color"),
             ("sound_volume", "voice-sound-volume"),
             ("candidate_ui", "candidate-ui"),
@@ -4017,7 +4029,7 @@ mod tests {
         }
         assert_eq!(m.value("sc_voice_key"), Some(find("voice-key").unwrap().default_value()));
         // The switch file names and values are also in the shared table: the panel writes on/off to voice-sound-start, which the command line accepts.
-        for setting_key in ["voice-sound-start", "voice-sound-done", "voice-suffix-enabled", "toolbar", "pinyin-lexicon", "pinyin-context-rerank", "pinyin-lexicon-correct"] {
+        for setting_key in ["voice-sound-start", "voice-sound-done", "voice-fork-homophone", "voice-suffix-enabled", "toolbar", "pinyin-lexicon", "pinyin-context-rerank", "pinyin-lexicon-correct"] {
             let Kind::Choice { choices, .. } = find(setting_key).unwrap().kind else { panic!() };
             assert_eq!(choices, ["on", "off"], "{setting_key}");
         }
@@ -4077,6 +4089,7 @@ mod tests {
         assert_eq!(size["key"], "size");
         assert_eq!(size["control"], "choice");
         assert_eq!(size["choices"][2], json!({"value": "large", "label": "大"}));
+        assert_eq!(size["choices"][3], json!({"value": "xlarge", "label": "超大"}));
         let engines_at = at("识别引擎");
         assert!(groups[engines_at]["note"].as_str().unwrap().contains("至少留一个"));
         assert_eq!(groups[engines_at]["entries"][0]["control"], "switch");

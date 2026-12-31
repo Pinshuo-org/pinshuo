@@ -413,14 +413,16 @@ Window {
     property real t: 0                          // Seconds; drives the bars
     property real shake: 0
     property real checkProgress: 0
-    readonly property int sizeIdx: Math.max(0, Math.min(2, ui.voiceSize))
+    readonly property int sizeIdx: Math.max(0, Math.min(3, ui.voiceSize))
     // Voice panel position: as chosen in settings (1 upper-middle, 2 middle, 3 lower-middle, 0 = not chosen); if not chosen, use the frontend Appearance fallback position.
     readonly property int voicePlace: ui.voicePosition !== 0 ? ui.voicePosition : ui.fallbackPosition
     readonly property bool big: sizeIdx > 0
-    readonly property real txtPx: [15, 22, 30][sizeIdx]
-    readonly property int maxLines: [1, 3, 6][sizeIdx]
+    readonly property real txtPx: [15, 22, 30, 30][sizeIdx]
+    readonly property int maxLines: [1, 3, 6, 6][sizeIdx]
     readonly property real lineH: Math.round(txtPx * 1.45)
-    readonly property real cardW: Math.min([0, 560, 820][sizeIdx], Math.max(Screen.width, 480) - 64)
+    // Extra large (level 3) is 70% of the screen's width; the other levels are fixed widths that only shrink on a narrow screen.
+    readonly property real xlargeW: Math.round(Screen.width * 0.7)
+    readonly property real cardW: sizeIdx === 3 ? xlargeW : Math.min([0, 560, 820][sizeIdx], Math.max(Screen.width, 480) - 64)
     readonly property real cardPad: 24
     readonly property real headH: 52
     readonly property real cardFoot: 22
@@ -1549,18 +1551,18 @@ Window {
     readonly property bool counting: multiShown && choiceData !== null && choiceData.cdTotal > 0
 
     // ---- Sizes (per tier, Taijie's numbers) ----
-    readonly property real laneTxtPx: [16, 22, 28][sizeIdx]
-    readonly property real laneNamePx: [13, 15, 17][sizeIdx]
-    readonly property real laneBadgePx: [12, 13, 14][sizeIdx]
-    readonly property real laneLeftW: choiceHasMerged ? [96, 112, 128][sizeIdx] : [72, 84, 96][sizeIdx]
-    readonly property real laneLeftH: [38, 44, 50][sizeIdx]
-    readonly property real recordH: [44, 47, 50][sizeIdx]
+    readonly property real laneTxtPx: [16, 22, 28, 28][sizeIdx]
+    readonly property real laneNamePx: [13, 15, 17, 17][sizeIdx]
+    readonly property real laneBadgePx: [12, 13, 14, 14][sizeIdx]
+    readonly property real laneLeftW: choiceHasMerged ? [96, 112, 128, 128][sizeIdx] : [72, 84, 96, 96][sizeIdx]
+    readonly property real laneLeftH: [38, 44, 50, 50][sizeIdx]
+    readonly property real recordH: [44, 47, 50, 50][sizeIdx]
     readonly property real recordBlockH: (recordList.length > 0 && !compact) ? recordH + laneGap : 0
     readonly property real laneGap: 8
     readonly property real laneLineH: Math.round(laneTxtPx * 1.4)
-    readonly property int laneMaxLines: laneList.length >= 4 ? 2 : [2, 3, 3][sizeIdx]
-    readonly property real baseCardW: Math.min([580, 700, 820][sizeIdx], Math.max(Screen.width, 480) - 64)
-    readonly property real maxCardW: Math.max(baseCardW, Math.min(Math.round(Screen.width * 0.7), 1800))
+    readonly property int laneMaxLines: laneList.length >= 4 ? 2 : [2, 3, 3, 3][sizeIdx]
+    readonly property real baseCardW: sizeIdx === 3 ? xlargeW : Math.min([580, 700, 820][sizeIdx], Math.max(Screen.width, 480) - 64)
+    readonly property real maxCardW: sizeIdx === 3 ? xlargeW : Math.max(baseCardW, Math.min(Math.round(Screen.width * 0.7), 1800))
     readonly property bool choiceHasMerged: {
         if (!choiceOn) return false
         for (var i = 0; i < choiceData.rows.length; ++i) if (choiceData.rows[i].ids.length > 1) return true
@@ -2534,6 +2536,7 @@ Window {
             entrance: !root.sawLive
             frameStyle: ui.forkFrame
             frameColor: ui.forkFrameColor
+            homophones: ui.forkHomophone
             x: root.cardPad
             y: root.headH + root.recordBlockH
             width: root.baseCardW - 2 * root.cardPad

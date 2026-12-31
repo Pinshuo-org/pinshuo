@@ -237,7 +237,14 @@ pub fn voice_scene_takes_clicks(scene: &Scene) -> bool {
     scene.voice.as_ref().is_some_and(|v| v.choice.is_some() || v.lanes.len() >= 2)
 }
 
-/// One piece of the fork view: a string read the same by all, or `{r: [{t, names, colors}], of, link}`. `ids` gives the engines of a row.
+/// The toneless reading of each character of `text`, the character itself where it has none. The fork view takes two readings that sound the same
+/// and are written differently as homophones.
+fn sounds(text: &str) -> Vec<String> {
+    use pinyin::ToPinyin;
+    text.chars().map(|c| c.to_pinyin().map_or_else(|| c.to_lowercase().to_string(), |p| p.plain().to_owned())).collect()
+}
+
+/// One piece of the fork view: a string read the same by all, or `{r: [{t, s, names, colors}], of, link}`. `ids` gives the engines of a row.
 fn piece_json<'a>(piece: &diff::Piece, ids: impl Fn(usize) -> &'a [String]) -> Value {
     match piece {
         diff::Piece::Same(text) => json!(text),
@@ -249,6 +256,7 @@ fn piece_json<'a>(piece: &diff::Piece, ids: impl Fn(usize) -> &'a [String]) -> V
                     let ids: Vec<&String> = rows.iter().flat_map(|&r| ids(r).iter()).collect();
                     json!({
                         "t": text,
+                        "s": sounds(text),
                         "names": ids.iter().map(|id| engines::describe(id).0).collect::<Vec<_>>(),
                         "colors": ids.iter().map(|id| engines::describe(id).1).collect::<Vec<_>>(),
                     })
@@ -466,6 +474,12 @@ pub fn notice_text(status: &CapabilityStatus) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fork_readings_carry_their_toneless_sounds() {
+        assert_eq!(super::sounds("她们A"), ["ta", "men", "a"]);
+        assert_eq!(super::sounds("他"), super::sounds("她"));
+    }
+
     use super::*;
     use pinshuo_proto::client::{CandidatePage, SpeechPhase};
     use pinshuo_proto::ui::{CandidateCard, Notice, VoiceOutcome, VoicePanel};

@@ -5,9 +5,10 @@
 //!
 //! | File (`~/.config/pinshuo/`) | Environment variable | Content |
 //! | --- | --- | --- |
-//! | `voice-size` | `PINSHUO_VOICE_SIZE` | `small` (default), `medium`, `large` |
+//! | `voice-size` | `PINSHUO_VOICE_SIZE` | `small` (default), `medium`, `large`, `xlarge` (70% of the screen width) |
 //! | `voice-fork-frame` | — | Frame around the fork column under the pointer: `blink` (default), `slow`, `fast`, `steady`, `off` |
 //! | `voice-fork-frame-color` | — | `yellow` (default), `green`, `blue`, `red`, `white` |
+//! | `voice-fork-homophone` | — | `off` (default), `on`: a click on a homophone reading in the fork view also picks it at the other unpicked places |
 //! | `voice-position` | `PINSHUO_VOICE_POSITION` | `upper-middle` (default, 12% of the screen height from the top), `middle`, `lower-middle` |
 //! | `voice-screen` | `PINSHUO_VOICE_SCREENS` | Screen preference: comma-separated. A number is the screen's position (from 1, see `--list-screens`); anything else is an output name. The first one that is connected is used |
 //! | `voice-suffix-enabled`, `voice-suffix-text` | — | Off and empty by default. When the switch is `on` and the single-line text is not empty, the frontend appends the text in full-width parentheses `（text）` when the final speech lands on screen |
@@ -85,12 +86,18 @@ pub fn fork_frame_word(base: Option<&Path>, name: &str, choices: &[(&str, &str)]
     choice_word(base, name, &choices.iter().map(|c| c.0).collect::<Vec<_>>(), choices[0].0)
 }
 
-/// Level for a size name: 0 small, 1 medium, 2 large; unrecognized gives None.
+/// `voice-fork-homophone`: off unless the file says `on`.
+pub fn fork_homophone(base: Option<&Path>) -> bool {
+    choice_word(base, "voice-fork-homophone", &["off", "on"], "off") == "on"
+}
+
+/// Level for a size name: 0 small, 1 medium, 2 large, 3 extra large; unrecognized gives None.
 pub fn size_index(name: &str) -> Option<i32> {
     match name.trim().to_ascii_lowercase().as_str() {
         "small" | "0" => Some(0),
         "medium" | "mid" | "1" => Some(1),
         "large" | "big" | "2" => Some(2),
+        "xlarge" | "3" => Some(3),
         _ => None,
     }
 }
@@ -279,6 +286,7 @@ mod tests {
     fn size_names_and_defaults() {
         assert_eq!(size_index(" Medium "), Some(1));
         assert_eq!(size_index("LARGE"), Some(2));
+        assert_eq!(size_index("xlarge"), Some(3));
         assert_eq!(size_index("garbage"), None);
         assert_eq!(voice_size(None, None), 0);
     }
