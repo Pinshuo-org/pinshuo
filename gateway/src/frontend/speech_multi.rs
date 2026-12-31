@@ -114,6 +114,14 @@ pub(crate) struct Choice {
     pub deadline: Option<Instant>,
     /// The moment the choice card appeared. The exported decision event (decision 0049) uses it to work out how long the person considered.
     pub shown_at: Instant,
+    /// The translation direction of the utterance, and whether the Gateway would translate a confirmed text (decision 0090): what the card says about it.
+    pub translate: String,
+    pub can_translate: bool,
+}
+
+/// Whether a confirmed text asked to be translated would be (decision 0090). The direction only has to be a valid one.
+fn can_translate(core: &Core) -> bool {
+    core.finalizer.as_ref().is_some_and(|finalizer| finalizer.hook.wants("zh-en"))
 }
 
 /// The most recent choice kept by the Gateway; `SpeechReopenChoice` uses it to reopen the choice card. It holds only text, engine and counts, the same as what the choice card gives the UI.
@@ -987,6 +995,8 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
                 total: total.unwrap_or_default(),
                 deadline: total.map(|total| Instant::now() + total),
                 shown_at: Instant::now(),
+                translate: st.speech.as_ref().map(|seg| seg.translate.clone()).unwrap_or_default(),
+                can_translate: can_translate(core),
             };
             let deadline = choice.deadline;
             let choice_id = choice.id;
@@ -1133,6 +1143,10 @@ pub(crate) async fn choose(
                     last.selected = raw_position(&last.items, &picked);
                 }
             }
+            // Decision 0090: the person switched translation on or off on the card, for this sentence only.
+            if let (Some(sent), Some(seg)) = (request.translate.as_deref(), st.speech.as_mut()) {
+                seg.translate = super::speech::direction_code(sent);
+            }
             emit_and_end(core, session, &mut st, gen, text, decision_seq).await;
             Ok(())
         }
@@ -1260,6 +1274,8 @@ fn choice_event(choice: &Choice, record: Vec<pb::EngineRecord>) -> pb::SpeechCho
         },
         differences: choice.differences,
         record,
+        translate: choice.translate.clone(),
+        can_translate: choice.can_translate,
     }
 }
 
@@ -1316,6 +1332,8 @@ pub(crate) async fn reopen(core: &Arc<Core>, session: &Arc<Session>) -> Result<(
         total: Duration::ZERO,
         deadline: None,
         shown_at: Instant::now(),
+        translate: last.translate,
+        can_translate: can_translate(core),
     };
     let event = choice_event(&choice, last.record);
     st.reopened = Some(choice);
@@ -1371,6 +1389,7 @@ fn choose_reopened(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSta
             };
             // Export (decision 0049): after reopening, a changed choice (or a re-confirmation) records a correction pointing back to this speech's original decision.
             taps::emit(core, &Edge::Rechosen { target, text: &text, engines: &engines });
+            let translate = request.translate.as_deref().map(super::speech::direction_code).unwrap_or(translate);
             // With a finalizer wired the push and the end phase come later, off the lock (decision 0066).
             let Err(fallback) = defer_reopened(core, session, st, text, translate) else {
                 return Ok(());

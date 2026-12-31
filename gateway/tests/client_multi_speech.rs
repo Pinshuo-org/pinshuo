@@ -340,6 +340,7 @@ async fn choose(
             index,
             engine_id: String::new(),
             text: String::new(),
+            translate: None,
         }),
     )
     .await
@@ -394,6 +395,7 @@ async fn pick_lane(
             index: 0,
             engine_id: engine_id.to_string(),
             text: String::new(),
+            translate: None,
         }),
     )
     .await
@@ -1412,6 +1414,7 @@ async fn a_sentence_put_together_from_two_items_credits_each_engine_where_it_was
         index: 0,
         engine_id: String::new(),
         text: "今天天气很坏".to_string(),
+        translate: None,
     };
     let response = rig.client.speech_choose(request).await.expect("transport should succeed").into_inner();
     assert_eq!(response.outcome, Some(speech_choose_response::Outcome::Result(())));
@@ -3346,6 +3349,36 @@ async fn a_cancel_a_close_or_a_lost_stream_during_the_wait_pushes_nothing() {
             cancel(&mut w.rig.client, &other).await;
             w.rig.finish().await;
         }
+    }
+}
+
+#[tokio::test]
+async fn a_confirm_can_switch_translation_off_and_on_for_that_sentence() {
+    // Decision 0090. The gated finalizer wants every utterance, so what it is handed shows the direction that was used.
+    for (pressed, sent) in [(DIRECTION, ""), ("", DIRECTION)] {
+        let gate = GatedFinalizer::open_gate();
+        let dyn_gate: Arc<dyn pinshuo_gateway::VoiceFinalizer> = gate.clone();
+        let differ = vec![("a", speech("今天天气很好"), FakeHealth::Ready), ("b", speech("今天天空很坏"), FakeHealth::Ready)];
+        let mut rig = rig_finalizing(differ, 0, 4000, "off", "off", true, "", Some(dyn_gate)).await;
+        let session = open(&mut rig.client).await;
+        let mut events = subscribe(&mut rig.client, &session).await;
+        speak_translating(&mut rig.client, &session, &[], pressed).await;
+        let choice = events.choice().await;
+        assert_eq!(choice.translate, pressed);
+        assert!(choice.can_translate);
+        let request = SpeechChooseRequest {
+            session_id: session.clone(),
+            choice_id: choice.choice_id,
+            action: ChooseAction::Confirm as i32,
+            index: 0,
+            engine_id: String::new(),
+            text: String::new(),
+            translate: Some(sent.to_string()),
+        };
+        bounded("SpeechChoose", rig.client.speech_choose(request)).await.expect("confirm");
+        events.final_text().await;
+        assert_eq!(gate.directions(), [sent.to_string()]);
+        rig.finish().await;
     }
 }
 

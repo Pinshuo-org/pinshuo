@@ -194,6 +194,7 @@ async fn run(cli: &Cli, path: PathBuf) -> Result<(), String> {
                             index,
                             engine_id: String::new(),
                             text: String::new(),
+                            translate: None,
                         })
                         .await
                         .map_err(|e| e.to_string())?;
@@ -208,6 +209,7 @@ async fn run(cli: &Cli, path: PathBuf) -> Result<(), String> {
                             index,
                             engine_id: String::new(),
                             text: String::new(),
+                            translate: None,
                         })
                         .await
                         .map_err(|e| e.to_string())?;
