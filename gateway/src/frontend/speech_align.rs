@@ -422,17 +422,17 @@ pub(crate) fn wait_for_bits(bits: f64) -> std::time::Duration {
     std::time::Duration::from_millis((seconds * 1000.0).round() as u64)
 }
 
-/// Each engine's vote weight: "times chosen / times appeared" from the choice-rate history (`speech_history`), with prior smoothing, mapped to 0.5..1.5.
+/// Each engine's vote weight: "places won / places" from the choice-rate history (`speech_history`), with prior smoothing, mapped to 0.5..1.5.
 /// With no history (`record` empty, or an engine has no records) it is 1.0, so all engines have equal weight when first installed.
-/// Smoothing: the prior is equivalent to 10 times with half chosen, so with few samples the weight barely moves and is not pushed toward an engine by one or two choices.
+/// Smoothing: the prior is equivalent to 10 places with half won, so with few samples the weight barely moves and is not pushed toward an engine by one or two choices.
 pub(crate) fn weights_from_record(order: &[String], record: &[pb::EngineRecord]) -> Vec<f64> {
     order
         .iter()
         .map(|id| {
             record
                 .iter()
-                .find(|r| &r.engine_id == id && r.picks > 0)
-                .map(|r| 0.5 + (r.won as f64 + 5.0) / (r.picks as f64 + 10.0))
+                .find(|r| &r.engine_id == id && r.places > 0)
+                .map(|r| 0.5 + (r.won as f64 + 5.0) / (r.places as f64 + 10.0))
                 .unwrap_or(1.0)
         })
         .collect()
@@ -564,9 +564,9 @@ mod tests {
         let order: Vec<String> = ["a", "b", "c"].iter().map(|s| s.to_string()).collect();
         assert_eq!(weights_from_record(&order, &[]), [1.0, 1.0, 1.0]);
         let record = vec![
-            pb::EngineRecord { engine_id: "a".into(), picks: 2, won: 2 },
-            pb::EngineRecord { engine_id: "b".into(), picks: 200, won: 40 },
-            pb::EngineRecord { engine_id: "c".into(), picks: 0, won: 0 },
+            pb::EngineRecord { engine_id: "a".into(), places: 2, won: 2 },
+            pb::EngineRecord { engine_id: "b".into(), places: 200, won: 40 },
+            pb::EngineRecord { engine_id: "c".into(), places: 0, won: 0 },
         ];
         let w = weights_from_record(&order, &record);
         assert!(w[0] > 1.0 && w[0] < 1.2, "few samples, the weight barely moves: {}", w[0]);

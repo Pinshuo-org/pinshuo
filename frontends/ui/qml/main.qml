@@ -595,8 +595,19 @@ Window {
     readonly property bool wantVisible: cardShown || voiceShown || noticeShown || multiShown
     onWantVisibleChanged: Qt.callLater(function () { root.mapped = root.wantVisible })
     visible: mapped
-    width: multiShown ? multiW + 2 * vpad : voiceShown ? voiceBoxW + 2 * vpad : (cardShown ? cardMaxW : 360) + 2 * shadowPad
-    height: multiShown ? multiBoxH + 2 * vpad + (noticeShown ? 72 : 0)
+    // While the panel eases to a smaller size the window keeps the old one (once, not frame by frame), so nothing is cut off.
+    property real heldW: 0
+    property real heldH: 0
+    property real lastW: 0
+    property real lastH: 0
+    onBaseWChanged: { if ((multiShown || morphing) && !calm) { heldW = Math.max(heldW, lastW); holdRelease.restart() } lastW = baseW }
+    onBaseHChanged: { if ((multiShown || morphing) && !calm) { heldH = Math.max(heldH, lastH); holdRelease.restart() } lastH = baseH }
+    Timer { id: holdRelease; interval: root.dur(360); onTriggered: { root.heldW = 0; root.heldH = 0; root.morphing = false } }
+    property bool morphing: false               // The choice card is shrinking into the result capsule
+    width: Math.max(baseW, heldW)
+    height: Math.max(baseH, heldH)
+    readonly property real baseW: multiShown ? multiW + 2 * vpad : voiceShown ? voiceBoxW + 2 * vpad : (cardShown ? cardMaxW : 360) + 2 * shadowPad
+    readonly property real baseH: multiShown ? multiBoxH + 2 * vpad + (noticeShown ? 72 : 0)
           : voiceShown ? voiceBoxH + 2 * vpad + (noticeShown ? 72 : 0)
           : (cardShown ? cardMaxH + (noticeShown ? 12 : 0) : 0) + (noticeShown ? 60 : 0) + 2 * shadowPad
     color: "transparent"
@@ -1239,8 +1250,32 @@ Window {
         Accessible.role: Accessible.StaticText
         Accessible.name: "语音输入：" + root.stateLabel
 
-        Behavior on width { enabled: root.voiceShown && !root.calm; SpringAnimation { spring: 4.2; damping: 0.36; epsilon: 0.4 } }
-        Behavior on height { enabled: root.voiceShown && !root.calm; NumberAnimation { duration: root.dur(260); easing.type: Easing.OutCubic } }
+        property bool snap: false               // Set while taking over the choice card's size, which must not itself animate
+        // The result capsule starts as the card it replaces and draws in to its own size
+        Text {                                  // What was just committed, gathering up into the result while the capsule closes on it
+            id: echo
+            property real t: 1
+            visible: t < 1
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: parent.height * 0.55 * (1 - t) + (root.headH - height) / 2 * t
+            width: Math.min(implicitWidth, root.baseCardW - 2 * root.cardPad)
+            elide: Text.ElideRight; maximumLineCount: 1
+            textFormat: Text.PlainText
+            color: root.paper
+            font.family: root.pal.family; font.pixelSize: root.laneTxtPx
+            scale: 1 - 0.35 * t
+            opacity: 1 - t
+            NumberAnimation on t { id: echoOut; running: false; from: 0; to: 1; duration: root.dur(340); easing.type: Easing.InCubic }
+        }
+        function takeOver(w, h, sentence) {
+            echo.text = sentence; echoOut.restart()
+            snap = true; width = w; height = h; snap = false
+            width = Qt.binding(function () { return root.capW })
+            height = Qt.binding(function () { return root.capH })
+        }
+
+        Behavior on width { enabled: root.voiceShown && !root.calm && !capsule.snap; SpringAnimation { spring: 4.2; damping: 0.36; epsilon: 0.4 } }
+        Behavior on height { enabled: root.voiceShown && !root.calm && !capsule.snap; NumberAnimation { duration: root.dur(260); easing.type: Easing.OutCubic } }
 
         // Recording dot: two halo rings spread outward; while recognizing it fades and breathes; on success it is replaced by a check mark
         Item {
@@ -1465,6 +1500,14 @@ Window {
     readonly property bool choiceOn: choiceData !== null
     readonly property var litIds: (choiceOn && choiceData.rows.length > 0) ? choiceData.rows[clampHl(choiceData.highlight)].ids : []
     readonly property bool laneOn: !choiceOn && laneList.length >= 2
+    // Fork view while recognition is still going on (decision 0088): what the lanes have so far, spliced; "看逐行" shows the lanes (and lets one be picked early)
+    readonly property var liveData: {
+        if (!laneOn || ui.voiceLiveForks === "") return null
+        try { return JSON.parse(ui.voiceLiveForks) } catch (e) { return null }
+    }
+    // Never falls back to the lanes by itself: before any text there is a start screen, and a tall view shows its newest end
+    readonly property bool liveForkOn: laneOn && !listView
+    readonly property real liveBodyH: Math.min(maxBodyH, liveView.implicitHeight)
     // While recognition is still going on, when a lane in the comparison panel already has text: that lane is clickable, and clicking it selects its current text at once (the frontend turns it into SpeechChoose PICK_LANE).
     // Then the window must receive mouse input, otherwise the click would pass through to the app below, the app would reset its input box, and the whole voice utterance would be cancelled. A lane without text cannot be clicked, so when none has text it still passes through.
     function laneCanPick(l) { return l.state !== "failed" && l.state !== "no_speech" && cellsText(laneMarks(l.marks)).length > 0 }
@@ -1480,7 +1523,11 @@ Window {
     property real emph: 1                       // How bright the changed characters on the choice card get (they light up after the card appears)
     // When the majority agree, the choice card folds into one line (decision 0027): as soon as the user presses an arrow key or clicks the vote bar, it expands into the items; once expanded it does not fold back.
     property bool engaged: false
-    readonly property bool compact: choiceOn && choiceData.majority === true && !engaged && choiceData.highlight === choiceData.autoIndex
+    // Fork view (decision 0088): the default whenever the texts are aligned and it fits on screen; "逐行" goes back to one row per text.
+    property bool listView: false
+    readonly property bool forkable: choiceOn && !!choiceData.forks && forkView.implicitHeight <= maxBodyH
+    readonly property bool forkOn: forkable && !listView
+    readonly property bool compact: choiceOn && !forkOn && choiceData.majority === true && !engaged && choiceData.highlight === choiceData.autoIndex
     readonly property real compactBarH: compact ? 26 : 0
     property bool focusDiffs: true              // Choice card: show the surroundings of the changes first (folded), or the full text
     property var rowOverrides: ({})             // Each row's own override
@@ -1526,18 +1573,19 @@ Window {
     readonly property real alignedChromeW: 2 * cardPad + 24 + laneLeftW + 12 + (hasFolded ? 48 : 0)
     // Must not depend on multiW (multiW depends on alignedFits: a binding loop). multiW never exceeds maxCardW, so max(80, multiW - chrome, maxCardW - chrome) is max(80, maxCardW - chrome).
     readonly property bool alignedFits: aligned && slotInfo.total <= Math.max(80, maxCardW - alignedChromeW)
-    readonly property real multiW: choiceOn
+    readonly property real choiceBodyH: forkOn ? forkView.implicitHeight : choiceCol.implicitHeight
+    readonly property real multiW: forkOn ? Math.min(maxCardW, baseCardW) : choiceOn
         ? (alignedFits ? Math.min(maxCardW, Math.max(baseCardW, Math.ceil(alignedChromeW + slotInfo.total))) : (isLong ? maxCardW : baseCardW))
         : baseCardW
     readonly property real maxBodyH: Math.max(220, Math.min(Screen.height - 2 * vpad - 24, Math.round(Screen.height * 0.78)) - headH - 48 - recordBlockH)
     readonly property real perRowMaxH: choiceOn ? Math.max(56, Math.floor((maxBodyH - (choiceData.rows.length - 1) * laneGap) / choiceData.rows.length)) : 56
     // Reading bar: the folded diff columns are only fragments, so the full sentence of the currently highlighted lane is written under the rows (not repeated for a row that is itself expanded to full text)
     readonly property int pickRow: choiceOn ? clampHl(choiceData.highlight) : 0
-    readonly property bool readOn: choiceOn && !compact && alignedFits && hasFolded && !isRowFull(pickRow)
+    readonly property bool readOn: choiceOn && !forkOn && !compact && alignedFits && hasFolded && !isRowFull(pickRow)
     readonly property real readBlockH: readOn ? readStrip.height + laneGap : 0
     readonly property real multiBoxH: choiceOn
-        ? headH + recordBlockH + choiceCol.implicitHeight + readBlockH + compactBarH + 8 + 40 + 8
-        : headH + recordBlockH + liveCol.implicitHeight + 18
+        ? headH + recordBlockH + choiceBodyH + readBlockH + compactBarH + 8 + 40 + 8
+        : headH + recordBlockH + (liveForkOn ? liveBodyH : liveCol.implicitHeight) + 18
     readonly property int readyLanes: laneOn ? countState("ready") : 0
     readonly property string laneStatusText: countState("listen") > 0 ? "聆听中" : "识别中"
     readonly property string diffLabel: {
@@ -1614,7 +1662,7 @@ Window {
     }
     function isRowFull(i) { var ov = rowOverrides[i]; return ov === undefined ? !focusDiffs : !!ov }
     function toggleRowFull(i) { var f = Object.assign({}, rowOverrides); f[i] = !isRowFull(i); rowOverrides = f }
-    function resetFull() { focusDiffs = true; rowOverrides = ({}); engaged = false }
+    function resetFull() { focusDiffs = true; rowOverrides = ({}); engaged = false; listView = false }
     // The user moved the highlight (off the item the Gateway picked by default): they want to see something else, so the choice card expands
     function noteEngaged() { if (choiceData !== null && choiceData.highlight !== choiceData.autoIndex) engaged = true }
     TextMetrics { id: slotTm; font.family: root.pal.family; font.pixelSize: root.laneTxtPx }
@@ -1748,11 +1796,20 @@ Window {
     // No channels and no choice card any more: cancelled, nothing heard, or already chosen. Cancel and completion hide at once (after completion the voice capsule goes on showing the result).
     function leaveMulti() {
         if (!multiShown) return
+        if (!ui.exitImmediate && ui.voicePhase === 3 && voiceShown && !calm) {
+            var w = multi.width, h = multi.height
+            morphing = true; heldW = width; heldH = height; holdRelease.restart()
+            closeMulti()
+            capsule.takeOver(w, h, heard)
+            return
+        }
         if (ui.exitImmediate || ui.voicePhase === 3) { closeMulti(); return }
         if (mExit.running) return
         mEnter.stop(); mExit.restart()
     }
-    function closeMulti() { mEnter.stop(); mExit.stop(); multiShown = false; mAppear = 0; resetFull(); cdLeft = 0 }
+    function closeMulti() { mEnter.stop(); mExit.stop(); multiShown = false; mAppear = 0; resetFull(); cdLeft = 0; sawLive = false }
+    property bool sawLive: false                // The forks were already on screen during recognition, so the choice card does not bring them in again
+    onLiveDataChanged: if (liveData !== null && !listView) sawLive = true
 
     // A light running along the channel border: only on the edge, not into the surface; the characters in the middle keep a quiet background (Taijie's EdgeLight)
     // Silence countdown: the ring runs down clockwise, and beats once a second near the end. Both the capsule and the several-engines card draw it.
@@ -1889,7 +1946,7 @@ Window {
                     anchors.rightMargin: 8
                     anchors.verticalCenter: cellName.verticalCenter
                     visible: cell.has && cellName.implicitWidth + 8 + implicitWidth <= cell.inner
-                    text: cell.has ? modelData.won + "次" : ""
+                    text: cell.has ? modelData.won + "处" : ""
                     color: root.vmute
                     font.family: root.pal.family; font.pixelSize: Math.max(10, root.laneBadgePx - 2)
                 }
@@ -1940,10 +1997,15 @@ Window {
         id: multi
         visible: root.multiShown
         x: (root.width - width) / 2
-        y: root.voicePlace === 3 ? root.vpad + (1 - Math.min(root.mAppear, 1)) * 18
-                                 : root.vpad - (root.voicePlace === 2 ? 0 : (1 - Math.min(root.mAppear, 1)) * 18)
+        // Anchored to the same edge as the capsule, so a change of size grows away from it
+        y: root.voicePlace === 3 ? root.height - (root.noticeShown ? 72 : 0) - root.vpad - height + (1 - Math.min(root.mAppear, 1)) * 18
+         : root.voicePlace === 2 ? (root.height - (root.noticeShown ? 72 : 0) - height) / 2
+                                 : root.vpad - (1 - Math.min(root.mAppear, 1)) * 18
         width: root.multiW
         height: root.multiBoxH
+        clip: true
+        Behavior on width { enabled: root.multiShown && !root.calm && root.mAppear > 0.99; NumberAnimation { duration: root.dur(300); easing.type: Easing.OutQuint } }
+        Behavior on height { enabled: root.multiShown && !root.calm && root.mAppear > 0.99; NumberAnimation { duration: root.dur(300); easing.type: Easing.OutQuint } }
         radius: Math.min(height / 2, root.sizeIdx > 0 ? 28 : 26)
         color: root.ink
         opacity: Math.min(1, root.mAppear * 1.8)
@@ -2032,7 +2094,7 @@ Window {
         }
         Text {   // Some channels are ready and others still working: progress
             visible: root.laneOn && root.readyLanes > 0 && root.readyLanes < root.laneList.length
-            x: multi.width - 24 - width
+            x: multi.width - 24 - width - (root.laneOn ? 72 : 0)   // clear of the view toggle
             y: (root.headH - height) / 2
             text: root.readyLanes + "/" + root.laneList.length + " 已就绪"
             color: root.vmute
@@ -2076,14 +2138,41 @@ Window {
             opacity: 0.85
         }
         Row {
-            visible: root.choiceOn
+            visible: root.choiceOn || root.laneOn
             anchors.right: parent.right
             anchors.rightMargin: root.cardPad
             y: (root.headH - height) / 2
             spacing: 10
+            Rectangle {   // Fork view or one row per text
+                objectName: "choiceViewToggle"
+                visible: root.forkable || root.laneOn
+                width: viewLabel.implicitWidth + 16
+                height: 24
+                radius: 8
+                color: Qt.rgba(1, 1, 1, viewMa.containsMouse ? 0.09 : 0.05)
+                border.width: 1
+                border.color: Qt.rgba(1, 1, 1, 0.1)
+                anchors.verticalCenter: parent.verticalCenter
+                Accessible.role: Accessible.Button
+                Accessible.name: viewLabel.text
+                Text {
+                    id: viewLabel
+                    anchors.centerIn: parent
+                    text: root.listView ? "看分叉" : "看逐行"
+                    color: root.vmute
+                    font.family: root.pal.family; font.pixelSize: 11; font.weight: Font.Medium
+                }
+                MouseArea {
+                    id: viewMa
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: { root.listView = !root.listView; if (root.listView) ui.choiceCompose("") }
+                }
+            }
             Rectangle {   // Which text the rows show: a two-state switch; both states are written out, and the current one is lit
                 objectName: "choiceFocusToggle"
-                visible: root.hasFolded && !root.compact
+                visible: root.hasFolded && !root.compact && !root.forkOn
                 width: segFocus.implicitWidth + segFull.implicitWidth + 2 * 14 + 6
                 height: 24
                 radius: 8
@@ -2147,10 +2236,72 @@ Window {
             fillAnim: !root.choiceOn
         }
 
+        // ---------- Views hand over by fading in: the start screen, the live forks, the lanes, the fork view and the rows ----------
+        component Arrive: NumberAnimation { property: "opacity"; from: 0; to: 1; duration: root.dur(260); easing.type: Easing.OutCubic }
+
+        // ---------- Still recognizing: the lanes spliced into one sentence with its forks ----------
+        Item {
+            visible: root.liveForkOn
+            onVisibleChanged: if (visible && !root.calm) liveArrive.restart()
+            Arrive on opacity { id: liveArrive; running: false }
+            x: root.cardPad
+            y: root.headH + root.recordBlockH
+            width: root.baseCardW - 2 * root.cardPad
+            height: root.liveBodyH
+            clip: true
+            ForkView {
+                id: liveView
+                objectName: "liveForkView"
+                motion: root.k
+                width: parent.width
+                height: implicitHeight
+                y: parent.height - implicitHeight          // too tall for the screen: the newest end stays in view
+                choice: root.liveData
+                interactive: false
+                reserve: true
+                minReadings: root.laneList.length >= 3 ? 3 : 2
+                family: root.pal.family
+                textPx: root.laneTxtPx
+                ink: root.ink; paper: root.paper; mute: root.vmute; good: root.good; warn: root.warn
+            }
+            Column {   // Start screen: nothing heard yet
+                objectName: "liveStart"
+                visible: root.liveData === null
+                anchors.centerIn: parent
+                width: parent.width
+                spacing: 14
+                Text {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    text: "请说话，分歧点会排在这里"
+                    color: root.vmute
+                    font.family: root.pal.family; font.pixelSize: root.laneTxtPx
+                }
+                Row {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    scale: Math.min(1, parent.width / Math.max(1, width))   // many engines still fit on the one line
+                    spacing: 14
+                    Repeater {
+                        model: root.laneOn ? root.laneList : []
+                        delegate: Row {
+                            required property var modelData
+                            readonly property bool out: modelData.state === "failed" || modelData.state === "no_speech"
+                            spacing: 5
+                            opacity: out ? 0.45 : 1
+                            Rectangle { width: 7; height: 7; radius: 3.5; color: modelData.color; anchors.verticalCenter: parent.verticalCenter }
+                            Text { text: modelData.name; color: root.vmute; font.family: root.pal.family; font.pixelSize: root.laneBadgePx }
+                        }
+                    }
+                }
+            }
+        }
+
         // ---------- Channel view: one horizontal row per engine ----------
         Column {
             id: liveCol
-            visible: root.laneOn
+            visible: root.laneOn && !root.liveForkOn
+            onVisibleChanged: if (visible && !root.calm) lanesArrive.restart()
+            Arrive on opacity { id: lanesArrive; running: false }
             x: root.cardPad
             y: root.headH + root.recordBlockH
             width: multi.width - 2 * root.cardPad
@@ -2344,10 +2495,32 @@ Window {
             }
         }
 
+        // ---------- Choice card: the sentence with its forks ----------
+        ForkView {
+            id: forkView
+            objectName: "forkView"
+            visible: root.forkOn
+            onVisibleChanged: if (visible && !root.calm && !root.sawLive) forksArrive.restart()
+            Arrive on opacity { id: forksArrive; running: false }
+            motion: root.k
+            entrance: !root.sawLive
+            x: root.cardPad
+            y: root.headH + root.recordBlockH
+            width: root.baseCardW - 2 * root.cardPad
+            choice: root.choiceOn ? root.choiceData : null
+            family: root.pal.family
+            textPx: root.laneTxtPx
+            ink: root.ink; paper: root.paper; mute: root.vmute; good: root.good; warn: root.warn
+            onComposed: (text) => ui.choiceCompose(text)
+            onCommitted: (text) => ui.choicePickText(root.clampHl(root.choiceData.highlight), text)
+        }
+
         // ---------- Choice card: one row per text ----------
         Column {
             id: choiceCol
-            visible: root.choiceOn
+            visible: root.choiceOn && !root.forkOn
+            onVisibleChanged: if (visible && !root.calm) rowsArrive.restart()
+            Arrive on opacity { id: rowsArrive; running: false }
             x: root.cardPad
             y: root.headH + root.recordBlockH
             width: multi.width - 2 * root.cardPad
@@ -2671,7 +2844,7 @@ Window {
             readonly property color tone: row ? Qt.color(row.colors[0] || "#9aa0a8") : "#9aa0a8"
             visible: root.readOn
             x: root.cardPad
-            y: root.headH + root.recordBlockH + choiceCol.implicitHeight + root.laneGap
+            y: root.headH + root.recordBlockH + root.choiceBodyH + root.laneGap
             width: multi.width - 2 * root.cardPad
             // However long the sentence, it takes at most readMaxLines lines: rich text does not honor maximumLineCount or elide, so the viewport clips it, and what does not fit fades out at the bottom.
             readonly property int readMaxLines: 4
@@ -2738,7 +2911,7 @@ Window {
             objectName: "voteBar"
             visible: root.compact
             x: root.cardPad
-            y: root.headH + root.recordBlockH + choiceCol.implicitHeight + 8
+            y: root.headH + root.recordBlockH + root.choiceBodyH + 8
             width: multi.width - 2 * root.cardPad
             height: root.compactBarH - 8
             Accessible.role: Accessible.Button
@@ -2784,7 +2957,7 @@ Window {
             id: mFoot
             visible: root.choiceOn
             x: root.cardPad
-            y: root.headH + root.recordBlockH + choiceCol.implicitHeight + root.readBlockH + root.compactBarH + 8
+            y: Math.max(root.multiBoxH, multi.height) - 48   // rides the edge while shrinking; waits below it while growing
             width: multi.width - 2 * root.cardPad
             height: 40
             Row {
@@ -2793,6 +2966,7 @@ Window {
                 Repeater {
                     model: !root.choiceOn ? [] : root.compact
                         ? [ { k: "Enter", t: "确认" }, { k: "↓", t: "看另外 " + (root.choiceData.rows.length - 1) + " 种" } ]
+                        : root.forkOn ? [ { k: "拖动", t: "串选" }, { k: "↑ ↓", t: "换整句" }, { k: "Enter", t: "上屏" } ]
                         : [ { k: root.keyLabel, t: "选择" }, { k: "↑ ↓", t: "切换" }, { k: "Enter", t: "确认" } ]
                     delegate: Row {
                         required property var modelData
@@ -2808,6 +2982,7 @@ Window {
                 }
             }
             Rectangle {
+                id: cancelBtn
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 width: cancelRow.implicitWidth + 20
@@ -2829,12 +3004,31 @@ Window {
             }
         }
 
+        Rectangle {   // Fork view: commit the sentence as it reads now
+            objectName: "forkCommit"
+            visible: root.forkOn
+            x: root.cardPad + cancelBtn.x - width - 8
+            y: mFoot.y + (mFoot.height - height) / 2
+            width: commitLbl.implicitWidth + 22; height: 28; radius: 8
+            color: commitMa.containsMouse ? Qt.lighter(root.good, 1.15) : root.good
+            Accessible.role: Accessible.Button
+            Accessible.name: "上屏"
+            Text { id: commitLbl; anchors.centerIn: parent; text: "上屏 ↵"; color: root.ink; font.family: root.pal.family; font.pixelSize: 12; font.weight: Font.Bold }
+            MouseArea {
+                id: commitMa
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: ui.choicePickText(root.clampHl(root.choiceData.highlight), forkView.sentence)
+            }
+        }
+
         // A selection frame slides across the rows: smoothly moves when the highlight changes row
         Rectangle {
             id: sel
             property var target: null
             function retarget() { target = (root.choiceOn && choiceRep.count > 0) ? choiceRep.itemAt(root.clampHl(root.choiceData.highlight)) : null }
-            visible: target !== null
+            visible: target !== null && !root.forkOn
             x: target ? choiceCol.x + target.x : 0
             y: target ? choiceCol.y + target.y : 0
             width: target ? target.width : 0

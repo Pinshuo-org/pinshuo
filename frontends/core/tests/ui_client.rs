@@ -45,7 +45,8 @@ impl Sub {
         let handlers = UiHandlers {
             scene_result: Some(Box::new(move |seq, state, failure| a.borrow_mut().push(Event::SceneResult(seq, state, failure)))),
             cancel_requested: Some(Box::new(move || b.borrow_mut().push(Event::Cancel))),
-            choice_picked: Some(Box::new(move |seq, index| c.borrow_mut().push(Event::Choice(seq, index)))),
+            choice_picked: Some(Box::new(move |seq, index, _| c.borrow_mut().push(Event::Choice(seq, index)))),
+            choice_composed: None,
             candidate_picked: Some(Box::new(move |seq, index, snapshot| f.borrow_mut().push(Event::Candidate(seq, index, snapshot)))),
             lane_picked: None,
             link_lost: Some(Box::new(move |reason| d.borrow_mut().push(Event::LinkLost(reason.to_string())))),

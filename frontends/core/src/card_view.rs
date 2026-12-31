@@ -208,6 +208,7 @@ impl Shared {
             // The card has no cancel button: cancel_requested and choice_picked are left empty.
             cancel_requested: None,
             choice_picked: None,
+            choice_composed: None,
             lane_picked: None,
             candidate_picked: None,
             link_lost: Some(Box::new(move |reason| {

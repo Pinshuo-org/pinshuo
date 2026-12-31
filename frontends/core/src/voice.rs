@@ -363,6 +363,8 @@ struct Inner {
     record: RefCell<Vec<EngineRecord>>,
     /// The open choice card (highlight and countdown updated by pushes from the Gateway).
     choice: RefCell<Option<SpeechChoice>>,
+    /// The sentence the user put together on the choice card (decision 0088); empty when none. Confirming the highlighted item commits it instead.
+    composed: RefCell<String>,
     /// The largest `choice_id` seen in this session; smaller ones are old choices and are ignored.
     last_choice_id: Cell<u64>,
     /// CONFIRM has been sent; waiting for the Gateway to push `SpeechFinal`; keys are only swallowed in the meantime.
@@ -414,9 +416,9 @@ impl VoiceController {
                         }
                     }
                 },
-                move |index| {
+                move |index, text| {
                     if let Some(inner) = on_pick.upgrade() {
-                        inner.pick_choice(index);
+                        inner.choice_input(index, text);
                     }
                 },
                 move |index| {
@@ -444,6 +446,7 @@ impl VoiceController {
                 lanes: RefCell::new(Vec::new()),
                 record: RefCell::new(Vec::new()),
                 choice: RefCell::new(None),
+                composed: RefCell::new(String::new()),
                 last_choice_id: Cell::new(0),
                 choice_pending: Cell::new(false),
                 lane_pending: Cell::new(false),
@@ -1226,6 +1229,9 @@ impl Inner {
         if choice.choice_id == self.last_choice_id.get() && (self.choice.borrow().is_none() || self.choice_pending.get()) {
             return;
         }
+        if choice.choice_id != self.last_choice_id.get() {
+            self.composed.borrow_mut().clear();
+        }
         self.last_choice_id.set(choice.choice_id);
         *self.choice.borrow_mut() = Some(choice.clone());
         if !choice.record.is_empty() {
@@ -1250,7 +1256,7 @@ impl Inner {
         match key.kind {
             ChoiceKeyKind::Digit => {
                 if key.digit >= 1 && key.digit as u32 <= count {
-                    self.confirm_choice(key.digit as u32 - 1);
+                    self.confirm_choice(key.digit as u32 - 1, String::new());
                 }
             }
             ChoiceKeyKind::Next => {
@@ -1263,7 +1269,10 @@ impl Inner {
                     self.move_highlight((highlight + count - 1) % count);
                 }
             }
-            ChoiceKeyKind::Confirm => self.confirm_choice(highlight),
+            ChoiceKeyKind::Confirm => {
+                let composed = self.composed.borrow().clone();
+                self.confirm_choice(highlight, composed);
+            }
             ChoiceKeyKind::Cancel => {
                 self.cancel();
             }
@@ -1276,7 +1285,27 @@ impl Inner {
         if self.choice.borrow().is_none() || self.choice_pending.get() {
             return;
         }
-        self.confirm_choice(index);
+        self.confirm_choice(index, String::new());
+    }
+
+    /// Mouse input on a choice card with forks (decision 0088): `Some(index)` confirms, `None` only remembers the sentence and stops the countdown.
+    fn choice_input(&self, index: Option<u32>, text: String) {
+        if let Some(index) = index {
+            if text.is_empty() {
+                self.pick_choice(index);
+            } else {
+                self.confirm_choice(index, text);
+            }
+            return;
+        }
+        let (highlight, counting) = match &*self.choice.borrow() {
+            Some(choice) if !self.choice_pending.get() => (choice.highlight, choice.countdown_ms > 0),
+            _ => return,
+        };
+        *self.composed.borrow_mut() = text;
+        if counting {
+            self.stop_countdown(highlight);
+        }
     }
 
     fn pick_lane(&self, index: u32) {
@@ -1313,6 +1342,12 @@ impl Inner {
             Some(len) if !self.choice_pending.get() && index < len => {}
             _ => return,
         }
+        // Another item was asked for, so the sentence put together on the earlier one no longer applies.
+        self.composed.borrow_mut().clear();
+        self.stop_countdown(index);
+    }
+
+    fn stop_countdown(&self, index: u32) {
         // Move the highlight locally at once and stop the countdown; the SpeechChoice the Gateway pushes later confirms this state.
         if let Some(choice) = self.choice.borrow_mut().as_mut() {
             choice.highlight = index;
@@ -1324,13 +1359,18 @@ impl Inner {
         }
     }
 
-    fn confirm_choice(&self, index: u32) {
+    fn confirm_choice(&self, index: u32, text: String) {
         match self.choice_len() {
             Some(len) if !self.choice_pending.get() && index < len => {}
             _ => return,
         }
         self.choice_pending.set(true);
-        if self.send_choose(ChooseAction::Confirm, index) {
+        let sent = if text.is_empty() {
+            self.send_choose(ChooseAction::Confirm, index)
+        } else {
+            self.send(|choice_id| self.session.client().speech_confirm_text(&self.session.id(), choice_id, index, text))
+        };
+        if sent {
             return; // the Gateway will push SpeechFinal afterwards, which ends it
         }
         if self.choice.borrow().is_some() {
@@ -1340,8 +1380,12 @@ impl Inner {
 
     /// Sends `SpeechChoose`. If the choice no longer exists (`UNKNOWN_SESSION`), clears the choice and voice, and returns false.
     fn send_choose(&self, action: ChooseAction, index: u32) -> bool {
+        self.send(|choice_id| self.session.client().speech_choose(&self.session.id(), choice_id, action, index))
+    }
+
+    fn send(&self, call: impl FnOnce(u64) -> Result<(), CallResult>) -> bool {
         let Some(choice_id) = self.choice.borrow().as_ref().map(|choice| choice.choice_id) else { return false };
-        match self.session.client().speech_choose(&self.session.id(), choice_id, action, index) {
+        match call(choice_id) {
             Ok(()) => true,
             Err(res) => {
                 self.warn(&res);

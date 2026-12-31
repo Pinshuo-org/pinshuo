@@ -95,7 +95,7 @@ struct Shared {
     host: Rc<dyn VoiceHost>,
     ui: Option<Arc<UiClient>>,
     cancel_requested: Box<dyn Fn()>,
-    choice_picked: Box<dyn Fn(u32)>,
+    choice_input: Box<dyn Fn(Option<u32>, String)>,
     lane_picked: Box<dyn Fn(u32)>,
     state: RefCell<State>,
 }
@@ -107,13 +107,14 @@ pub struct VoiceView {
 
 impl VoiceView {
     /// `ui` is `None` when the helper process is not used (pure preedit). `cancel_requested`: the user clicked cancel on the panel.
-    /// `choice_picked`: the user mouse-clicked item `index` of the choice card (only happens while the helper is drawing this card).
+    /// `choice_input`: mouse input on the choice card (only happens while the helper is drawing this card): `(Some(index), text)` confirms (`text` empty: that item as it is),
+    /// `(None, text)` is a sentence being put together, not yet confirmed.
     /// `lane_picked`: while recognition is still in progress, the user mouse-clicked lane `index` of the comparison panel (only happens while the helper is drawing the lane view).
     pub fn new(
         host: Rc<dyn VoiceHost>,
         ui: Option<Arc<UiClient>>,
         cancel_requested: impl Fn() + 'static,
-        choice_picked: impl Fn(u32) + 'static,
+        choice_input: impl Fn(Option<u32>, String) + 'static,
         lane_picked: impl Fn(u32) + 'static,
     ) -> VoiceView {
         VoiceView {
@@ -121,7 +122,7 @@ impl VoiceView {
                 host,
                 ui,
                 cancel_requested: Box::new(cancel_requested),
-                choice_picked: Box::new(choice_picked),
+                choice_input: Box::new(choice_input),
                 lane_picked: Box::new(lane_picked),
                 state: RefCell::new(State::default()),
             }),
@@ -262,6 +263,7 @@ impl Shared {
         let on_result: Weak<Shared> = Rc::downgrade(self);
         let on_cancel: Weak<Shared> = Rc::downgrade(self);
         let on_pick: Weak<Shared> = Rc::downgrade(self);
+        let on_compose = on_pick.clone();
         let on_lane: Weak<Shared> = Rc::downgrade(self);
         let on_lost: Weak<Shared> = Rc::downgrade(self);
         let handlers = UiHandlers {
@@ -275,9 +277,14 @@ impl Shared {
                     (shared.cancel_requested)();
                 }
             })),
-            choice_picked: Some(Box::new(move |scene_seq, index| {
+            choice_picked: Some(Box::new(move |scene_seq, index, text| {
                 if let Some(shared) = on_pick.upgrade() {
-                    shared.on_choice_picked(scene_seq, index);
+                    shared.on_choice_input(scene_seq, Some(index), text);
+                }
+            })),
+            choice_composed: Some(Box::new(move |scene_seq, text| {
+                if let Some(shared) = on_compose.upgrade() {
+                    shared.on_choice_input(scene_seq, None, text);
                 }
             })),
             lane_picked: Some(Box::new(move |scene_seq, index| {
@@ -461,11 +468,11 @@ impl Shared {
         self.fall_back();
     }
 
-    fn on_choice_picked(&self, scene_seq: u64, index: u32) {
+    fn on_choice_input(&self, scene_seq: u64, index: Option<u32>, text: String) {
         if scene_seq == 0 || !self.state.borrow().choice_scenes.contains(&scene_seq) {
             return;
         }
-        (self.choice_picked)(index);
+        (self.choice_input)(index, text);
     }
 
     fn on_lane_picked(&self, scene_seq: u64, index: u32) {

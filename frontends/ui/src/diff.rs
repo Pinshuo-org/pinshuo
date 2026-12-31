@@ -492,23 +492,25 @@ fn reading_groups(toks: &[Toks]) -> Vec<Vec<(usize, usize, usize)>> {
     out
 }
 
-/// Layout of the choice card: the differences, alignment and folding of the texts (in UI order).
-pub fn choice_layout(texts: &[&str]) -> ChoiceLayout {
+/// The texts as keys and their pairwise matchings. None when differences are not to be marked at all.
+type Pairs = Vec<Vec<Vec<(usize, usize)>>>;
+
+fn matched(texts: &[&str]) -> Option<(Vec<Toks>, Pairs)> {
     let n = texts.len();
     if n < 2 || texts.iter().any(|t| t.chars().count() > MAX_CHARS) {
-        return plain(texts);
+        return None;
     }
     let toks: Vec<Toks> = texts.iter().map(|t| Toks::new(t)).collect();
     if toks.iter().any(|t| t.keys.is_empty()) {
-        return plain(texts);
+        return None;
     }
     // Pairwise matching. If any pair shares too few characters, no differences are marked at all.
     let mut pairs: Vec<Vec<Vec<(usize, usize)>>> = vec![vec![Vec::new(); n]; n];
     for i in 0..n {
         for j in (i + 1)..n {
-            let Some(p) = matches(&toks[i], &toks[j]) else { return plain(texts) };
+            let Some(p) = matches(&toks[i], &toks[j]) else { return None };
             if !share_enough(&toks[i], &toks[j], &p) {
-                return plain(texts);
+                return None;
             }
             let mut back: Vec<(usize, usize)> = p.iter().map(|&(a, b)| (b, a)).collect();
             back.sort_unstable();
@@ -516,6 +518,190 @@ pub fn choice_layout(texts: &[&str]) -> ChoiceLayout {
             pairs[j][i] = back;
         }
     }
+    Some((toks, pairs))
+}
+
+/// A stretch of the sentence in the fork view (decision 0088).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Piece {
+    /// Read the same by every text.
+    Same(String),
+    Fork(Fork),
+}
+
+/// A place where the texts read differently. Readings equal by key are one node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fork {
+    /// (the reading as written, the texts that give it). Reading 0 is the base text's; the others follow by number of texts.
+    pub readings: Vec<(String, Vec<usize>)>,
+    /// For each text, the index of its reading.
+    pub of: Vec<usize>,
+    /// Forks with the same number split the texts over the same readings (a repeated word), so one pick applies to all of them.
+    pub link: usize,
+}
+
+/// The sentence of `texts[base]` with the places where the texts differ marked out. Joining every piece's reading 0 gives `texts[base]` exactly.
+/// Texts with too little in common with the base take no part and are returned as the second value (their readings are 0 in `of`), so that one stray
+/// result does not take the fork view away from the others. None when fewer than two texts take part or those that do read the same.
+pub fn choice_forks(texts: &[&str], base: usize) -> Option<(Vec<Piece>, Vec<usize>)> {
+    if texts.iter().any(|t| t.chars().count() > MAX_CHARS) {
+        return None;
+    }
+    let toks: Vec<Toks> = texts.iter().map(|t| Toks::new(t)).collect();
+    let base = base.min(texts.len().checked_sub(1)?);
+    let mut used = Vec::new();
+    let mut pairs = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        let found = matches(&toks[base], t)?;
+        if i == base || (!t.keys.is_empty() && share_enough(&toks[base], t, &found)) {
+            used.push(i);
+            pairs.push(found);
+        }
+    }
+    if used.len() < 2 {
+        return None;
+    }
+    let at = used.iter().position(|&i| i == base)?;
+    let rows: Vec<Toks> = used.iter().map(|&i| toks[i].clone()).collect();
+    let resolved = columns(&rows, at, &pairs)?;
+    let mut out = pieces(&rows, at, &resolved, |_, _| true, false);
+    renumber(&mut out, &used, texts.len());
+    let left_out = (0..texts.len()).filter(|i| !used.contains(i)).collect();
+    Some((out, left_out))
+}
+
+/// Puts the row numbers of the texts that took part (`used`) back to positions among all `n`.
+fn renumber(pieces: &mut [Piece], used: &[usize], n: usize) {
+    for piece in pieces {
+        if let Piece::Fork(fork) = piece {
+            let mut of = vec![0; n];
+            for (row, &i) in used.iter().enumerate() {
+                of[i] = fork.of[row];
+            }
+            fork.of = of;
+            for (_, readers) in &mut fork.readings {
+                readers.iter_mut().for_each(|r| *r = used[*r]);
+            }
+        }
+    }
+}
+
+/// The fork view while recognition is still going on: `lanes` are (text so far, whether that lane is finished).
+/// The base text is the one most lanes have something in common with, the longest of those (a stray lane that runs long must not become the base). A lane still speaking has not said what comes after the last thing it shares with the base, so it takes no part there
+/// (no fork appears just because it lags behind); a lane with no text, or too little in common with the base, takes no part at all.
+/// Reading 0 is the one most lanes give. Row numbers are positions in `lanes`. With one lane taking part the text is shown as it is; None only while no
+/// lane has any text.
+pub fn live_forks(lanes: &[(&str, bool)]) -> Option<Vec<Piece>> {
+    let toks: Vec<Toks> = lanes.iter().map(|&(t, _)| Toks::new(t)).collect();
+    if lanes.iter().any(|&(t, _)| t.chars().count() > MAX_CHARS) {
+        return None;
+    }
+    let support = |i: usize| toks.iter().filter(|t| !t.keys.is_empty() && matches(&toks[i], t).is_some_and(|p| share_enough(&toks[i], t, &p))).count();
+    // Among equals the first lane
+    let base = (0..toks.len()).rev().filter(|&i| !toks[i].keys.is_empty()).max_by_key(|&i| (support(i), toks[i].keys.len()))?;
+    let b = &toks[base];
+    // (lane, text padded with the base's tail, number of base keys the lane has reached)
+    let mut used: Vec<(usize, Toks, usize)> = Vec::new();
+    let mut pairs: Vec<Vec<(usize, usize)>> = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        if t.keys.is_empty() {
+            continue;
+        }
+        let found = matches(b, t)?;
+        if i != base && !share_enough(b, t, &found) {
+            continue;
+        }
+        let (row, reached) = match found.last() {
+            Some(&(bk, tk)) if i != base && !lanes[i].1 => (Toks::new(&(t.text(0, t.ends[tk]) + &b.text(b.ends[bk], b.chars.len()))), bk + 1),
+            _ => (t.clone(), b.keys.len()),
+        };
+        pairs.push(matches(b, &row)?);
+        used.push((i, row, reached));
+    }
+    let plain = || Some(vec![Piece::Same(b.text(0, b.chars.len()))]);
+    if used.len() < 2 {
+        return plain();
+    }
+    let at = used.iter().position(|u| u.0 == base)?;
+    let rows: Vec<Toks> = used.iter().map(|u| u.1.clone()).collect();
+    let Some(resolved) = columns(&rows, at, &pairs) else {
+        return plain();
+    };
+    let mut out = pieces(&rows, at, &resolved, |row, from| from < used[row].2, true);
+    renumber(&mut out, &used.iter().map(|u| u.0).collect::<Vec<_>>(), lanes.len());
+    Some(out)
+}
+
+/// The pieces of aligned texts. `covers(row, key)` says whether that text has got as far as the base's key `key`; with `by_count` reading 0 is the most
+/// common one rather than the base's.
+fn pieces(toks: &[Toks], base: usize, resolved: &[Resolved], covers: impl Fn(usize, usize) -> bool, by_count: bool) -> Vec<Piece> {
+    let n = toks.len();
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut links: Vec<Vec<Vec<String>>> = Vec::new();
+    let push_same = |pieces: &mut Vec<Piece>, text: &str| match pieces.last_mut() {
+        _ if text.is_empty() => {}
+        Some(Piece::Same(last)) => last.push_str(text),
+        _ => pieces.push(Piece::Same(text.to_string())),
+    };
+    for res in resolved {
+        let slice = |i: usize| toks[i].text(res.chars[i].0, res.chars[i].1);
+        if matches!(res.kind, Kind::Same { .. }) {
+            push_same(&mut pieces, &slice(base));
+            continue;
+        }
+        // Punctuation and spaces around a reading are the base text's, whichever reading is picked.
+        let edge = |c: char| !c.is_alphanumeric();
+        let body = |i: usize| slice(i).trim_matches(edge).to_string();
+        let keys: Vec<Vec<String>> = (0..n).map(|i| toks[i].keys[res.spans[i].0..res.spans[i].1].to_vec()).collect();
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        let from = res.spans[base].0;
+        for i in std::iter::once(base).chain((0..n).filter(|&i| i != base && covers(i, from))) {
+            match groups.iter_mut().find(|g| keys[g[0]] == keys[i]) {
+                Some(group) => group.push(i),
+                None => groups.push(vec![i]),
+            }
+        }
+        if groups.len() < 2 {
+            push_same(&mut pieces, &slice(base));
+            continue;
+        }
+        groups[usize::from(!by_count)..].sort_by(|a, b| b.len().cmp(&a.len())); // stable
+        let mut of = vec![0; n];
+        for (r, group) in groups.iter().enumerate() {
+            group.iter().for_each(|&i| of[i] = r);
+        }
+        let link = match links.iter().position(|seen| *seen == keys) {
+            Some(link) => link,
+            None => {
+                links.push(keys);
+                links.len() - 1
+            }
+        };
+        let readings = groups.into_iter().map(|mut g| {
+            let text = body(g[0]);
+            g.sort_unstable();
+            (text, g)
+        });
+        let readings = readings.collect();
+        let whole = slice(base);
+        let core = whole.trim_matches(edge);
+        let (lead, tail) = if core.is_empty() {
+            ("", whole.as_str())
+        } else {
+            let at = whole.find(core).unwrap_or(0);
+            (&whole[..at], &whole[at + core.len()..])
+        };
+        push_same(&mut pieces, lead);
+        pieces.push(Piece::Fork(Fork { readings, of, link }));
+        push_same(&mut pieces, tail);
+    }
+    pieces
+}
+
+/// Layout of the choice card: the differences, alignment and folding of the texts (in UI order).
+pub fn choice_layout(texts: &[&str]) -> ChoiceLayout {
+    let n = texts.len();
+    let Some((toks, pairs)) = matched(texts) else { return plain(texts) };
     // Number of changes per pair (used for the "N differences" of each row).
     let mut pair_changes = vec![vec![0usize; n]; n];
     for i in 0..n {
@@ -957,5 +1143,72 @@ mod tests {
         assert!(separated.aligned);
         assert_eq!(diff_texts(&separated.rows[0].full), vec!["豆", "包"]);
         assert_eq!(diff_texts(&separated.rows[1].full), vec!["面", "报"]);
+    }
+
+    fn rebuilt(pieces: &[Piece], row: usize) -> String {
+        pieces.iter().map(|p| match p {
+            Piece::Same(t) => t.clone(),
+            Piece::Fork(f) => f.readings[f.of[row]].0.clone(),
+        }).collect()
+    }
+
+    #[test]
+    fn forks_rebuild_the_base_text_and_link_repeated_words() {
+        let texts = ["哈基说周三发布，哈基。", "哈吉说周四发布，哈吉。", "哈基说周三发步，哈基。"];
+        let (pieces, left_out) = choice_forks(&texts, 0).expect("aligned");
+        assert!(left_out.is_empty());
+        assert_eq!(rebuilt(&pieces, 0), texts[0]);
+        assert_eq!(rebuilt(&pieces, 1), "哈吉说周四发布，哈吉。");
+        let forks: Vec<&Fork> = pieces.iter().filter_map(|p| if let Piece::Fork(f) = p { Some(f) } else { None }).collect();
+        assert_eq!(forks.len(), 4);
+        assert_eq!(forks[0].link, forks[3].link);
+        assert_ne!(forks[0].link, forks[1].link);
+        assert_eq!(forks[0].readings, vec![("基".to_string(), vec![0, 2]), ("吉".to_string(), vec![1])]);
+    }
+
+    #[test]
+    fn forks_need_aligned_texts() {
+        assert!(choice_forks(&["今天天气很好", "完全另外一句话语"], 0).is_none());
+        assert!(choice_forks(&["一样", "一样。"], 0).is_none());
+    }
+
+    fn forks_of(pieces: &[Piece]) -> Vec<&Fork> {
+        pieces.iter().filter_map(|p| if let Piece::Fork(f) = p { Some(f) } else { None }).collect()
+    }
+
+    #[test]
+    fn a_lane_that_lags_behind_makes_no_fork_at_the_tail() {
+        let longest = "明天上午九点开评审会，请准时参加";
+        let pieces = live_forks(&[(longest, false), ("明天上午酒点开评", false), ("", false)]).expect("two lanes");
+        let forks = forks_of(&pieces);
+        assert_eq!(forks.len(), 1);
+        assert_eq!(forks[0].readings, vec![("九".to_string(), vec![0]), ("酒".to_string(), vec![1])]);
+        assert_eq!(rebuilt(&pieces, 0), longest);
+    }
+
+    #[test]
+    fn the_middle_reading_is_the_one_most_lanes_give() {
+        let pieces = live_forks(&[("周四发布新版本好吗", true), ("周三发布新版本", false), ("周三发布新版", false)]).expect("lanes");
+        let forks = forks_of(&pieces);
+        assert_eq!(forks.len(), 1);
+        assert_eq!(forks[0].readings, vec![("三".to_string(), vec![1, 2]), ("四".to_string(), vec![0])]);
+        assert_eq!(forks[0].of, vec![1, 0, 0]);
+    }
+
+    #[test]
+    fn live_forks_show_plain_text_until_two_lanes_differ() {
+        assert!(live_forks(&[("", false), ("", false)]).is_none());
+        assert_eq!(live_forks(&[("只有一路", false), ("", false)]), Some(vec![Piece::Same("只有一路".to_string())]));
+        assert_eq!(live_forks(&[("大家一样的话", false), ("大家一样", false)]), Some(vec![Piece::Same("大家一样的话".to_string())]));
+    }
+
+    #[test]
+    fn a_stray_result_neither_becomes_the_base_nor_removes_the_forks() {
+        let stray = "完全无关的一长串胡乱识别出来的内容啊啊啊啊啊啊";
+        let live = live_forks(&[("周三发布新版本", false), (stray, false), ("周四发布新版本", false)]).expect("text");
+        assert_eq!(rebuilt(&live, 0), "周三发布新版本");
+        assert_eq!(forks_of(&live).len(), 1);
+        let (card, left_out) = choice_forks(&["周三发布新版本", "周四发布新版本", stray], 0).expect("two agree");
+        assert_eq!((forks_of(&card).len(), left_out), (1, vec![2]));
     }
 }

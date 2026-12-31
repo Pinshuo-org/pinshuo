@@ -103,6 +103,8 @@ pub struct Call {
     pub decision_seq: u64,
     pub action: i32,
     pub index: u32,
+    /// Sentence of a SpeechChoose(CONFIRM) put together from several items.
+    pub text: String,
     /// Channel engine identifier of SpeechChoose(PICK_LANE).
     pub engine_id: String,
     pub frontend_id: String,
@@ -520,6 +522,7 @@ impl ClientService for Service {
             choice_id: request.choice_id,
             action: request.action,
             index: request.index,
+            text: request.text,
             engine_id: request.engine_id,
             ..Default::default()
         });

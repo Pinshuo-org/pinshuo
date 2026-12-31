@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use cxx_qt::{CxxQtThread, Threading};
 use cxx_qt_lib::QString;
 use pinshuo_proto::ui::ui_service_server::UiServiceServer;
-use pinshuo_proto::ui::{helper_message, Appearance, ChoicePicked, ColorScheme, DisplayFailure, DisplayState, HelperFeatures, HelperMessage, LanePicked, Placement, Scene};
+use pinshuo_proto::ui::{helper_message, Appearance, ChoiceComposed, ChoicePicked, ColorScheme, DisplayFailure, DisplayState, HelperFeatures, HelperMessage, LanePicked, Placement, Scene};
 
 use crate::locator::{self, Located};
 use crate::overlay;
@@ -75,6 +75,7 @@ pub mod qobject {
         #[qproperty(i32, voice_idle_total, cxx_name = "voiceIdleTotal")]
         #[qproperty(i32, voice_idle_left, cxx_name = "voiceIdleLeft")]
         #[qproperty(QString, voice_lanes, cxx_name = "voiceLanes")]
+        #[qproperty(QString, voice_live_forks, cxx_name = "voiceLiveForks")]
         #[qproperty(QString, voice_choice, cxx_name = "voiceChoice")]
         #[qproperty(QString, voice_record, cxx_name = "voiceRecord")]
         #[qproperty(bool, notice_visible, cxx_name = "noticeVisible")]
@@ -112,6 +113,16 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "choicePick"]
         fn choice_pick(self: &UiBridge, index: i32);
+
+        /// "Commit" in the fork view: the sentence put together, over item `index` (the highlighted one).
+        #[qinvokable]
+        #[cxx_name = "choicePickText"]
+        fn choice_pick_text(self: &UiBridge, index: i32, text: QString);
+
+        /// A pick in the fork view that is not committed yet: the frontend stops the countdown and remembers the sentence.
+        #[qinvokable]
+        #[cxx_name = "choiceCompose"]
+        fn choice_compose(self: &UiBridge, text: QString);
 
         /// While recognition is still running, a mouse click on lane `index` in the comparison panel: sent back to the frontend through the interface protocol (LanePicked); the frontend uses that lane's current text right away.
         #[qinvokable]
@@ -162,6 +173,7 @@ pub struct UiBridgeRust {
     voice_idle_total: i32,
     voice_idle_left: i32,
     voice_lanes: QString,
+    voice_live_forks: QString,
     voice_choice: QString,
     voice_record: QString,
     notice_visible: bool,
@@ -219,6 +231,7 @@ impl qobject::UiBridge {
         self.as_mut().set_voice_idle_total(v.voice_idle_total);
         self.as_mut().set_voice_idle_left(v.voice_idle_left);
         self.as_mut().set_voice_lanes(QString::from(v.lanes.as_str()));
+        self.as_mut().set_voice_live_forks(QString::from(v.live_forks.as_str()));
         self.as_mut().set_voice_choice(QString::from(v.choice.as_str()));
         self.as_mut().set_voice_record(QString::from(v.record.as_str()));
         self.as_mut().set_notice_text(QString::from(v.notice_text.as_str()));
@@ -253,10 +266,22 @@ impl qobject::UiBridge {
     }
 
     pub fn choice_pick(&self, index: i32) {
+        self.choice_pick_text(index, QString::default());
+    }
+
+    pub fn choice_compose(&self, text: QString) {
+        if let Some(outbox) = OUTBOX.get() {
+            outbox.send(HelperMessage {
+                message: Some(helper_message::Message::ChoiceComposed(ChoiceComposed { scene_seq: PICK_SEQ.load(Ordering::SeqCst), text: text.to_string() })),
+            });
+        }
+    }
+
+    pub fn choice_pick_text(&self, index: i32, text: QString) {
         let Ok(index) = u32::try_from(index) else { return };
         if let Some(outbox) = OUTBOX.get() {
             outbox.send(HelperMessage {
-                message: Some(helper_message::Message::ChoicePicked(ChoicePicked { scene_seq: PICK_SEQ.load(Ordering::SeqCst), index })),
+                message: Some(helper_message::Message::ChoicePicked(ChoicePicked { scene_seq: PICK_SEQ.load(Ordering::SeqCst), index, text: text.to_string() })),
             });
         }
     }

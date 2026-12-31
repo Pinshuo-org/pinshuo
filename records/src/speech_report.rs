@@ -10,7 +10,7 @@
 //! - The *majority* of a decision is the one text that more lanes gave than any other, and at least two lanes. With no such text (a tie, or all different) there is no majority.
 //! - A decision is *human* when a person decided it: confirmed on the choice card (`human_confirm`), or re-chosen later. Only those carry a trustworthy label (decision 0007 item 7);
 //!   automatic choices (agreement, countdown, a single engine) say nothing about which engine was right. `human_cards` and `human_won` count only human decisions.
-//! - An engine *won* a human decision when it is among the engines of the chosen item (`chosen_engines`). Each engine with text on that card had one chance.
+//! - An engine *won* a human decision when it is among the engines of the chosen item (`chosen_engines`). Each engine with text on that card had one chance. A decision that names no engine (a composed sentence) is not scored.
 //! - `overrode_majority` counts human decisions where a majority existed and the person chose something else.
 //! - **Misses** come from `speech_miss` events (decision 0053), which list the engines that gave no text. An engine's `failed` and `blank` counts come from every miss;
 //!   its `no_speech` only from *partial* misses (other engines did hear something), because when nobody heard anything the engine is not at fault.
@@ -309,6 +309,8 @@ fn add(
     }
     r.with_majority += u64::from(top.is_some());
     let human = is_human(d, selection);
+    // A sentence put together from several results (decision 0088) is a human decision with no engine of its own: it judges no engine here.
+    let judged = human && !chosen.is_empty();
     r.human += u64::from(human);
     let mut chose_majority = false;
     for (engine, text) in by_engine.iter().filter(|(_, t)| !t.is_empty()) {
@@ -317,14 +319,14 @@ fn add(
             e.majority_cases += 1;
             e.majority_agree += u64::from(text == top);
         }
-        if human {
+        if judged {
             let won = chosen.iter().any(|c| c == engine);
             e.human_cards += 1;
             e.human_won += u64::from(won);
             chose_majority |= won && top == Some(text.as_str());
         }
     }
-    if human && top.is_some() && !chose_majority {
+    if judged && top.is_some() && !chose_majority {
         r.overrode_majority += 1;
     }
 }

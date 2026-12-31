@@ -262,6 +262,7 @@ message HelperMessage {
     CancelRequested cancel_requested = 5;
     ChoicePicked choice_picked = 6;    // the mouse picked an item in the choice card
     LanePicked lane_picked = 8;        // while recognition is still running, the mouse picked a lane in the comparison panel
+    ChoiceComposed choice_composed = 10; // the user is putting a sentence together on the choice card (not yet confirmed)
   }
 }
 
@@ -341,4 +342,12 @@ message LanePicked {
 message ChoicePicked {
   uint64 scene_seq = 1;
   uint32 index = 2;
+  string text = 3; // a sentence put together from several items (decision 0088); empty for "item `index` as it is"
+}
+
+// The user picked readings at the forks of the choice card but has not confirmed (decision 0088). The frontend stops the countdown and, if the user then confirms with the
+// keyboard, commits `text` instead of the highlighted item. An empty `text` means the highlighted item as it is.
+message ChoiceComposed {
+  uint64 scene_seq = 1;
+  string text = 2;
 }

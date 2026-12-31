@@ -46,6 +46,8 @@ pub struct View {
     pub voice_verify: String,
     /// Multiple engines: one item per lane (JSON, see `lanes_json`); empty when there is no lane view.
     pub lanes: String,
+    /// `live_forks_json` of the same lanes; empty outside the lane view.
+    pub live_forks: String,
     /// Multiple engines: the choice card (JSON, see `choice_json`); empty when there is no choice card.
     pub choice: String,
     /// Multiple engines: the pick-rate bar (JSON array, see `record_json`); empty when there is no history.
@@ -117,6 +119,7 @@ impl View {
                 v.choice = choice_json(choice);
             } else if voice.lanes.len() >= 2 {
                 v.lanes = lanes_json(&voice.lanes);
+                v.live_forks = live_forks_json(&voice.lanes);
             }
             if !v.choice.is_empty() || !v.lanes.is_empty() {
                 v.record = record_json(&voice.record);
@@ -160,6 +163,7 @@ impl View {
         self.voice_idle_total = 0;
         self.voice_verify.clear();
         self.lanes.clear();
+        self.live_forks.clear();
         self.choice.clear();
         self.record.clear();
     }
@@ -178,6 +182,7 @@ impl View {
             "dictation": self.voice_dictation,
             "idleLeft": self.voice_idle_left,
             "idleTotal": self.voice_idle_total,
+            "live": serde_json::from_str::<Value>(&self.live_forks).unwrap_or(Value::Null),
             "lanes": serde_json::from_str::<Value>(&self.lanes).unwrap_or(Value::Null),
             "choice": serde_json::from_str::<Value>(&self.choice).unwrap_or(Value::Null),
             "record": serde_json::from_str::<Value>(&self.record).unwrap_or(Value::Null),
@@ -232,6 +237,40 @@ pub fn voice_scene_takes_clicks(scene: &Scene) -> bool {
     scene.voice.as_ref().is_some_and(|v| v.choice.is_some() || v.lanes.len() >= 2)
 }
 
+/// One piece of the fork view: a string read the same by all, or `{r: [{t, names, colors}], of, link}`. `ids` gives the engines of a row.
+fn piece_json<'a>(piece: &diff::Piece, ids: impl Fn(usize) -> &'a [String]) -> Value {
+    match piece {
+        diff::Piece::Same(text) => json!(text),
+        diff::Piece::Fork(fork) => {
+            let readings: Vec<Value> = fork
+                .readings
+                .iter()
+                .map(|(text, rows)| {
+                    let ids: Vec<&String> = rows.iter().flat_map(|&r| ids(r).iter()).collect();
+                    json!({
+                        "t": text,
+                        "names": ids.iter().map(|id| engines::describe(id).0).collect::<Vec<_>>(),
+                        "colors": ids.iter().map(|id| engines::describe(id).1).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            json!({"r": readings, "of": fork.of, "link": fork.link})
+        }
+    }
+}
+
+/// The fork view while recognition is still going on (decision 0088): `{forks, highlight, autoIndex}`, the shape of the choice card's, so one QML
+/// component draws both. Empty when fewer than two lanes have something to compare.
+pub fn live_forks_json(lanes: &[VoiceLane]) -> String {
+    let texts: Vec<(&str, bool)> = lanes
+        .iter()
+        .map(|l| (l.text.as_str(), !matches!(LaneState::try_from(l.state), Ok(LaneState::Listening | LaneState::Recognizing))))
+        .collect();
+    let Some(pieces) = diff::live_forks(&texts) else { return String::new() };
+    let forks: Vec<Value> = pieces.iter().map(|p| piece_json(p, |row| std::slice::from_ref(&lanes[row].engine_id))).collect();
+    json!({"forks": forks, "highlight": 0, "autoIndex": 0}).to_string()
+}
+
 /// Lane view (JSON array, one item per lane): `id`, `name`, `color`, `state`, `marks` ([text, "s"|"d"] segments, "d" for changed),
 /// `groups` (one number per segment of `marks`: the rank of its reading at that spot, so lanes that read it the same way get the same color),
 /// `diffs` (number of changes against the other lanes; None when they share too few characters).
@@ -252,10 +291,10 @@ pub fn lanes_json(lanes: &[VoiceLane]) -> String {
     Value::Array(items).to_string()
 }
 
-/// Pick-rate bar (JSON array, one item per engine): `id`, `name`, `color`, `picks` (denominator), `won`, `pct` (integer percentage; when `picks` is 0 this key is absent,
+/// Pick-rate bar (JSON array, one item per engine): `id`, `name`, `color`, `places` (denominator), `won`, `pct` (integer percentage; when `places` is 0 this key is absent,
 /// the UI shows "no record" rather than 0%). When no item has a record (the Gateway gave none, or all are 0), an empty array is returned and the UI draws nothing for this row, as Taijie does when it has no history.
 pub fn record_json(record: &[pinshuo_proto::client::EngineRecord]) -> String {
-    if record.iter().all(|r| r.picks == 0) {
+    if record.iter().all(|r| r.places == 0) {
         return "[]".to_string();
     }
     let items: Vec<Value> = record
@@ -263,9 +302,9 @@ pub fn record_json(record: &[pinshuo_proto::client::EngineRecord]) -> String {
         .take(6)
         .map(|r| {
             let (name, color) = engines::describe(&r.engine_id);
-            let mut o = json!({"id": r.engine_id, "name": name, "color": color, "picks": r.picks, "won": r.won});
-            if r.picks > 0 {
-                let pct = ((r.won.min(r.picks) as f64 / r.picks as f64) * 100.0).round() as u32;
+            let mut o = json!({"id": r.engine_id, "name": name, "color": color, "places": r.places, "won": r.won});
+            if r.places > 0 {
+                let pct = ((r.won.min(r.places) as f64 / r.places as f64) * 100.0).round() as u32;
                 o["pct"] = json!(pct);
             }
             o
@@ -320,11 +359,25 @@ pub fn choice_json(choice: &VoiceChoice) -> String {
             })
         })
         .collect();
+    // The fork view (decision 0088): the sentence committed by default, with the differing places marked out; null when the texts are not aligned.
+    let auto_row = if n == 0 { 0 } else { (choice.auto_index as usize).min(n - 1) };
+    let aligned_forks = diff::choice_forks(&texts, auto_row);
+    let left_out = aligned_forks.as_ref().map(|(_, out)| out.clone()).unwrap_or_default();
+    let forks = aligned_forks.map(|(pieces, _)| {
+        pieces
+            .iter()
+            .map(|piece| piece_json(piece, |row| &choice.items[row].engine_ids))
+            .collect::<Vec<_>>()
+    });
     let highlight = if n == 0 { 0 } else { (choice.highlight as usize).min(n - 1) };
     let (votes, total, majority) = tally(&choice.items);
     let auto = choice.items.get(choice.auto_index as usize).map(|i| item_name(&i.engine_ids)).unwrap_or_default();
     json!({
         "rows": rows,
+        "forks": forks,
+        // Items that share too little to take part in the forks: highlighting one shows its own text.
+        "out": left_out,
+        "texts": texts,
         "cols": layout.cols,
         "aligned": layout.aligned,
         "highlight": highlight,
@@ -739,7 +792,7 @@ mod multi_tests {
     #[test]
     fn record_strip_has_the_share_and_never_a_zero_for_no_record() {
         use pinshuo_proto::client::EngineRecord;
-        let r = |id: &str, picks: u32, won: u32| EngineRecord { engine_id: id.into(), picks, won };
+        let r = |id: &str, places: u32, won: u32| EngineRecord { engine_id: id.into(), places, won };
         let v: Value = serde_json::from_str(&record_json(&[r("doubao", 884, 584), r("xunfei", 0, 0)])).unwrap();
         assert_eq!(v[0]["pct"], json!(66));
         assert_eq!(v[0]["name"], json!("豆包"));

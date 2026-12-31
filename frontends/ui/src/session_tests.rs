@@ -732,6 +732,67 @@ async fn choice_countdown_at_about_half() {
     assert_eq!(state["choice"]["auto"], "豆包");
 }
 
+/// Before any lane has text the panel shows its own start screen, not the lanes. The PNG shows it.
+#[tokio::test]
+async fn recognition_opens_on_a_start_screen() {
+    let helper = Helper::spawn("recognition_opens_on_a_start_screen").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let lanes = vec![
+        lane("doubao", LaneState::Listening, ""),
+        lane("xunfei", LaneState::Listening, ""),
+        lane("sensevoice", LaneState::Listening, ""),
+    ];
+    let state = show(&helper, &tx, &mut inbound, voice_scene(1, SpeechPhase::Listening, lanes, None)).await;
+    assert!(state["live"].is_null());
+    assert_eq!(state["lanes"].as_array().map(Vec::len), Some(3));
+}
+
+/// While recognition is still going on the lanes are spliced already (decision 0088): a lane that lags behind adds no fork at the tail. The PNG shows it.
+#[tokio::test]
+async fn lanes_are_spliced_while_still_recognizing() {
+    let helper = Helper::spawn("lanes_are_spliced_while_still_recognizing").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let lanes = vec![
+        lane("doubao", LaneState::Listening, "帮我把哈基的发布流程整理一下，周三之前推到仓库"),
+        lane("xunfei", LaneState::Listening, "帮我把哈基的发步流程整理一下，周四之前"),
+        lane("sensevoice", LaneState::Listening, "帮我把哈吉的发布流程"),
+    ];
+    let state = show(&helper, &tx, &mut inbound, voice_scene(1, SpeechPhase::Listening, lanes, None)).await;
+    let forks: Vec<&Value> = state["live"]["forks"].as_array().expect("spliced").iter().filter(|p| p.is_object()).collect();
+    assert_eq!(forks.len(), 3);
+    assert!(state["choice"].is_null(), "no choice card yet");
+}
+
+/// The fork view (decision 0088): the Scene carries the shared sentence with the differing places marked out; the PNG shows it.
+#[tokio::test]
+async fn choice_shows_the_sentence_with_its_forks() {
+    let helper = Helper::spawn("choice_shows_the_sentence_with_its_forks").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let choice = VoiceChoice {
+        items: vec![
+            choice_item(&["doubao", "azure"], "帮我把哈基的发布流程整理一下，周三之前推到仓库"),
+            choice_item(&["xunfei"], "帮我把哈基的发步流程整理一下，周四之前推到仓库"),
+            choice_item(&["sensevoice"], "帮我把哈吉的发布流程整理一下，周日之前推到了仓库"),
+        ],
+        highlight: 0,
+        auto_index: 0,
+        differences: 4,
+        countdown_ms: 4000,
+        countdown_total_ms: 6000,
+    };
+    let state = show(&helper, &tx, &mut inbound, voice_scene(1, SpeechPhase::Recognizing, vec![], Some(choice))).await;
+    let forks: Vec<&Value> = state["choice"]["forks"].as_array().expect("aligned").iter().filter(|p| p.is_object()).collect();
+    assert_eq!(forks.len(), 4);
+    assert_eq!(forks[2]["r"].as_array().map(Vec::len), Some(3));
+    assert_eq!(forks[2]["of"], json!([0, 1, 2]));
+}
+
 /// Two engines say the same sentence: merged into one item with the names joined; the other item on its own row.
 #[tokio::test]
 async fn merged_choice_lists_both_engines_on_one_item() {
@@ -796,8 +857,8 @@ async fn single_engine_panel_has_no_multi_engine_state() {
 }
 
 
-fn record(engine: &str, picks: u32, won: u32) -> EngineRecord {
-    EngineRecord { engine_id: engine.into(), picks, won }
+fn record(engine: &str, places: u32, won: u32) -> EngineRecord {
+    EngineRecord { engine_id: engine.into(), places, won }
 }
 
 /// The same scene as step `dual-small-3-sentence`: two lanes listening, one draft with two differences, with a selection-rate bar

@@ -339,6 +339,7 @@ async fn choose(
             action: action as i32,
             index,
             engine_id: String::new(),
+            text: String::new(),
         }),
     )
     .await
@@ -392,6 +393,7 @@ async fn pick_lane(
             action: ChooseAction::PickLane as i32,
             index: 0,
             engine_id: engine_id.to_string(),
+            text: String::new(),
         }),
     )
     .await
@@ -1233,13 +1235,13 @@ async fn automatic_pick_uses_the_first_selected_engine_in_configured_order() {
 fn record_of(record: &[pb::EngineRecord]) -> Vec<(String, u32, u32)> {
     record
         .iter()
-        .map(|r| (r.engine_id.clone(), r.picks, r.won))
+        .map(|r| (r.engine_id.clone(), r.places, r.won))
         .collect()
 }
 
 fn rec(list: &[(&str, u32, u32)]) -> Vec<(String, u32, u32)> {
     list.iter()
-        .map(|(id, picks, won)| (id.to_string(), *picks, *won))
+        .map(|(id, places, won)| (id.to_string(), *places, *won))
         .collect()
 }
 
@@ -1374,11 +1376,50 @@ async fn a_human_confirm_is_counted_and_shown_on_the_next_lanes_and_choice() {
         "the record must not contain recognized text: {written}"
     );
 
-    // Second time: one item per configured engine, in config order; b was picked once, a appeared once but was not picked.
+    // Second time: one item per configured engine, in config order; the two results differ in two places, and b was picked.
     speak(&mut rig.client, &session).await;
-    assert_eq!(events.lanes_record().await, rec(&[("a", 1, 0), ("b", 1, 1)]));
+    assert_eq!(events.lanes_record().await, rec(&[("a", 2, 0), ("b", 2, 2)]));
     let choice = events.choice().await;
-    assert_eq!(record_of(&choice.record), rec(&[("a", 1, 0), ("b", 1, 1)]));
+    assert_eq!(record_of(&choice.record), rec(&[("a", 2, 0), ("b", 2, 2)]));
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_sentence_put_together_from_two_items_credits_each_engine_where_it_was_right() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.jsonl");
+    let mut rig = rig_history(
+        vec![
+            ("a", speech("今天天气很好"), FakeHealth::Ready),
+            ("b", speech("今天天空很坏"), FakeHealth::Ready),
+        ],
+        0,
+        4000,
+        path.to_str().unwrap(),
+    )
+    .await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+
+    // Neither lane said this sentence: it is committed as it is, and each engine gets the one of the two places it had right.
+    speak(&mut rig.client, &session).await;
+    events.lanes_record().await;
+    let choice = events.choice().await;
+    let request = SpeechChooseRequest {
+        session_id: session.clone(),
+        choice_id: choice.choice_id,
+        action: ChooseAction::Confirm as i32,
+        index: 0,
+        engine_id: String::new(),
+        text: "今天天气很坏".to_string(),
+    };
+    let response = rig.client.speech_choose(request).await.expect("transport should succeed").into_inner();
+    assert_eq!(response.outcome, Some(speech_choose_response::Outcome::Result(())));
+    assert_eq!(events.final_text().await, "今天天气很坏");
+    events.ended().await;
+    wait_for_lines(&path, 1).await;
+    speak(&mut rig.client, &session).await;
+    assert_eq!(events.lanes_record().await, rec(&[("a", 2, 1), ("b", 2, 1)]));
     rig.finish().await;
 }
 
@@ -1442,7 +1483,7 @@ async fn a_merged_item_counts_every_engine_in_it() {
     speak(&mut rig.client, &session).await;
     assert_eq!(
         events.lanes_record().await,
-        rec(&[("a", 1, 1), ("b", 1, 1), ("c", 1, 0)])
+        rec(&[("a", 2, 2), ("b", 2, 2), ("c", 2, 0)])
     );
     rig.finish().await;
 }
@@ -1455,17 +1496,15 @@ async fn damaged_lines_and_lines_older_than_ninety_days_are_ignored() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let row = |t: u64, who: &str, agree: bool| {
-        format!(
-            "{{\"v\":1,\"t\":{t},\"card\":true,\"how\":\"pick\",\"end\":\"commit\",\"engines\":[{{\"who\":\"{who}\",\"card\":true,\"out\":\"final\",\"agree\":{agree}}}]}}"
-        )
+    let row = |t: u64, who: &str, won: u32| {
+        format!("{{\"v\":2,\"t\":{t},\"engines\":[{{\"who\":\"{who}\",\"places\":1,\"won\":{won}}}]}}")
     };
     let text = [
-        "this is not json but says pick".to_string(),
-        row(now - 91 * 86_400, "a", true), // outside the window
-        row(now - 3600, "a", true),
-        "{\"v\":1,\"t\":".to_string(), // cut off partway
-        row(now - 7200, "b", false),
+        "this is not json".to_string(),
+        row(now - 91 * 86_400, "a", 1), // outside the window
+        row(now - 3600, "a", 1),
+        "{\"v\":2,\"t\":".to_string(), // cut off partway
+        row(now - 7200, "b", 0),
     ]
     .join("\n");
     std::fs::write(&path, text + "\n").unwrap();
@@ -2073,13 +2112,10 @@ async fn an_engine_that_is_not_running_is_left_out_of_the_record() {
         .unwrap()
         .as_secs();
     // b was picked before, but it did not start in this segment: it must not appear in the pick-rate bar.
-    let row = |who: &str, agree: bool| {
-        format!(
-            "{{\"v\":1,\"t\":{},\"card\":true,\"how\":\"pick\",\"end\":\"commit\",\"engines\":[{{\"who\":\"{who}\",\"card\":true,\"out\":\"final\",\"agree\":{agree}}}]}}",
-            now - 3600
-        )
+    let row = |who: &str, won: u32| {
+        format!("{{\"v\":2,\"t\":{},\"engines\":[{{\"who\":\"{who}\",\"places\":1,\"won\":{won}}}]}}", now - 3600)
     };
-    let text = [row("a", true), row("b", true), row("c", false)].join("\n");
+    let text = [row("a", 1), row("b", 1), row("c", 0)].join("\n");
     std::fs::write(&path, text + "\n").unwrap();
     let mut rig = rig_history(
         vec![

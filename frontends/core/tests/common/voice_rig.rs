@@ -497,18 +497,18 @@ pub fn item(engines: &[&'static str], text: &'static str) -> ItemSpec {
 
 pub struct RecordSpec {
     pub engine: &'static str,
-    pub picks: u32,
+    pub places: u32,
     pub won: u32,
 }
 
-pub fn rec(engine: &'static str, picks: u32, won: u32) -> RecordSpec {
-    RecordSpec { engine, picks, won }
+pub fn rec(engine: &'static str, places: u32, won: u32) -> RecordSpec {
+    RecordSpec { engine, places, won }
 }
 
 fn records(specs: &[RecordSpec]) -> Vec<pb::EngineRecord> {
     specs
         .iter()
-        .map(|r| pb::EngineRecord { engine_id: r.engine.to_string(), picks: r.picks, won: r.won })
+        .map(|r| pb::EngineRecord { engine_id: r.engine.to_string(), places: r.places, won: r.won })
         .collect()
 }
 

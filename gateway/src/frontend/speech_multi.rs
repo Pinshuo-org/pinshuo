@@ -32,6 +32,7 @@ use tokio::time::Instant;
 use crate::gateway::Link;
 use crate::BackendHandle;
 
+use super::speech_history;
 use super::decision_log::SpeechTiming;
 use super::error::Failure;
 use super::session::{Core, Orphan, Session, SessionState};
@@ -1046,6 +1047,24 @@ async fn countdown_task(
     emit_and_end(&core, &session, &mut st, gen, text, decision_seq).await;
 }
 
+/// Longest sentence a CONFIRM may carry, in bytes.
+const MAX_COMPOSED_BYTES: usize = 16 * 1024;
+
+/// What a CONFIRM with its own sentence (decision 0088) refers to: the item that reads exactly like it, or else `index` plus the sentence itself.
+/// Without a sentence (and for MOVE) it is just `index`.
+fn composed_choice(items: &[Item], index: usize, request: &pb::SpeechChooseRequest) -> Result<(usize, Option<String>), Failure> {
+    if request.action != ChooseAction::Confirm as i32 || request.text.is_empty() {
+        return Ok((index, None));
+    }
+    if request.text.len() > MAX_COMPOSED_BYTES || request.text.chars().any(|c| c.is_control() && c != '\n') {
+        return Err(Failure::invalid_request("组合出的文字不合法"));
+    }
+    Ok(match items.iter().position(|item| item.text == request.text) {
+        Some(same) => (same, None),
+        None => (index, Some(request.text.clone())),
+    })
+}
+
 /// SpeechChoose: move the highlight (stops the countdown) or confirm an item.
 pub(crate) async fn choose(
     core: &Arc<Core>,
@@ -1076,6 +1095,7 @@ pub(crate) async fn choose(
     if index >= choice.items.len() {
         return Err(Failure::invalid_request("选择的序号超出范围"));
     }
+    let (index, composed) = composed_choice(&choice.items, index, request)?;
     match ChooseAction::try_from(request.action).unwrap_or(ChooseAction::Unspecified) {
         ChooseAction::Move => {
             choice.highlight = request.index;
@@ -1084,8 +1104,13 @@ pub(crate) async fn choose(
             Ok(())
         }
         ChooseAction::Confirm => {
-            let text = choice.items[index].text.clone();
-            let picked = choice.items[index].clone();
+            // A sentence put together from several items (decision 0088) belongs to no engine as a whole: it is committed and labelled as confirmed with no engine; the pick rates are scored per place below.
+            let mixed = composed.is_some();
+            let text = composed.unwrap_or_else(|| choice.items[index].text.clone());
+            let mut picked = choice.items[index].clone();
+            if mixed {
+                picked.engine_ids.clear();
+            }
             // Export (decision 0049): the person confirmed; this is a trusted label.
             let timing = last_choice_timing(core);
             let lanes = || last_choice_lanes(core);
@@ -1098,18 +1123,15 @@ pub(crate) async fn choose(
                 &timing,
                 &lanes,
             );
-            // The person confirmed an item: record whether each engine on this card was selected (counts only, not text). The file write goes to a blocking thread, and this does not wait for it.
-            let answered: Vec<(String, bool)> = choice
-                .items
-                .iter()
-                .enumerate()
-                .flat_map(|(i, item)| item.engine_ids.iter().map(move |id| (id.clone(), i == index)))
-                .collect();
+            // The person confirmed: score every engine on this card against what is committed (counts only, not text). This goes to a blocking thread, and is not waited for.
             let history = core.history.clone();
-            std::mem::drop(tokio::task::spawn_blocking(move || history.append_pick(&answered)));
+            let (committed, items) = (text.clone(), choice.items.clone());
+            std::mem::drop(tokio::task::spawn_blocking(move || history.append_pick(&speech_history::score(&committed, &items))));
             // Evaluation corpus (decision 0032, off by default): written by the corpus tap from the `Selected` edge above (each engine's own result plus the item the person picked).
-            if let Some(last) = core.last_choice().as_mut() {
-                last.selected = raw_position(&last.items, &picked);
+            if !mixed {
+                if let Some(last) = core.last_choice().as_mut() {
+                    last.selected = raw_position(&last.items, &picked);
+                }
             }
             emit_and_end(core, session, &mut st, gen, text, decision_seq).await;
             Ok(())
@@ -1317,6 +1339,7 @@ fn choose_reopened(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSta
     if index >= choice.items.len() {
         return Err(Failure::invalid_request("选择的序号超出范围"));
     }
+    let (index, composed) = composed_choice(&choice.items, index, request)?;
     match ChooseAction::try_from(request.action).unwrap_or(ChooseAction::Unspecified) {
         ChooseAction::Move => {
             choice.highlight = request.index;
@@ -1330,14 +1353,17 @@ fn choose_reopened(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSta
             Ok(())
         }
         ChooseAction::Confirm => {
-            let text = choice.items[index].text.clone();
-            let engines = choice.items[index].engine_ids.clone();
+            let mixed = composed.is_some();
+            let text = composed.unwrap_or_else(|| choice.items[index].text.clone());
+            let engines = if mixed { Vec::new() } else { choice.items[index].engine_ids.clone() };
             st.reopened = None;
             let (target, translate) = {
                 let mut guard = core.last_choice();
                 match guard.as_mut() {
                     Some(last) => {
-                        last.selected = request.index;
+                        if !mixed {
+                            last.selected = index as u32;
+                        }
                         (last.decision_seq, last.translate.clone())
                     }
                     None => (None, String::new()),

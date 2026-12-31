@@ -661,12 +661,12 @@ message SpeechLane {
   string text = 3;      // draft or final text; may be empty in LISTENING/RECOGNIZING
 }
 
-// Over the past 90 days, how often a given engine's text was picked by a person on the choice card (the UI's "selection rate" bar).
-// Counts only human picks: number keys, Enter, and clicks; automatic countdown selection does not count. Contains only counts, no recognized text.
+// Over the past 90 days, how often a given engine read the sentence the way a person committed it (the UI's "selection rate" bar).
+// Counted per place where the results on a choice card differ, only for cards a person answered: number keys, Enter, clicks, and composed sentences; automatic countdown selection does not count. Contains only counts, no recognized text.
 message EngineRecord {
   string engine_id = 1;
-  uint32 picks = 2; // number of times this engine had final text and appeared on a choice card that a person answered (the denominator). 0 means no record yet; the UI shows "no record", not 0%
-  uint32 won = 3;   // of those, the number of times it was selected (its text is the same as the final committed text)
+  uint32 places = 2; // differing places on the answered cards this engine had final text on (the denominator). 0 means no record yet; the UI shows "no record", not 0%
+  uint32 won = 3;    // of those, the places where its text reads like the committed one
 }
 
 // Full snapshot of all lanes, in the engine order of the configuration.
@@ -710,6 +710,8 @@ message SpeechChooseRequest {
   ChooseAction action = 3;
   uint32 index = 4;
   string engine_id = 5; // used only for PICK_LANE: the engine identifier of the clicked lane
+  // Used only for CONFIRM (decision 0088): a sentence the user put together from the readings of several items. When not empty it is committed instead of the text of `index`.
+  string text = 6;
 }
 
 message SpeechChooseResponse {

@@ -22,6 +22,7 @@ use pinshuo_proto::client as pb;
 use serde_json::{json, Value};
 
 use super::speech_align::{self, LaneText};
+use super::speech_history;
 use super::speech_merge::{self, normalize, Item};
 
 const VERSION: u64 = 1;
@@ -232,19 +233,20 @@ impl fmt::Display for EvalReport {
 /// Replays all samples. Engine weights use leave-one-out: each sample's weight looks only at the picks in the other samples, and does not peek at its own answer.
 pub(crate) fn evaluate(samples: &[Sample], skipped: usize) -> EvalReport {
     let mut report = EvalReport { samples: samples.len(), skipped, ..EvalReport::default() };
-    // Each engine's (appearance count, chosen count), for leave-one-out. "Chosen" means its text equals the committed text after normalization.
+    // Each engine's (places, points), for leave-one-out, scored as the choice record scores a card.
     let mut totals: Vec<(String, u32, u32)> = Vec::new();
-    let tally = |sample: &Sample| -> Vec<(String, bool)> {
-        sample.lanes.iter().filter(|(_, t)| !normalize(t).is_empty()).map(|(who, t)| (who.clone(), normalize(t) == normalize(&sample.text))).collect()
+    let tally = |sample: &Sample| -> Vec<speech_history::EngineScore> {
+        let items: Vec<Item> = sample.lanes.iter().filter(|(_, t)| !normalize(t).is_empty()).map(|(who, t)| Item { engine_ids: vec![who.clone()], text: t.clone(), score: 0 }).collect();
+        speech_history::score(&sample.text, &items)
     };
     for sample in samples {
-        for (who, won) in tally(sample) {
-            match totals.iter_mut().find(|t| t.0 == who) {
+        for s in tally(sample) {
+            match totals.iter_mut().find(|t| t.0 == s.engine_id) {
                 Some(t) => {
-                    t.1 += 1;
-                    t.2 += won as u32;
+                    t.1 += s.places;
+                    t.2 += s.won;
                 }
-                None => totals.push((who, 1, won as u32)),
+                None => totals.push((s.engine_id, s.places, s.won)),
             }
         }
     }
@@ -267,9 +269,9 @@ pub(crate) fn evaluate(samples: &[Sample], skipped: usize) -> EvalReport {
         let record: Vec<pb::EngineRecord> = order
             .iter()
             .map(|id| {
-                let (picks, won) = totals.iter().find(|t| &t.0 == id).map(|t| (t.1, t.2)).unwrap_or((0, 0));
-                let (own_picks, own_won) = own.iter().filter(|(who, _)| who == id).fold((0, 0), |(p, w), (_, won)| (p + 1, w + *won as u32));
-                pb::EngineRecord { engine_id: id.clone(), picks: picks - own_picks, won: won - own_won }
+                let (places, won) = totals.iter().find(|t| &t.0 == id).map(|t| (t.1, t.2)).unwrap_or((0, 0));
+                let (own_places, own_won) = own.iter().filter(|s| &s.engine_id == id).fold((0, 0), |(p, w), s| (p + s.places, w + s.won));
+                pb::EngineRecord { engine_id: id.clone(), places: places - own_places, won: won - own_won }
             })
             .collect();
         let weights = speech_align::weights_from_record(&order, &record);

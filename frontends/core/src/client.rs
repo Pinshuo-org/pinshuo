@@ -420,6 +420,19 @@ impl Client {
             action: action as i32,
             index,
             engine_id: String::new(),
+            text: String::new(),
+        })
+    }
+
+    /// CONFIRM with a sentence put together from several items (decision 0088); an empty `text` is the plain CONFIRM of `index`.
+    pub fn speech_confirm_text(&self, session_id: &str, choice_id: u64, index: u32, text: String) -> Result<(), CallResult> {
+        self.speech_choose_request(pb::SpeechChooseRequest {
+            session_id: session_id.to_string(),
+            choice_id,
+            action: ChooseAction::Confirm as i32,
+            index,
+            engine_id: String::new(),
+            text,
         })
     }
 
@@ -431,6 +444,7 @@ impl Client {
             action: ChooseAction::PickLane as i32,
             index: 0,
             engine_id: engine_id.to_string(),
+            text: String::new(),
         })
     }
 

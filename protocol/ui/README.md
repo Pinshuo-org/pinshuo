@@ -62,7 +62,7 @@ Gateway                         UI helper process (Rust + Qt Quick)
 Multi-engine speech draws the lane view (`VoicePanel.lanes`) before the choice card appears. When one lane already has text, clicking it sends `LanePicked{scene_seq, index}`, where `index` is in the same order as `lanes`; the frontend turns it into `SpeechChoose` (`PICK_LANE`) and immediately selects that lane's current text.
 
 - The window receives mouse input (still without keyboard focus) when at least one lane in the lane view has text; when none has text, clicks pass through. Lanes with no text, failed lanes, or lanes that heard nothing cannot be clicked.
-- The frontend only accepts clicks from the `Scene` that is drawing the lane view; clicks with an expired `scene_seq` are discarded; after the choice card appears, clicks go through `ChoicePicked`.
+- The frontend only accepts clicks from the `Scene` that is drawing the lane view; clicks with an expired `scene_seq` are discarded; after the choice card appears, clicks go through `ChoicePicked` (with `text` when the sentence was put together from several items; `ChoiceComposed` carries picks not yet confirmed, decision 0088).
 - A helper process with `mouse_pick` false cannot be clicked for lanes, and frontend behavior is unchanged.
 
 ## Silence countdown (`VoicePanel.idle_left_ms`, `idle_total_ms`)

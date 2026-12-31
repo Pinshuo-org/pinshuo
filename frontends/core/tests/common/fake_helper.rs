@@ -22,7 +22,7 @@ use pinshuo_proto::ui::frontend_message::Message as FrontendBody;
 use pinshuo_proto::ui::helper_message::Message as HelperBody;
 use pinshuo_proto::ui::ui_service_server::{UiService, UiServiceServer};
 use pinshuo_proto::ui::{
-    CancelRequested, CandidatePicked, ChoicePicked, DisplayFailure, DisplayState, LanePicked, FrontendMessage, HelperFeatures, HelperHello,
+    CancelRequested, CandidatePicked, ChoiceComposed, ChoicePicked, DisplayFailure, DisplayState, LanePicked, FrontendMessage, HelperFeatures, HelperHello,
     HelperMessage, SceneResult,
 };
 use tokio::net::UnixListener;
@@ -68,7 +68,7 @@ pub struct SeenChoice {
 #[derive(Debug, Clone, Default)]
 pub struct SeenRecord {
     pub engine_id: String,
-    pub picks: u32,
+    pub places: u32,
     pub won: u32,
 }
 
@@ -213,7 +213,17 @@ impl State {
 
     /// Pushes a `ChoicePicked` on the current stream (simulates a mouse click on item `index` of the choice card). `scene_seq` is the Scene seq. Returns whether there is a stream to push to.
     pub fn push_choice_picked(&self, scene_seq: u64, index: u32) -> bool {
-        self.push(HelperBody::ChoicePicked(ChoicePicked { scene_seq, index }))
+        self.push(HelperBody::ChoicePicked(ChoicePicked { scene_seq, index, text: String::new() }))
+    }
+
+    /// A click on "commit" with a sentence put together from several items.
+    pub fn push_choice_picked_text(&self, scene_seq: u64, index: u32, text: &str) -> bool {
+        self.push(HelperBody::ChoicePicked(ChoicePicked { scene_seq, index, text: text.to_string() }))
+    }
+
+    /// A sentence being put together, not yet confirmed.
+    pub fn push_choice_composed(&self, scene_seq: u64, text: &str) -> bool {
+        self.push(HelperBody::ChoiceComposed(ChoiceComposed { scene_seq, text: text.to_string() }))
     }
 
     /// Pushes a `CandidatePicked` on the current stream (simulates a mouse click on a row of the candidate page). Returns whether there is a stream to push to.
@@ -310,7 +320,7 @@ fn seen_scene(scene: &pinshuo_proto::ui::Scene) -> SeenScene {
         seen.record = voice
             .record
             .iter()
-            .map(|r| SeenRecord { engine_id: r.engine_id.clone(), picks: r.picks, won: r.won })
+            .map(|r| SeenRecord { engine_id: r.engine_id.clone(), places: r.places, won: r.won })
             .collect();
         if let Some(choice) = &voice.choice {
             seen.has_choice = true;

@@ -327,7 +327,7 @@ fn choice_record() {
         if let Some(last) = all.last() {
             for rec in &last.record {
                 if rec.engine_id == engine {
-                    out = (rec.picks, rec.won);
+                    out = (rec.places, rec.won);
                 }
             }
         }
@@ -343,7 +343,7 @@ fn choice_record() {
         &[rec("doubao", 5, 3), rec("xunfei", 5, 2)],
     ));
     assert!(r.pump_until(|| ui.helper().scenes().last().is_some_and(|s| s.record.len() == 2)), "the lanes record reaches Scene.voice.record");
-    assert!(record_of("doubao") == (5, 3) && record_of("xunfei") == (5, 2), "picks and won are carried per engine");
+    assert!(record_of("doubao") == (5, 3) && record_of("xunfei") == (5, 2), "places and won are carried per engine");
     assert_eq!(ui.helper().scenes().last().unwrap().record[0].engine_id, "doubao", "the record keeps the engines' order");
     // The choice card carries no record: reuse the lanes' (the choice card appears while the UI still draws this one).
     r.gw.push_event(ev_choice(7, &two_items(), 0, 3000, 1, &[]));
@@ -393,6 +393,39 @@ fn choice_mouse() {
     r.gw.push_event(ev_phase(pb::SpeechPhase::Ended));
     assert!(r.pump_until(|| !r.host.commits().is_empty() && !r.voice.active()), "the final result ends the segment");
     assert_eq!(r.host.commits(), vec!["你号".to_string()], "the clicked text is committed");
+}
+
+#[test]
+fn a_sentence_put_together_on_the_card_is_committed_by_enter() {
+    isolate_config();
+    let ui = UiRig::new();
+    let r = Rig::with_ui(Some(ui.client().clone()));
+    r.begin_segment();
+    push_choose_ok(&r.gw);
+    push_choose_ok(&r.gw);
+    push_choose_ok(&r.gw);
+    push_choose_ok(&r.gw);
+    r.start_choice(7, &two_items(), 0, 0);
+    let mut choice_seq = 0;
+    assert!(
+        r.pump_until(|| {
+            for s in ui.helper().scenes() {
+                if s.has_choice {
+                    choice_seq = s.seq;
+                }
+            }
+            choice_seq != 0
+        }),
+        "the helper gets the choice scene"
+    );
+    // Picking readings stops the countdown with a MOVE that keeps the highlight; Enter then confirms with the sentence.
+    assert!(ui.helper().push_choice_composed(choice_seq, "你浩"), "a sentence put together on the choice scene");
+    assert!(r.pump_until(|| choose_calls(&r).len() == 1), "composing stops the countdown once");
+    assert!(r.voice.handle_choice_key(kind_of(0xff0d, false, false)));
+    assert!(r.pump_until(|| choose_calls(&r).len() == 2), "Enter sends CONFIRM");
+    let calls = choose_calls(&r);
+    assert_eq!((calls[0].action, calls[0].index, calls[0].text.as_str()), (pb::ChooseAction::Move as i32, 0, ""));
+    assert_eq!((calls[1].action, calls[1].index, calls[1].text.as_str()), (pb::ChooseAction::Confirm as i32, 0, "你浩"));
 }
 
 // Mouse: while recognition is still in progress (before the choice card appears), a click on one lane of the comparison panel -> PICK_LANE, carrying that lane's engine id.

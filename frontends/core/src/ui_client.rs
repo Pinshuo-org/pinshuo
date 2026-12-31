@@ -209,6 +209,8 @@ fn windows_ui_config(frontend_id: &str, get: &dyn Fn(&str) -> Option<String>) ->
 
 type SceneResultHandler = Box<dyn Fn(u64, DisplayState, DisplayFailure)>;
 type ChoiceHandler = Box<dyn Fn(u64, u32)>;
+type ChoiceTextHandler = Box<dyn Fn(u64, u32, String)>;
+type ComposedHandler = Box<dyn Fn(u64, String)>;
 type CandidateHandler = Box<dyn Fn(u64, u32, u64)>;
 type LinkLostHandler = Box<dyn Fn(&str)>;
 
@@ -220,7 +222,9 @@ pub struct UiHandlers {
     /// The user clicked cancel on the voice panel. Only given to the subscriber that currently owns the panel.
     pub cancel_requested: Option<Box<dyn Fn()>>,
     /// `(scene_seq, index)`: the user mouse-clicked item `index` of the choice card. `scene_seq` is the seq of the Scene that drew the choice card. Only given to the subscriber that currently owns the panel.
-    pub choice_picked: Option<ChoiceHandler>,
+    pub choice_picked: Option<ChoiceTextHandler>,
+    /// `(scene_seq, text)`: the user is putting a sentence together on the choice card, not yet confirmed.
+    pub choice_composed: Option<ComposedHandler>,
     /// `(scene_seq, index)`: while recognition is still in progress, the user mouse-clicked lane `index` of the comparison panel (lane view). `index` has the same order as `VoicePanel.lanes`. Only given to the subscriber that currently owns the panel.
     pub lane_picked: Option<ChoiceHandler>,
     /// `(scene_seq, index_in_page, snapshot)`: the user mouse-clicked a candidate on the candidate card. Only given to the subscriber that currently owns the panel.
@@ -938,13 +942,25 @@ impl Inner {
                         }));
                     }
                 }
+                Some(HelperBody::ChoiceComposed(composed)) => {
+                    if let Some((subscription, poster)) = self.owner_target() {
+                        let (scene_seq, text) = (composed.scene_seq, composed.text);
+                        poster(Box::new(move || {
+                            with_handlers(subscription, |h| {
+                                if let Some(choice_composed) = &h.choice_composed {
+                                    choice_composed(scene_seq, text);
+                                }
+                            })
+                        }));
+                    }
+                }
                 Some(HelperBody::ChoicePicked(picked)) => {
                     if let Some((subscription, poster)) = self.owner_target() {
-                        let (scene_seq, index) = (picked.scene_seq, picked.index);
+                        let (scene_seq, index, text) = (picked.scene_seq, picked.index, picked.text);
                         poster(Box::new(move || {
                             with_handlers(subscription, |h| {
                                 if let Some(choice_picked) = &h.choice_picked {
-                                    choice_picked(scene_seq, index);
+                                    choice_picked(scene_seq, index, text);
                                 }
                             })
                         }));
