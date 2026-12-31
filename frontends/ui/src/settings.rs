@@ -6,6 +6,8 @@
 //! | File (`~/.config/pinshuo/`) | Environment variable | Content |
 //! | --- | --- | --- |
 //! | `voice-size` | `PINSHUO_VOICE_SIZE` | `small` (default), `medium`, `large` |
+//! | `voice-fork-frame` | — | Frame around the fork column under the pointer: `blink` (default), `slow`, `fast`, `steady`, `off` |
+//! | `voice-fork-frame-color` | — | `yellow` (default), `green`, `blue`, `red`, `white` |
 //! | `voice-position` | `PINSHUO_VOICE_POSITION` | `upper-middle` (default, 12% of the screen height from the top), `middle`, `lower-middle` |
 //! | `voice-screen` | `PINSHUO_VOICE_SCREENS` | Screen preference: comma-separated. A number is the screen's position (from 1, see `--list-screens`); anything else is an output name. The first one that is connected is used |
 //! | `voice-suffix-enabled`, `voice-suffix-text` | — | Off and empty by default. When the switch is `on` and the single-line text is not empty, the frontend appends the text in full-width parentheses `（text）` when the final speech lands on screen |
@@ -72,6 +74,15 @@ pub fn voice_key(env: Option<&str>, base: Option<&Path>) -> (String, bool) {
         return (word.to_owned(), true);
     }
     (read_word(base, VOICE_KEY_FILE).unwrap_or_else(|| DEFAULT_VOICE_KEY.to_owned()), false)
+}
+
+/// The values of `voice-fork-frame` and `voice-fork-frame-color`: (name, display name), the default first.
+pub const FORK_FRAMES: [(&str, &str); 5] = [("blink", "闪烁"), ("slow", "慢闪"), ("fast", "快闪"), ("steady", "常亮"), ("off", "关闭")];
+pub const FORK_FRAME_COLORS: [(&str, &str); 5] = [("yellow", "黄"), ("green", "绿"), ("blue", "蓝"), ("red", "红"), ("white", "白")];
+
+/// The value of one of those two files; the default when it is missing or unknown.
+pub fn fork_frame_word(base: Option<&Path>, name: &str, choices: &[(&str, &str)]) -> String {
+    choice_word(base, name, &choices.iter().map(|c| c.0).collect::<Vec<_>>(), choices[0].0)
 }
 
 /// Level for a size name: 0 small, 1 medium, 2 large; unrecognized gives None.

@@ -578,6 +578,26 @@ pub const SETTINGS: &[Setting] = &[
         summary: "Sound while the pointer moves across the forks of the voice choice card, or off",
     },
     Setting {
+        key: "voice-fork-frame",
+        env: None,
+        kind: Kind::Choice {
+            choices: &["blink", "slow", "fast", "steady", "off"],
+            default: "blink",
+            ignore_case: false,
+        },
+        summary: "Frame around the fork column under the pointer: blinking (blink, slow, fast), steady, or off",
+    },
+    Setting {
+        key: "voice-fork-frame-color",
+        env: None,
+        kind: Kind::Choice {
+            choices: &["yellow", "green", "blue", "red", "white"],
+            default: "yellow",
+            ignore_case: false,
+        },
+        summary: "Color of the frame around the fork column under the pointer",
+    },
+    Setting {
         key: "voice-sound-volume",
         env: None,
         kind: Kind::Choice {

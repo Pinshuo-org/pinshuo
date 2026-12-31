@@ -17,6 +17,9 @@ Item {
     property color good
     property color warn
     property bool interactive: true           // false while recognition is still going on: the readings only show, nothing is picked yet
+    property string frameStyle: "blink"       // Settings `voice-fork-frame`: blink, slow, fast, steady or off
+    property string frameColor: "yellow"      // Settings `voice-fork-frame-color`; yellow and green are the theme's
+    readonly property color frameInk: ({ green: good, blue: "#4da3ff", red: "#ff5f57", white: paper })[frameColor] || warn
     property int minReadings: 1               // Rows kept free, so the panel does not jump while forks appear and go
     property bool reserve: false              // Keep the room for the columns even before there is any
     readonly property int maxShown: 5         // Readings per column; the rest are only in the row list
@@ -112,6 +115,22 @@ Item {
         return { fork: at.fork, text: (mark ? mark + "  " : "") + f.r[at.readingIndex].names.join(" · ") }
     }
     property int hoverLink: -1                // The column the pointer is on; its places in the sentence light up
+    // The lane under the pointer, framed with a glow: { x, width } in view coordinates, or null. A lane takes half of the gap
+    // to each neighbour, so there is no dead spot between two of them; the switches after the chain are lanes too.
+    readonly property var lane: {
+        if (!(area.containsMouse || area.pressed) || area.mouseX < 0 || area.mouseX > width || area.mouseY < 0 || area.mouseY >= lineH) return null
+        var half = cols.spacing / 2, x = area.mouseX + camX
+        var laid = cols.width                 // Read so the binding follows the layout
+        for (var c = 0; laid >= 0 && c < cellRep.count; ++c) {
+            var it = cellRep.itemAt(c)
+            if (it && x >= pad + it.x - half && x < pad + it.x + it.width + half) return { x: pad + it.x - half - camX, width: it.width + half * 2 }
+        }
+        for (var o = 0; chained && o < options.length; ++o) {
+            var left = optionX(o) - optionGap / 2
+            if (x >= left && x < left + optionW + optionGap) return { x: left - camX, width: optionW + optionGap }
+        }
+        return null
+    }
     readonly property int cursorLink: cursor >= 0 && cursor < columns.length && forks[columns[cursor]] ? forks[columns[cursor]].link : -1
     function esc(t) { return t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") }
     property var landing: ({})                // Forks whose new word is still flying to the sentence
@@ -751,6 +770,43 @@ Item {
         Text { anchors.centerIn: parent; text: "上屏"; color: view.ink; font.family: view.family; font.pixelSize: Math.round(view.textPx * 0.75); font.weight: Font.Bold }
     }
 
+    }
+
+    Rectangle {   // The whole lane under the pointer, framed by a light. Outside the clipped window so the glow is whole at both ends.
+        id: laneFrame
+        objectName: "forkLaneFrame"
+        property real glow: 1
+        visible: view.frameStyle !== "off" && view.lane !== null && view.columns.length > 0
+        // A lane scrolled partly out of view is framed up to the side of the card
+        x: view.lane ? Math.max(-4, view.lane.x + 2) : 0
+        width: view.lane ? Math.max(0, Math.min(view.width + 4, view.lane.x + view.lane.width - 2) - x) : 0
+        y: view.lead - 4
+        height: view.lineH - y
+        radius: 12
+        color: "transparent"
+        border.width: 2
+        border.color: Qt.rgba(view.frameInk.r, view.frameInk.g, view.frameInk.b, 0.45 + 0.55 * glow)
+        Repeater {   // The halo: wider and fainter rings around the frame
+            model: 3
+            delegate: Rectangle {
+                required property int index
+                anchors.fill: parent
+                anchors.margins: -2 * (index + 1)
+                radius: laneFrame.radius + 2 * (index + 1)
+                color: "transparent"
+                border.width: 2
+                border.color: view.frameInk
+                opacity: laneFrame.glow * [0.32, 0.18, 0.08][index]
+            }
+        }
+        readonly property int half: view.dur(view.frameStyle === "slow" ? 1100 : view.frameStyle === "fast" ? 220 : 450)
+        SequentialAnimation on glow {   // Steady when chosen, and with reduced motion
+            running: laneFrame.visible && !view.calm && view.frameStyle !== "steady"
+            loops: Animation.Infinite
+            onRunningChanged: if (!running) laneFrame.glow = 1
+            NumberAnimation { to: 0.15; duration: laneFrame.half; easing.type: Easing.InOutSine }
+            NumberAnimation { to: 1; duration: laneFrame.half; easing.type: Easing.InOutSine }
+        }
     }
 
     Column {   // No difference yet: the reserved room says so instead of staying empty

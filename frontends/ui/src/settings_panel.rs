@@ -879,6 +879,25 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
     );
     sound_fork.choices = sound::fork_styles().map(|(name, label)| (name.to_owned(), label.to_owned())).collect();
 
+    let mut fork_frame = entry(
+        "fork_frame",
+        "分歧点甬道框",
+        Control::Choice,
+        "",
+        "在分歧视图里用一个发光的框围住鼠标所在的那一列。可以选闪烁的快慢、常亮或不显示；开了减少动态效果时框常亮。下次说话时生效。",
+        "语音 分歧 分歧点 甬道 列 框 边框 辅助线 闪烁 常亮 显示 关闭 fork lane frame blink",
+    );
+    fork_frame.choices = choices(&settings::FORK_FRAMES);
+    let mut fork_frame_color = entry(
+        "fork_frame_color",
+        "甬道框颜色",
+        Control::Choice,
+        "",
+        "框和光晕的颜色。黄和绿跟随配色主题。下次说话时生效。",
+        "语音 分歧 分歧点 甬道 框 颜色 黄 绿 蓝 红 白 fork lane frame color",
+    );
+    fork_frame_color.choices = choices(&settings::FORK_FRAME_COLORS);
+
     let mut candidate_ui = entry(
         "candidate_ui",
         "候选窗样式",
@@ -1468,7 +1487,7 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
                 hotwords_group,
                 terms_group,
                 node_group("merging", "vocab", "词表文件", vec![vocab_dir]),
-                stage_group("selecting", "选择 · Selecting", vec![selecting_info, sound_fork]),
+                stage_group("selecting", "选择 · Selecting", vec![selecting_info, sound_fork, fork_frame, fork_frame_color]),
                 node_group("selecting", "decision-log", "决策导出", vec![tap_decision_log]),
                 node_group("selecting", "eval-corpus", "评测语料", vec![tap_eval_corpus]),
                 stage_group("finalizing", "定稿 · Finalizing", vec![finalizing_info]),
@@ -2038,6 +2057,8 @@ impl Model {
             }
             "sound_style" => (settings::choice_word(base, "voice-sound-style", &sound::styles().map(|(n, _)| n).collect::<Vec<_>>(), sound::DEFAULT_STYLE), false),
             "sound_fork" => (settings::choice_word(base, "voice-sound-fork", &sound::fork_styles().map(|(n, _)| n).collect::<Vec<_>>(), sound::DEFAULT_FORK_STYLE), false),
+            "fork_frame" => (settings::fork_frame_word(base, "voice-fork-frame", &settings::FORK_FRAMES), false),
+            "fork_frame_color" => (settings::fork_frame_word(base, "voice-fork-frame-color", &settings::FORK_FRAME_COLORS), false),
             "sound_volume" => (settings::choice_word(base, "voice-sound-volume", &sound::VOLUMES.map(|(n, _)| n), sound::DEFAULT_VOLUME), false),
             "candidate_ui" => (settings::choice_word(base, settings::CANDIDATE_UI_FILE, &CANDIDATE_UI_CHOICES.map(|(n, _)| n), CANDIDATE_UI_CHOICES[0].0), false),
             "candidate_theme" => (settings::choice_word(base, settings::CARD_THEME_FILE, &theme_ids(self.themes.themes()), theme::THEME_SYSTEM), false),
@@ -2858,6 +2879,8 @@ impl Model {
                 effects.push(Effect::PreviewFork);
                 self.write_file("voice-sound-fork", &format!("{value}\n"))
             }
+            "fork_frame" => self.write_file("voice-fork-frame", &format!("{value}\n")),
+            "fork_frame_color" => self.write_file("voice-fork-frame-color", &format!("{value}\n")),
             "candidate_ui" => self.write_file(settings::CANDIDATE_UI_FILE, &format!("{value}\n")),
             "candidate_theme" => self.write_file(settings::CARD_THEME_FILE, &format!("{value}\n")),
             "candidate_scheme" => self.write_file(settings::CARD_SCHEME_FILE, &format!("{value}\n")),
@@ -3933,6 +3956,8 @@ mod tests {
             ("idle_timeout", "voice-idle-timeout"),
             ("sound_style", "voice-sound-style"),
             ("sound_fork", "voice-sound-fork"),
+            ("fork_frame", "voice-fork-frame"),
+            ("fork_frame_color", "voice-fork-frame-color"),
             ("sound_volume", "voice-sound-volume"),
             ("candidate_ui", "candidate-ui"),
             ("candidate_scheme", "candidate-scheme"),
@@ -3964,6 +3989,8 @@ mod tests {
             ("stop_keys", "voice-stop-keys"),
             ("sound_style", "voice-sound-style"),
             ("sound_fork", "voice-sound-fork"),
+            ("fork_frame", "voice-fork-frame"),
+            ("fork_frame_color", "voice-fork-frame-color"),
             ("sound_volume", "voice-sound-volume"),
             ("candidate_ui", "candidate-ui"),
             ("candidate_theme", "candidate-theme"),

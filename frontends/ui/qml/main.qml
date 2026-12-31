@@ -2273,6 +2273,8 @@ Window {
                 objectName: "liveForkView"
                 motion: root.k
                 width: parent.width
+                frameStyle: ui.forkFrame
+                frameColor: ui.forkFrameColor
                 height: implicitHeight
                 y: parent.height - implicitHeight          // too tall for the screen: the newest end stays in view
                 choice: root.liveData
@@ -2530,6 +2532,8 @@ Window {
             Arrive on opacity { id: forksArrive; running: false }
             motion: root.k
             entrance: !root.sawLive
+            frameStyle: ui.forkFrame
+            frameColor: ui.forkFrameColor
             x: root.cardPad
             y: root.headH + root.recordBlockH
             width: root.baseCardW - 2 * root.cardPad
