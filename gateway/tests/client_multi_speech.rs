@@ -1421,6 +1421,9 @@ async fn a_sentence_put_together_from_two_items_credits_each_engine_where_it_was
     assert_eq!(events.final_text().await, "今天天气很坏");
     events.ended().await;
     wait_for_lines(&path, 1).await;
+    // A reopened card brings the sentence back.
+    reopen(&mut rig.client, &session).await.expect("reopen should succeed");
+    assert_eq!(events.choice().await.composed, "今天天气很坏");
     speak(&mut rig.client, &session).await;
     assert_eq!(events.lanes_record().await, rec(&[("a", 2, 1), ("b", 2, 1)]));
     rig.finish().await;

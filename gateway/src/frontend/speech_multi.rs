@@ -117,6 +117,8 @@ pub(crate) struct Choice {
     /// The translation direction of the utterance, and whether the Gateway would translate a confirmed text (decision 0090): what the card says about it.
     pub translate: String,
     pub can_translate: bool,
+    /// `LastChoice::composed` on a reopened card; empty on a new one.
+    pub composed: String,
 }
 
 /// Whether a confirmed text asked to be translated would be (decision 0090). The direction only has to be a valid one.
@@ -133,6 +135,8 @@ pub(crate) struct LastChoice {
     pub differences: u32,
     /// Index in `items` of the lane that was finally selected at that time (confirmed by the person, or auto-selected by the countdown). When nothing was selected (cancelled, or replaced by a new speech), it is the lane of the auto-selected item.
     pub selected: u32,
+    /// The sentence put together from several items (decision 0088) when that was what was confirmed last; empty otherwise. A reopened card starts from it.
+    pub composed: String,
     pub record: Vec<pb::EngineRecord>,
     /// How long that utterance took (decision 0054); used by the exported decision when the card is confirmed or counts down.
     pub timing: SpeechTiming,
@@ -913,6 +917,7 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
             let auto = speech_merge::auto_index_weighted(&items, &order, &weights);
             Some(LastChoice {
                 selected: raw_position(&raw, &items[auto]),
+                composed: String::new(),
                 differences: spots as u32,
                 items: raw,
                 record: st
@@ -997,6 +1002,7 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
                 shown_at: Instant::now(),
                 translate: st.speech.as_ref().map(|seg| seg.translate.clone()).unwrap_or_default(),
                 can_translate: can_translate(core),
+                composed: String::new(),
             };
             let deadline = choice.deadline;
             let choice_id = choice.id;
@@ -1138,10 +1144,11 @@ pub(crate) async fn choose(
             let (committed, items) = (text.clone(), choice.items.clone());
             std::mem::drop(tokio::task::spawn_blocking(move || history.append_pick(&speech_history::score(&committed, &items))));
             // Evaluation corpus (decision 0032, off by default): written by the corpus tap from the `Selected` edge above (each engine's own result plus the item the person picked).
-            if !mixed {
-                if let Some(last) = core.last_choice().as_mut() {
+            if let Some(last) = core.last_choice().as_mut() {
+                if !mixed {
                     last.selected = raw_position(&last.items, &picked);
                 }
+                last.composed = if mixed { text.clone() } else { String::new() };
             }
             // Decision 0090: the person switched translation on or off on the card, for this sentence only.
             if let (Some(sent), Some(seg)) = (request.translate.as_deref(), st.speech.as_mut()) {
@@ -1276,6 +1283,7 @@ fn choice_event(choice: &Choice, record: Vec<pb::EngineRecord>) -> pb::SpeechCho
         record,
         translate: choice.translate.clone(),
         can_translate: choice.can_translate,
+        composed: choice.composed.clone(),
     }
 }
 
@@ -1334,6 +1342,7 @@ pub(crate) async fn reopen(core: &Arc<Core>, session: &Arc<Session>) -> Result<(
         shown_at: Instant::now(),
         translate: last.translate,
         can_translate: can_translate(core),
+        composed: last.composed,
     };
     let event = choice_event(&choice, last.record);
     st.reopened = Some(choice);
@@ -1382,6 +1391,7 @@ fn choose_reopened(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSta
                         if !mixed {
                             last.selected = index as u32;
                         }
+                        last.composed = if mixed { text.clone() } else { String::new() };
                         (last.decision_seq, last.translate.clone())
                     }
                     None => (None, String::new()),
