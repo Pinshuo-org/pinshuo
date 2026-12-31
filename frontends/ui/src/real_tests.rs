@@ -395,7 +395,8 @@ async fn real_kwin_multi_engine_panel_shows_and_can_be_captured() {
             differences: 2,
             countdown_ms: 4200,
             countdown_total_ms: 6000,
-        }),
+..Default::default()
+}),
     );
     merged.voice.as_mut().unwrap().record =
         vec![record("doubao", 120, 72), record("xunfei", 40, 9), record("sensevoice", 120, 31), record("azure", 0, 0)];

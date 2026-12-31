@@ -9,6 +9,7 @@
 //! | `voice-position` | `PINSHUO_VOICE_POSITION` | `upper-middle` (default, 12% of the screen height from the top), `middle`, `lower-middle` |
 //! | `voice-screen` | `PINSHUO_VOICE_SCREENS` | Screen preference: comma-separated. A number is the screen's position (from 1, see `--list-screens`); anything else is an output name. The first one that is connected is used |
 //! | `voice-suffix-enabled`, `voice-suffix-text` | — | Off and empty by default. When the switch is `on` and the single-line text is not empty, the frontend appends the text in full-width parentheses `（text）` when the final speech lands on screen |
+//! | `voice-commit-option-suffix`, `voice-commit-option-translate` | — | `on` by default. Whether the choice card offers the suffix and translation switches after its commit button (decision 0090) |
 //! | `voice-suffix-blacklist` | — | Empty by default. Comma-separated program ids (such as `qq`; case-insensitive, whole-string match). No suffix is appended when the current program is in the list (only fcitx5 can get the program id) |
 //! | `voice-sound-start`, `voice-sound-done` | `PINSHUO_VOICE_SOUND` (`off`, `start`, `done`) | `off` turns them off; no file, or any other content, means on |
 //! | `voice-sound-style`, `voice-sound-volume` | — | Sound style name (default `woodblock`), volume `low`/`medium`/`high` (default `medium`); unrecognized content falls back to the default |

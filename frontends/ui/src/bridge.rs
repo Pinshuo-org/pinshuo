@@ -42,6 +42,15 @@ pub static OUTBOX: OnceLock<Arc<Outbox>> = OnceLock::new();
 /// Full sequence number of the Scene holding the currently clickable panel (voice choice card); the protocol uses u64, but sequence numbers in UI properties have only 31 bits.
 static PICK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// What QML says about a switch of the choice card (decision 0090): 1 on, 0 off, anything else untouched.
+fn switched(value: i32) -> Option<bool> {
+    match value {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
 #[cxx_qt::bridge]
 pub mod qobject {
     unsafe extern "C++" {
@@ -117,12 +126,12 @@ pub mod qobject {
         /// "Commit" in the fork view: the sentence put together, over item `index` (the highlighted one).
         #[qinvokable]
         #[cxx_name = "choicePickText"]
-        fn choice_pick_text(self: &UiBridge, index: i32, text: QString);
+        fn choice_pick_text(self: &UiBridge, index: i32, text: QString, suffix: i32, translate: i32);
 
         /// A pick in the fork view that is not committed yet: the frontend stops the countdown and remembers the sentence.
         #[qinvokable]
         #[cxx_name = "choiceCompose"]
-        fn choice_compose(self: &UiBridge, text: QString);
+        fn choice_compose(self: &UiBridge, text: QString, suffix: i32, translate: i32);
 
         /// While recognition is still running, a mouse click on lane `index` in the comparison panel: sent back to the frontend through the interface protocol (LanePicked); the frontend uses that lane's current text right away.
         #[qinvokable]
@@ -266,22 +275,22 @@ impl qobject::UiBridge {
     }
 
     pub fn choice_pick(&self, index: i32) {
-        self.choice_pick_text(index, QString::default());
+        self.choice_pick_text(index, QString::default(), -1, -1);
     }
 
-    pub fn choice_compose(&self, text: QString) {
+    pub fn choice_compose(&self, text: QString, suffix: i32, translate: i32) {
         if let Some(outbox) = OUTBOX.get() {
             outbox.send(HelperMessage {
-                message: Some(helper_message::Message::ChoiceComposed(ChoiceComposed { scene_seq: PICK_SEQ.load(Ordering::SeqCst), text: text.to_string() })),
+                message: Some(helper_message::Message::ChoiceComposed(ChoiceComposed { scene_seq: PICK_SEQ.load(Ordering::SeqCst), text: text.to_string(), suffix: switched(suffix), translate: switched(translate) })),
             });
         }
     }
 
-    pub fn choice_pick_text(&self, index: i32, text: QString) {
+    pub fn choice_pick_text(&self, index: i32, text: QString, suffix: i32, translate: i32) {
         let Ok(index) = u32::try_from(index) else { return };
         if let Some(outbox) = OUTBOX.get() {
             outbox.send(HelperMessage {
-                message: Some(helper_message::Message::ChoicePicked(ChoicePicked { scene_seq: PICK_SEQ.load(Ordering::SeqCst), index, text: text.to_string() })),
+                message: Some(helper_message::Message::ChoicePicked(ChoicePicked { scene_seq: PICK_SEQ.load(Ordering::SeqCst), index, text: text.to_string(), suffix: switched(suffix), translate: switched(translate) })),
             });
         }
     }

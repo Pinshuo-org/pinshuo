@@ -1,4 +1,5 @@
-// Fork view of the voice choice card (decision 0088): the places where the texts differ are gathered at the top, one column of readings each, the one
+// Fork view of the voice choice card (decision 0088): the places where the texts differ are gathered at the top, one column of readings each on a single
+// track that never wraps and is looked at through a window as wide as the card (the camera: `camX`), the one
 // committed by default on a common middle row and the others above and below it; the whole sentence runs underneath as ordinary text. Pointing at a
 // column lights its place in the sentence; pressing on a reading and sweeping across picks one in each column and chains them. Keys are handled by the
 // frontend; a moved highlight arrives as a new `choice` and shows that item's readings.
@@ -19,21 +20,63 @@ Item {
     property int minReadings: 1               // Rows kept free, so the panel does not jump while forks appear and go
     property bool reserve: false              // Keep the room for the columns even before there is any
     readonly property int maxShown: 5         // Readings per column; the rest are only in the row list
-    // The highlighted item shares too little with the others: its own text is shown, without forks
-    readonly property string stray: choice && choice.out && choice.out.indexOf(choice.highlight) >= 0 ? choice.texts[choice.highlight] : ""
+    // The highlighted item takes no part in the forks: its own text is shown, until a reading is picked
+    readonly property string stray: !picked && choice && choice.out && choice.out.indexOf(choice.highlight) >= 0 ? choice.texts[choice.highlight] : ""
+    property bool picked: false               // A reading was picked here since the forks or the highlight last changed
     property real motion: 1                   // The panel's animation factor; 0 is reduced motion and everything lands at once
+    property string idleText                  // Shown with a waveform in the reserved room while there is no column
+    property real clock: 0                    // Seconds; moves the waveform
+    property real level: 0                    // Microphone volume, 0 to 1
     property bool entrance: true              // false when these columns were already on screen (live view handing over to the choice card)
     readonly property bool calm: motion <= 0
     function dur(ms) { return calm ? 0 : Math.round(ms * motion) }
     signal composed(string text)              // The sentence after a pick made with the mouse
     signal committed(string text)             // The button at the end of the chain was clicked, or a sweep was let go on it
+    // Switches after the end button (decision 0090): [{ kind, on }]. Each is a column of two, the default on the chain's row. `set` holds what the user chose
+    // (null: untouched). Letting go on the first button takes the defaults, and sweeping back past a column forgets what was chosen there.
+    readonly property var options: (interactive && choice && choice.options) || []
+    property var set: []
+    readonly property bool allSet: {
+        if (!chained || options.length === 0) return false
+        for (var i = 0; i < options.length; ++i) if (set[i] !== true && set[i] !== false) return false
+        return true
+    }
+    // For the bridge: 1 on, 0 off, -1 untouched
+    function flag(kind) {
+        for (var i = 0; i < options.length; ++i) if (options[i].kind === kind) return set[i] === true ? 1 : set[i] === false ? 0 : -1
+        return -1
+    }
+    function labelOf(kind, on) { return kind === "suffix" ? (on ? "加尾巴" : "不加尾巴") : (on ? "翻译" : "不翻译") }
+    readonly property real optionW: Math.ceil(fm.advanceWidth("不加尾巴")) + 18
+    readonly property real optionGap: 16
+    // Where the first button and the columns after it stand on the track
+    readonly property real commitX: pad + cols.width + linkW
+    function optionX(i) { return commitX + commitNode.width + linkW + i * (optionW + optionGap) }
+    readonly property real optionsW: chained && options.length ? linkW + options.length * (optionW + optionGap) - optionGap + linkW + commitNode.width : 0
+    function choose(i, on) {
+        if (set[i] === on) return false
+        var s = set.slice(); s[i] = on; set = s
+        held = true
+        Qt.callLater(chain.requestPaint)
+        return true
+    }
+    // Forgets the columns that start at or right of `trackX`
+    function forget(trackX) {
+        var s = set.slice(), changed = false
+        for (var i = 0; i < options.length; ++i)
+            if (optionX(i) > trackX && (s[i] === true || s[i] === false)) { s[i] = null; changed = true }
+        if (!changed) return false
+        set = s
+        Qt.callLater(chain.requestPaint)
+        return true
+    }
+    function commitDefaults() { forget(-1); view.committed(view.sentence) }
     // Every column is chained: the chain gets its end button
     readonly property bool chained: {
         if (!interactive || stray || columns.length === 0) return false
         for (var i = 0; i < columns.length; ++i) if (touched[columns[i]] !== true) return false
         return true
     }
-    onChainedChanged: Qt.callLater(chain.requestPaint)
     readonly property real linkW: 24          // Length of the last stroke, from the last column to the button
 
     readonly property var forks: forksOf(choice)
@@ -98,7 +141,78 @@ Item {
         return out
     }
 
-    implicitHeight: (view.columns.length || view.reserve ? Math.max(flow.implicitHeight, view.reserve ? view.lineH : 0) + 6 : 0) + line.implicitHeight
+    implicitHeight: (view.columns.length || view.reserve ? view.lineH + 6 : 0) + line.implicitHeight
+
+    // ---- The camera over the track of columns ----
+    property real camX: 0
+    readonly property real pad: 4             // Room for the "×n" tag and the frame at both ends of the track
+    readonly property real trackW: columns.length ? pad * 2 + cols.width + (interactive ? linkW + commitNode.width + optionsW : 0) : 0
+    readonly property real maxCam: Math.max(0, trackW - width)
+    readonly property real hintW: 80          // Width of the "还有 N 处" marks
+    property bool follow: true                // While recognizing the camera stays with the newest column, until the user looks elsewhere
+    property bool held: false                 // The countdown has already been told to stop
+    function clampCam(x) { return Math.max(0, Math.min(maxCam, x)) }
+    function moveCam(x, glide) {
+        var to = clampCam(x)
+        pan.stop()
+        if (glide && !calm && visible) { pan.from = camX; pan.to = to; pan.start() }
+        else camX = to
+    }
+    NumberAnimation { id: pan; target: view; property: "camX"; duration: view.dur(280); easing.type: Easing.OutQuint }
+    // The user moves the camera: looking further along must not let the countdown commit meanwhile
+    function look(x, glide) {
+        if (maxCam <= 0) return
+        hold()
+        follow = clampCam(x) >= maxCam - 1
+        moveCam(x, glide)
+    }
+    function hold() {
+        if (!interactive || held) return
+        held = true
+        view.composed("")
+    }
+    function cellOf(f) {
+        for (var c = 0; f >= 0 && f < forks.length && c < cellRep.count; ++c) {
+            var it = cellRep.itemAt(c)
+            if (it && it.fork && it.fork.link === forks[f].link) return it
+        }
+        return null
+    }
+    // Brings the column of fork `f` to the middle; the first and last ones stop at the ends of the track
+    function show(f) {
+        var cell = cellOf(f)
+        if (cell) moveCam(pad + cell.x + cell.width / 2 - width / 2, true)
+    }
+    // The pointer draws the track along: moving right in the right half brings later columns toward the middle, moving left in the left half goes back.
+    // Only movement does it, so a resting pointer holds still. A longer track goes faster, up to three times the pointer.
+    function drag(x, dx) {
+        if (maxCam <= 0 || !(dx > 0 ? x > width / 2 : x < width / 2)) return
+        look(camX + dx * Math.max(1, Math.min(3, maxCam / (width * 0.35))), false)
+    }
+    // Takes over from another view of the same columns, then goes back to the start
+    function arriveFrom(x) {
+        pan.stop()
+        camX = x
+        Qt.callLater(function () { view.moveCam(0, true) })
+    }
+    function hiddenColumns(before) {
+        var n = 0, total = cols.width          // Read so the binding follows the layout
+        for (var i = 0; total >= 0 && i < cellRep.count; ++i) {
+            var it = cellRep.itemAt(i)
+            if (it && (before ? pad + it.x < camX - 1 : pad + it.x + it.width > camX + width + 1)) ++n
+        }
+        return n
+    }
+    onMaxCamChanged: {
+        if (!visible) return
+        if (!interactive && follow) moveCam(maxCam, true)
+        else if (camX > maxCam) moveCam(maxCam, false)
+    }
+    onCamXChanged: chain.requestPaint()
+    onChainedChanged: {
+        chain.requestPaint()
+        if (chained && !area.sweeping) Qt.callLater(function () { view.moveCam(view.maxCam, true) })
+    }
 
     function forksOf(c) {
         var out = [], p = (c && c.forks) || []
@@ -125,6 +239,10 @@ Item {
             for (var m = 0; m < now.length; ++m) if (hl >= 0 && hl < now[m].of.length && now[m].of[hl] !== picks[m]) moved.push(m)
         if (key !== seenForks) landing = ({})
         seenForks = key; seenHighlight = hl
+        held = false
+        picked = false
+        set = []
+        if (now.length === 0) follow = true
         var p = [], t = []
         for (var i = 0; i < now.length; ++i) {
             p.push(hl >= 0 && hl < now[i].of.length ? now[i].of[hl] : 0)
@@ -133,6 +251,7 @@ Item {
         picks = p; touched = t
         syncColumns()
         for (var j = 0; j < moved.length; ++j) fly(moved[j])
+        if (moved.length) Qt.callLater(function () { view.show(moved[0]) })
         Qt.callLater(chain.requestPaint)
     }
     onChoiceChanged: sync()
@@ -146,6 +265,8 @@ Item {
         var p = picks.slice(), t = touched.slice()
         for (var g = 0; g < forks.length; ++g) if (forks[g].link === forks[f].link) { p[g] = i; t[g] = true }
         picks = p; touched = t
+        picked = true
+        held = true                           // A pick is followed by composed(), which stops the countdown
         for (var h = 0; h < forks.length; ++h) if (forks[h].link === forks[f].link) fly(h)
         Qt.callLater(chain.requestPaint)
         return true
@@ -153,11 +274,7 @@ Item {
     // The picked word leaves its column and lands on its place in the sentence
     function fly(f) {
         if (calm || !visible || stray) return
-        var link = forks[f].link, cell = null
-        for (var c = 0; c < cellRep.count; ++c) {
-            var it = cellRep.itemAt(c)
-            if (it && it.fork && it.fork.link === link) cell = it
-        }
+        var cell = cellOf(f)
         if (!cell || f >= spots.length) return
         var word = forks[f].r[picks[f] < forks[f].r.length ? picks[f] : 0].t
         if (!word) return
@@ -166,7 +283,7 @@ Item {
         var l = Object.assign({}, landing); l[f] = true; landing = l
         flyer.createObject(view, {
             word: word, fork: f,
-            fromX: cell.x + cell.width / 2, fromY: cell.y + yOf(placeOf(f, picks[f])) + 3,
+            fromX: Math.max(0, Math.min(width, pad + cell.x - camX + cell.width / 2)), fromY: yOf(placeOf(f, picks[f])) + 3,
             toX: mid, toY: line.y + a.y + (a.height - fm.height) / 2
         })
     }
@@ -210,8 +327,9 @@ Item {
             }
         }
     }
-    function nodeAt(x, y) {
-        var cell = flow.childAt(x, y)
+    function nodeAt(x, y, offscreen) {
+        if (!offscreen && (x < 0 || x > width)) return null
+        var cell = cols.childAt(x + camX - pad, y)
         if (!cell || !cell.fork) return null
         var ly = y - cell.y - lead, row = Math.floor(ly / (nodeH + gap))
         if (row < 0 || ly - row * (nodeH + gap) > nodeH) return null
@@ -220,11 +338,43 @@ Item {
         return { fork: cell.f, readingIndex: cell.readingAt(place) }
     }
 
+    // The switch at (x, y): { index, on }, or null
+    function optionAt(x, y, offscreen) {
+        if (!chained || (!offscreen && (x < 0 || x > width))) return null
+        for (var i = 0; i < options.length; ++i) {
+            var left = optionX(i) - camX
+            if (x < left || x > left + optionW) continue
+            if (y >= yOf(0) && y <= yOf(0) + nodeH) return { index: i, on: options[i].on }
+            if (y >= yOf(1) && y <= yOf(1) + nodeH) return { index: i, on: !options[i].on }
+        }
+        return null
+    }
+
+    // The fork whose word in the sentence is at (x, y), or -1
+    function forkAt(x, y) {
+        var ly = y - line.y
+        if (ly < 0 || ly > line.height) return -1
+        var at = line.positionAt(x, ly)
+        for (var f = 0; f < spots.length; ++f) {
+            if (at < spots[f][0] || at > spots[f][0] + spots[f][1]) continue
+            var r = line.positionToRectangle(at)
+            if (Math.abs(r.x - x) <= view.textPx && ly >= r.y && ly <= r.y + r.height) return f
+        }
+        return -1
+    }
+
     FontMetrics { id: fm; font.family: view.family; font.pixelSize: view.textPx }
 
-    Flow {
-        id: flow
-        width: view.width - commitNode.width - view.linkW    // Room kept after the last column for the end button
+    Item {   // The window onto the track
+    id: lens
+    width: view.width
+    height: view.lineH
+    clip: true
+    visible: view.columns.length > 0
+
+    Row {
+        id: cols
+        x: view.pad - view.camX
         spacing: 16
         move: Transition { NumberAnimation { properties: "x,y"; duration: view.dur(240); easing.type: Easing.OutQuint } }
         Repeater {
@@ -279,7 +429,7 @@ Item {
                         readonly property int readingIndex: shown ? cell.readingAt(index) : -1
                         readonly property var reading: shown && readingIndex < cell.fork.r.length ? cell.fork.r[readingIndex] : ({ t: "", names: [], colors: [] })
                         readonly property string word: reading ? reading.t : ""
-                        readonly property bool on: shown && view.picks[cell.f] === readingIndex
+                        readonly property bool on: shown && !view.stray && view.picks[cell.f] === readingIndex
                         readonly property bool taken: on && view.touched[cell.f] === true
                         x: 0
                         y: view.yOf(index)
@@ -298,7 +448,10 @@ Item {
                         Accessible.name: reading ? (reading.t || "不要这段") + "，" + reading.names.join("、") : ""
                         Accessible.checked: on
                         Accessible.ignored: !shown
-                        Accessible.onPressAction: if (view.interactive && view.pick(cell.f, readingIndex)) view.composed(view.sentence)
+                        Accessible.onPressAction: {
+                            view.show(cell.f)
+                            if (view.interactive && view.pick(cell.f, readingIndex)) view.composed(view.sentence)
+                        }
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
                             y: 3
@@ -339,7 +492,7 @@ Item {
                 }
                 // The frame of what would be committed slides between readings: paper color by default, green once picked by hand
                 Rectangle {
-                    visible: cell.fork !== null
+                    visible: cell.fork !== null && !view.stray   // No frame while the sentence shown is not made of these readings
                     y: cell.slideY
                     width: cell.width; height: view.nodeH; radius: 10
                     color: "transparent"
@@ -351,9 +504,191 @@ Item {
         }
     }
 
+    // The chain joins the picked readings from column to column; one stroke along the whole track
+    Canvas {
+        id: chain
+        anchors.fill: parent
+        // How far along the track the chain is drawn; it grows toward the last pick
+        property real drawn: 0
+        property real end: 0
+        onDrawnChanged: requestPaint()
+        onEndChanged: {
+            if (view.calm || end < drawn) { grow.stop(); drawn = end }
+            else { grow.to = end; grow.restart() }
+        }
+        NumberAnimation { id: grow; target: chain; property: "drawn"; duration: view.dur(320); easing.type: Easing.OutCubic }
+        onPaint: {
+            var c = getContext("2d")
+            c.reset()
+            c.clearRect(0, 0, width, height)
+            c.translate(-view.camX, 0)
+            c.strokeStyle = view.good
+            c.lineWidth = 3
+            c.lineCap = "round"
+            c.globalAlpha = 0.75
+            c.beginPath()
+            c.rect(0, 0, chain.drawn, height)
+            c.clip()
+            var prev = null, last = 0
+            for (var i = 0; i < cellRep.count; ++i) {
+                var cell = cellRep.itemAt(i)
+                if (!cell || view.touched[cell.f] !== true) continue
+                var left = view.pad + cell.x
+                var here = { x0: left, x1: left + cell.width, y: cell.slideY + view.nodeH / 2 }
+                last = here.x0
+                if (prev) {
+                    var mid = (prev.x1 + here.x0) / 2
+                    c.beginPath()
+                    c.moveTo(prev.x1, prev.y)
+                    c.bezierCurveTo(mid, prev.y, mid, here.y, here.x0, here.y)
+                    c.stroke()
+                }
+                prev = here
+            }
+            if (view.chained && prev) {
+                // With switches behind it the button stands on the default row, so a straight sweep through them keeps every default
+                var by = view.options.length ? view.yOf(0) + view.nodeH / 2 : prev.y
+                var join = function (x1, y1) {
+                    var mid = (prev.x1 + x1) / 2
+                    c.beginPath()
+                    c.moveTo(prev.x1, prev.y)
+                    c.bezierCurveTo(mid, prev.y, mid, y1, x1, y1)
+                    c.stroke()
+                }
+                join(view.commitX, by)
+                commitNode.y = by - view.nodeH / 2
+                last = view.commitX
+                prev = { x1: view.commitX + commitNode.width, y: by }
+                for (var o = 0; o < view.options.length; ++o) {
+                    var chosen = view.set[o]
+                    if (chosen !== true && chosen !== false) continue
+                    var ox = view.optionX(o)
+                    var oy = view.yOf(chosen === view.options[o].on ? 0 : 1) + view.nodeH / 2
+                    join(ox, oy)
+                    last = ox
+                    prev = { x1: ox + view.optionW, y: oy }
+                }
+                if (view.allSet) {
+                    var end = view.optionX(view.options.length - 1) + view.optionW + view.linkW
+                    join(end, view.yOf(0) + view.nodeH / 2)
+                    last = end
+                }
+            }
+            Qt.callLater(function () { chain.end = last })
+        }
+    }
+
+    Rectangle {   // End of the chain: commits the sentence without a trip to the footer. The MouseArea below handles it, so a sweep can end here.
+        id: commitNode
+        objectName: "forkChainCommit"
+        x: view.commitX - view.camX
+        z: 2
+        width: commitText.implicitWidth + 22
+        height: view.nodeH
+        radius: 10
+        color: area.overFirst ? Qt.lighter(view.good, 1.15) : view.good
+        opacity: view.chained ? 1 : 0
+        visible: opacity > 0.01
+        scale: !view.chained ? 0.7 : area.arming && area.overFirst ? 0.95 : 1
+        Behavior on opacity { NumberAnimation { duration: view.dur(200) } }
+        Behavior on scale { NumberAnimation { duration: view.dur(260); easing.type: Easing.OutBack } }
+        Accessible.role: Accessible.Button
+        Accessible.name: "上屏"
+        Accessible.ignored: !view.chained
+        Accessible.onPressAction: if (view.chained) view.commitDefaults()
+        Text { id: commitText; anchors.centerIn: parent; text: "上屏"; color: view.ink; font.family: view.family; font.pixelSize: Math.round(view.textPx * 0.75); font.weight: Font.Bold }
+    }
+
+    Repeater {   // The switches after the first button
+        model: view.chained ? view.options.length : 0
+        delegate: Item {
+            id: column
+            required property int index
+            readonly property var option: view.options[index] || ({ kind: "", on: false })
+            objectName: "forkOption-" + option.kind
+            x: view.optionX(index) - view.camX
+            z: 2
+            Repeater {
+                model: 2
+                delegate: Rectangle {
+                    id: pill
+                    required property int index                  // 0: the default, on the chain's row; 1: the other one
+                    readonly property bool value: index === 0 ? column.option.on : !column.option.on
+                    readonly property bool taken: view.set[column.index] === value
+                    readonly property bool framed: taken || (index === 0 && view.set[column.index] !== !column.option.on)
+                    y: view.yOf(index)
+                    width: view.optionW; height: view.nodeH; radius: 10
+                    color: taken ? Qt.tint(view.ink, Qt.rgba(view.good.r, view.good.g, view.good.b, 0.2)) : Qt.tint(view.ink, Qt.rgba(1, 1, 1, 0.07))
+                    border.width: framed ? 1.5 : 1
+                    border.color: taken ? view.good : framed ? view.paper : Qt.rgba(1, 1, 1, 0.1)
+                    Accessible.role: Accessible.RadioButton
+                    Accessible.name: view.labelOf(column.option.kind, value)
+                    Accessible.checked: framed
+                    Accessible.onPressAction: if (view.choose(column.index, value)) view.composed(view.sentence)
+                    Text {
+                        anchors.centerIn: parent
+                        text: view.labelOf(column.option.kind, pill.value)
+                        color: view.paper
+                        font.family: view.family; font.pixelSize: Math.round(view.textPx * 0.75)
+                    }
+                }
+            }
+        }
+    }
+
+    Rectangle {   // After the last switch: commits with what was chosen
+        id: finalNode
+        objectName: "forkOptionCommit"
+        visible: view.allSet
+        x: view.options.length ? view.optionX(view.options.length - 1) + view.optionW + view.linkW - view.camX : 0
+        y: view.yOf(0)
+        z: 2
+        width: commitNode.width; height: view.nodeH; radius: 10
+        color: area.overFinal ? Qt.lighter(view.good, 1.15) : view.good
+        Accessible.role: Accessible.Button
+        Accessible.name: "按所选上屏"
+        Accessible.onPressAction: view.committed(view.sentence)
+        Text { anchors.centerIn: parent; text: "上屏"; color: view.ink; font.family: view.family; font.pixelSize: Math.round(view.textPx * 0.75); font.weight: Font.Bold }
+    }
+
+    }
+
+    Column {   // No difference yet: the reserved room says so instead of staying empty
+        objectName: "forkIdle"
+        visible: view.reserve && view.choice !== null && view.columns.length === 0 && view.idleText !== ""
+        width: view.width
+        y: (view.lineH - height) / 2
+        spacing: 12
+        Row {
+            anchors.horizontalCenter: parent.horizontalCenter
+            height: 32
+            spacing: 4
+            Repeater {
+                model: 24
+                delegate: Rectangle {
+                    required property int index
+                    readonly property real env: 1 - 0.7 * Math.abs(index - 11.5) / 11.5
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 3; radius: 1.5
+                    height: 4 + 26 * env * Math.max(0.25, view.level) * (view.calm ? 0.5 : 0.5 + 0.5 * Math.sin(view.clock * (3 + index % 5 * 0.37) + index * 0.9))
+                    color: view.paper
+                    opacity: 0.5
+                }
+            }
+        }
+        Text {
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            text: view.idleText
+            color: view.mute
+            font.family: view.family; font.pixelSize: Math.round(view.textPx * 0.75)
+        }
+    }
+
     TextEdit {   // Everything recognized, as one ordinary sentence (a TextEdit only because it can tell where a character is)
         id: line
-        y: view.columns.length || view.reserve ? Math.max(flow.implicitHeight, view.reserve ? view.lineH : 0) + 6 : 0
+        y: view.columns.length || view.reserve ? view.lineH + 6 : 0
         width: view.width
         text: '<p style="white-space: pre-wrap; line-height: 130%; margin: 0">' + view.rich + '</p>'
         textFormat: TextEdit.RichText
@@ -365,127 +700,136 @@ Item {
         Behavior on y { enabled: !view.calm && view.settled; NumberAnimation { duration: view.dur(240); easing.type: Easing.OutQuint } }
     }
 
-    // The chain joins the picked readings from column to column; a wrapped line of columns starts a new stroke
-    Canvas {
-        id: chain
-        anchors.fill: parent
-        // How far the chain is drawn, as (line of columns) * width + x; it grows toward the last pick
-        property real reveal: 0
-        property real end: 0
-        onRevealChanged: requestPaint()
-        onEndChanged: {
-            if (view.calm || end < reveal) { grow.stop(); reveal = end }
-            else { grow.to = end; grow.restart() }
-        }
-        NumberAnimation { id: grow; target: chain; property: "reveal"; duration: view.dur(320); easing.type: Easing.OutCubic }
-        onPaint: {
-            var c = getContext("2d")
-            c.reset()
-            c.clearRect(0, 0, width, height)
-            c.strokeStyle = view.good
-            c.lineWidth = 3
-            c.lineCap = "round"
-            c.globalAlpha = 0.75
-            var prev = null, lines = -1, lastLine = null, last = 0
-            for (var i = 0; i < cellRep.count; ++i) {
-                var cell = cellRep.itemAt(i)
-                if (!cell || view.touched[cell.f] !== true) continue
-                var here = { x0: cell.x, x1: cell.x + cell.width, y: cell.y + cell.slideY + view.nodeH / 2, line: cell.y }
-                if (here.line !== lastLine) { lastLine = here.line; ++lines }
-                last = lines * width + here.x0
-                if (prev && prev.line === here.line) {
-                    var mid = (prev.x1 + here.x0) / 2
-                    c.save()
-                    c.beginPath()
-                    c.rect(0, 0, Math.max(0, reveal - lines * width), height)
-                    c.clip()
-                    c.beginPath()
-                    c.moveTo(prev.x1, prev.y)
-                    c.bezierCurveTo(mid, prev.y, mid, here.y, here.x0, here.y)
-                    c.stroke()
-                    c.restore()
-                }
-                prev = here
-            }
-            if (view.chained && prev) {
-                commitNode.x = prev.x1 + view.linkW
-                commitNode.y = prev.y - view.nodeH / 2
-                last = lines * width + commitNode.x
-                c.save()
-                c.beginPath()
-                c.rect(0, 0, Math.max(0, reveal - lines * width), height)
-                c.clip()
-                c.beginPath()
-                c.moveTo(prev.x1, prev.y)
-                c.lineTo(commitNode.x, prev.y)
-                c.stroke()
-                c.restore()
-            }
-            Qt.callLater(function () { chain.end = last })
-        }
-    }
-
-    Rectangle {   // End of the chain: commits the sentence without a trip to the footer. The MouseArea below handles it, so a sweep can end here.
-        id: commitNode
-        objectName: "forkChainCommit"
-        z: 2
-        width: commitText.implicitWidth + 22
-        height: view.nodeH
-        radius: 10
-        color: area.overCommit ? Qt.lighter(view.good, 1.15) : view.good
-        opacity: view.chained ? 1 : 0
-        visible: opacity > 0.01
-        scale: !view.chained ? 0.7 : area.arming && area.overCommit ? 0.95 : 1
-        Behavior on opacity { NumberAnimation { duration: view.dur(200) } }
-        Behavior on scale { NumberAnimation { duration: view.dur(260); easing.type: Easing.OutBack } }
-        Accessible.role: Accessible.Button
-        Accessible.name: "上屏"
-        Accessible.ignored: !view.chained
-        Accessible.onPressAction: if (view.chained) view.committed(view.sentence)
-        Text { id: commitText; anchors.centerIn: parent; text: "上屏"; color: view.ink; font.family: view.family; font.pixelSize: Math.round(view.textPx * 0.75); font.weight: Font.Bold }
-    }
-
     MouseArea {
         id: area
-        function onCommit(x, y) { return view.chained && x >= commitNode.x && x <= commitNode.x + commitNode.width && y >= commitNode.y && y <= commitNode.y + commitNode.height }
-        readonly property bool overCommit: containsMouse && onCommit(mouseX, mouseY)
+        function inside(n, x, y) { return x >= n.x && x <= n.x + n.width && y >= n.y && y <= n.y + n.height }
+        function onFirst(x, y) { return view.chained && inside(commitNode, x, y) }
+        function onFinal(x, y) { return view.allSet && inside(finalNode, x, y) }
+        function onCommit(x, y) { return onFirst(x, y) || onFinal(x, y) }
+        readonly property bool overFirst: containsMouse && onFirst(mouseX, mouseY)
+        readonly property bool overFinal: containsMouse && onFinal(mouseX, mouseY)
+        readonly property bool overCommit: overFirst || overFinal
+        // What a sweep does at (x, y): picks a reading or sets a switch, and forgets the switches it has gone back past
+        function touch(x, y, offscreen) {
+            var n = view.nodeAt(x, y, offscreen)
+            if (n) view.pick(n.fork, n.readingIndex)
+            if (view.options.length === 0) return
+            if (onFirst(x, y)) { view.forget(-1); return }
+            view.forget(x + view.camX)
+            var o = view.optionAt(x, y, offscreen)
+            if (o) view.choose(o.index, o.on)
+        }
         property bool arming: false              // Pressed on the end button
         anchors.fill: parent
         hoverEnabled: true              // Pointing works during recognition too; only picking waits for the choice card
         preventStealing: true
-        cursorShape: view.interactive && (overCommit || view.nodeAt(mouseX, mouseY)) ? Qt.PointingHandCursor : Qt.ArrowCursor
-        property real lastX: 0
+        cursorShape: (view.interactive && (overCommit || view.nodeAt(mouseX, mouseY) || view.optionAt(mouseX, mouseY))) || (view.maxCam > 0 && view.forkAt(mouseX, mouseY) >= 0) ? Qt.PointingHandCursor : Qt.ArrowCursor
+        readonly property real edgeW: 48         // A sweep held this close to a side moves the camera
+        property real pressX: 0
+        property bool dragged: false             // The press has moved, so a press near a side does not scroll by itself
+        onWheel: (e) => {
+            if (view.maxCam <= 0) { e.accepted = false; return }
+            var px = e.pixelDelta.x !== 0 || e.pixelDelta.y !== 0
+            var dx = px ? e.pixelDelta.x : e.angleDelta.x * 0.6, dy = px ? e.pixelDelta.y : e.angleDelta.y * 0.6
+            view.look(view.camX - (Math.abs(dx) > Math.abs(dy) ? dx : dy), false)
+        }
+        Timer {
+            interval: 16; repeat: true
+            running: area.sweeping && area.dragged && view.maxCam > 0 && !area.onCommit(area.mouseX, area.mouseY) && (area.mouseX < area.edgeW || area.mouseX > view.width - area.edgeW)
+            onTriggered: {
+                var depth = area.mouseX < area.edgeW ? area.mouseX - area.edgeW : area.mouseX - (view.width - area.edgeW)
+                view.moveCam(view.camX + Math.max(-1, Math.min(1, depth / area.edgeW)) * 10, false)
+                area.touch(Math.max(0, Math.min(view.width, area.mouseX)), area.mouseY)
+            }
+        }
+        property real lastX: -1                  // Where the pointer was at the last event
         property real lastY: 0
         property bool sweeping: false
         onPressed: (e) => {
             arming = onCommit(e.x, e.y)
-            if (arming) return
+            if (arming) {
+                // A sweep may start on the first button and go on into the switches
+                if (onFirst(e.x, e.y) && view.options.length) { sweeping = true; dragged = false; pressX = e.x; lastX = e.x; lastY = e.y }
+                return
+            }
+            pressX = e.x; lastX = e.x; lastY = e.y; dragged = false
+            var f = view.forkAt(e.x, e.y)
+            if (f >= 0) { view.hold(); view.follow = false; view.show(f); return }
             var n = view.nodeAt(e.x, e.y)
-            sweeping = view.interactive && n !== null
+            sweeping = view.interactive && (n !== null || view.optionAt(e.x, e.y) !== null)
             if (!sweeping) return
-            lastX = e.x; lastY = e.y
-            view.pick(n.fork, n.readingIndex)
+            touch(e.x, e.y)
             view.composed(view.sentence)          // At once, so the countdown stops while the sweep goes on
         }
-        onExited: view.hoverLink = -1
+        onEntered: if (!pressed) lastX = mouseX
+        onExited: { view.hoverLink = -1; if (!pressed) lastX = -1 }
         onPositionChanged: (e) => {
+            var fromX = lastX < 0 ? e.x : lastX, fromY = lastX < 0 ? e.y : lastY, fromCam = view.camX
+            lastX = e.x; lastY = e.y
+            if (!arming && e.y < view.lineH) view.drag(e.x, e.x - fromX)
             var under = view.nodeAt(e.x, e.y)
-            view.hoverLink = under ? view.forks[under.fork].link : -1
+            var word = under ? -1 : view.forkAt(e.x, e.y)
+            view.hoverLink = under ? view.forks[under.fork].link : word >= 0 ? view.forks[word].link : -1
+            if (Math.abs(e.x - pressX) > 12) dragged = true
             if (!sweeping) return
             // Sample along the movement so a fast sweep cannot jump over a fork
-            var steps = Math.ceil(Math.hypot(e.x - lastX, e.y - lastY) / 6)
+            var dx = e.x + view.camX - fromX - fromCam, dy = e.y - fromY      // Measured on the track, so a column the camera carried past counts too
+            var steps = Math.ceil(Math.hypot(dx, dy) / 6)
             for (var i = 1; i <= steps; ++i) {
-                var n = view.nodeAt(lastX + (e.x - lastX) * i / steps, lastY + (e.y - lastY) * i / steps)
-                if (n) view.pick(n.fork, n.readingIndex)
+                touch(fromX + fromCam + dx * i / steps - view.camX, fromY + dy * i / steps, true)
             }
-            lastX = e.x; lastY = e.y
         }
         onReleased: (e) => {
-            var commit = (arming || sweeping) && onCommit(e.x, e.y), swept = sweeping
+            var commit = (arming || sweeping) && onCommit(e.x, e.y), first = onFirst(e.x, e.y), swept = sweeping
             arming = false; sweeping = false
-            if (commit) view.committed(view.sentence)
-            else if (swept) view.composed(view.sentence)
+            if (commit && first) view.commitDefaults()
+            else if (commit) view.committed(view.sentence)
+            else if (swept) {
+                view.composed(view.sentence)
+                if (view.chained) view.moveCam(view.maxCam, true)
+            }
         }
         onCanceled: { arming = false; sweeping = false }
     }
+
+    component Edge: Item {   // Columns out of view on one side: a fade, their number, and a click to page over to them
+        id: edge
+        property bool before: false
+        readonly property int count: view.hiddenColumns(before)
+        visible: count > 0
+        width: view.hintW
+        height: view.lineH
+        x: before ? 0 : view.width - width
+        Rectangle {
+            anchors.fill: parent
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: edge.before ? 1 : 0; color: Qt.rgba(view.ink.r, view.ink.g, view.ink.b, 0) }
+                GradientStop { position: edge.before ? 0 : 1; color: view.ink }
+            }
+        }
+        Rectangle {
+            x: edge.before ? 0 : edge.width - width
+            y: view.yOf(0) + (view.nodeH - height) / 2
+            width: more.implicitWidth + 16
+            height: 24
+            radius: 12
+            color: Qt.tint(view.ink, Qt.rgba(1, 1, 1, pageArea.containsMouse ? 0.2 : 0.12))
+            Accessible.role: Accessible.Button
+            Accessible.name: (edge.before ? "左边" : "右边") + more.text
+            Accessible.onPressAction: pageArea.page()
+            Text { id: more; anchors.centerIn: parent; text: "还有 " + edge.count + " 处"; color: view.paper; font.family: view.family; font.pixelSize: 11; font.features: { "tnum": 1 } }
+            MouseArea {
+                id: pageArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                function page() { view.look(view.camX + (edge.before ? -1 : 1) * (view.width - 2 * view.hintW), true) }
+                onClicked: page()
+                onWheel: (e) => e.accepted = false
+            }
+        }
+    }
+    Edge { objectName: "forkMoreBefore"; before: true }
+    Edge { objectName: "forkMoreAfter" }
 }

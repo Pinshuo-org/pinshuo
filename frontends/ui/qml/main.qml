@@ -1507,6 +1507,12 @@ Window {
     }
     // Never falls back to the lanes by itself: before any text there is a start screen, and a tall view shows its newest end
     readonly property bool liveForkOn: laneOn && !listView
+    // What the empty middle of the fork view says. Lanes that share too little (diffs null) take no part in the forks, so they are not called agreeing.
+    readonly property string liveIdleText: {
+        var heard = laneList.filter(laneCanPick)
+        if (heard.length < 2) return "有分歧会排在这里"
+        return heard.some(function (l) { return l.diffs === null }) ? "差别有点大，点“看逐行”" : "暂无分歧"
+    }
     readonly property real liveBodyH: Math.min(maxBodyH, liveView.implicitHeight)
     // While recognition is still going on, when a lane in the comparison panel already has text: that lane is clickable, and clicking it selects its current text at once (the frontend turns it into SpeechChoose PICK_LANE).
     // Then the window must receive mouse input, otherwise the click would pass through to the app below, the app would reset its input box, and the whole voice utterance would be cancelled. A lane without text cannot be clicked, so when none has text it still passes through.
@@ -2167,7 +2173,7 @@ Window {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: { root.listView = !root.listView; if (root.listView) ui.choiceCompose("") }
+                    onClicked: { root.listView = !root.listView; if (root.listView) ui.choiceCompose("", -1, -1) }
                 }
             }
             Rectangle {   // Which text the rows show: a two-state switch; both states are written out, and the current one is lit
@@ -2259,6 +2265,9 @@ Window {
                 choice: root.liveData
                 interactive: false
                 reserve: true
+                idleText: root.liveIdleText
+                clock: root.t
+                level: ui.voiceLevel
                 minReadings: root.laneList.length >= 3 ? 3 : 2
                 family: root.pal.family
                 textPx: root.laneTxtPx
@@ -2500,7 +2509,11 @@ Window {
             id: forkView
             objectName: "forkView"
             visible: root.forkOn
-            onVisibleChanged: if (visible && !root.calm && !root.sawLive) forksArrive.restart()
+            onVisibleChanged: {
+                if (!visible) return
+                if (root.sawLive) arriveFrom(liveView.camX)
+                else { camX = 0; if (!root.calm) forksArrive.restart() }
+            }
             Arrive on opacity { id: forksArrive; running: false }
             motion: root.k
             entrance: !root.sawLive
@@ -2511,8 +2524,8 @@ Window {
             family: root.pal.family
             textPx: root.laneTxtPx
             ink: root.ink; paper: root.paper; mute: root.vmute; good: root.good; warn: root.warn
-            onComposed: (text) => ui.choiceCompose(text)
-            onCommitted: (text) => ui.choicePickText(root.clampHl(root.choiceData.highlight), text)
+            onComposed: (text) => ui.choiceCompose(text, forkView.flag("suffix"), forkView.flag("translate"))
+            onCommitted: (text) => ui.choicePickText(root.clampHl(root.choiceData.highlight), text, forkView.flag("suffix"), forkView.flag("translate"))
         }
 
         // ---------- Choice card: one row per text ----------
@@ -3019,7 +3032,7 @@ Window {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: ui.choicePickText(root.clampHl(root.choiceData.highlight), forkView.sentence)
+                onClicked: ui.choicePickText(root.clampHl(root.choiceData.highlight), forkView.sentence, forkView.flag("suffix"), forkView.flag("translate"))
             }
         }
 

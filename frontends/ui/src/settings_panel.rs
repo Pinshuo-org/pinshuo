@@ -55,7 +55,7 @@ use cxx_qt_lib::QString;
 use pinshuo_config::settings::{
     OTEL_ENABLED, OTEL_ENDPOINT, OTEL_HEADERS,
     AUDIO_INPUT_DEVICE, Store, ENGINE_RESTART_ENGINES, ENGINE_RESTART_TIMES, TAP_AUDIO_RETENTION, TAP_DECISION_LOG, TAP_EVAL_CORPUS, TAP_OUTCOME_STATS, VOICE_POSTPROCESS, VOICE_POSTPROCESS_FILLERS,
-    VOICE_POSTPROCESS_NUMBERS, VOICE_POSTPROCESS_SPACING, VOICE_SUFFIX_BLACKLIST, VOICE_SUFFIX_ENABLED, VOICE_SUFFIX_TEXT, VOICE_TRANSLATE, VOICE_TRANSLATE_AZURE_KEY, VOICE_TRANSLATE_AZURE_REGION, VOICE_TRANSLATE_DIRECTIONS,
+    VOICE_POSTPROCESS_NUMBERS, VOICE_POSTPROCESS_SPACING, VOICE_COMMIT_OPTION_SUFFIX, VOICE_COMMIT_OPTION_TRANSLATE, VOICE_SUFFIX_BLACKLIST, VOICE_SUFFIX_ENABLED, VOICE_SUFFIX_TEXT, VOICE_TRANSLATE, VOICE_TRANSLATE_AZURE_KEY, VOICE_TRANSLATE_AZURE_REGION, VOICE_TRANSLATE_DIRECTIONS,
     VOICE_TRANSLATE_AZURE_ENDPOINT, VOICE_TRANSLATE_ENABLED, VOICE_TRANSLATE_GOOGLE_ENDPOINT, VOICE_TRANSLATE_PROVIDER, MAX_STOP_KEYS, NO_KEYS, VOICE_STOP_KEYS,
 };
 use serde::Deserialize;
@@ -751,6 +751,24 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
     );
     suffix_blacklist.extra = json!({ "placeholder": "例如：qq,telegram", "preview": false });
 
+    // Decision 0090: the switches offered after the commit button of the choice card. The default of each is the setting above it.
+    let suffix_option = entry(
+        "suffix_option",
+        "选择卡上可切换后缀",
+        Control::Switch,
+        "",
+        "在选择卡分歧视图的「上屏」后面多一列「加尾巴 / 不加尾巴」，只对这一句话生效；默认值就是「添加语音后缀」。没填后缀内容时不出现。",
+        "语音 选择卡 分歧 上屏 选项 后缀 尾巴 voice suffix option",
+    );
+    let translate_option = entry(
+        "translate_option",
+        "选择卡上可切换翻译",
+        Control::Switch,
+        "",
+        "在选择卡分歧视图的「上屏」后面多一列「翻译 / 不翻译」，只对这一句话生效；默认值就是「语音翻译方向」（关闭即默认不翻译，选翻译时用方向列表的第一个）。翻译没启用时不出现。",
+        "语音 选择卡 分歧 上屏 选项 翻译 voice translate option",
+    );
+
     let mut restart_times = entry(
         "restart_times",
         "重启时刻",
@@ -1444,9 +1462,9 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
                 node_group("selecting", "eval-corpus", "评测语料", vec![tap_eval_corpus]),
                 stage_group("finalizing", "定稿 · Finalizing", vec![finalizing_info]),
                 node_group("finalizing", "postprocess", "定稿后处理链 · Finalizing", vec![postprocess_enabled, postprocess_spacing, postprocess_numbers, postprocess_fillers]),
-                node_group("finalizing", "translate", "语音翻译 · Translation", vec![translate_direction, translate_directions, translate_enabled, translate_provider, translate_azure_key, translate_azure_region, translate_azure_endpoint, translate_google_endpoint, translate_status]),
+                node_group("finalizing", "translate", "语音翻译 · Translation", vec![translate_direction, translate_directions, translate_option, translate_enabled, translate_provider, translate_azure_key, translate_azure_region, translate_azure_endpoint, translate_google_endpoint, translate_status]),
                 stage_group("committed", "上屏 · Committed", vec![sound_done, ledger_info]),
-                node_group("committed", "suffix", "上屏小尾巴", vec![suffix_enabled, suffix_text, suffix_blacklist]),
+                node_group("committed", "suffix", "上屏小尾巴", vec![suffix_enabled, suffix_text, suffix_blacklist, suffix_option]),
                 node_group("committed", "outcome-stats", "结局统计", vec![tap_outcome_stats]),
                 stage_group("appearance", "外观", vec![voice_size]),
                 stage_group("appearance", "位置", vec![position, screens]),
@@ -1945,6 +1963,11 @@ impl Model {
                     "suffix_text" => VOICE_SUFFIX_TEXT,
                     _ => VOICE_SUFFIX_BLACKLIST,
                 };
+                let value = base.and_then(|dir| Store::new(dir).get(&setting).ok()).map(|v| v.value);
+                (value.unwrap_or_else(|| setting.default_value().to_owned()), false)
+            }
+            "suffix_option" | "translate_option" => {
+                let setting = if entry.key == "suffix_option" { VOICE_COMMIT_OPTION_SUFFIX } else { VOICE_COMMIT_OPTION_TRANSLATE };
                 let value = base.and_then(|dir| Store::new(dir).get(&setting).ok()).map(|v| v.value);
                 (value.unwrap_or_else(|| setting.default_value().to_owned()), false)
             }
@@ -2734,6 +2757,11 @@ impl Model {
                     Err(pinshuo_config::ConfigError::InvalidValue { .. }) => return self.refuse("连语音键在内最多 10 个停止键"),
                     other => other.map(|_| ()).map_err(|e| e.to_string()),
                 }
+            }
+            "suffix_option" | "translate_option" => {
+                let Some(base) = &self.base else { return self.fail(key, "没有配置文件夹") };
+                let setting = if key == "suffix_option" { VOICE_COMMIT_OPTION_SUFFIX } else { VOICE_COMMIT_OPTION_TRANSLATE };
+                Store::new(base).set(&setting, value).map(|_| ()).map_err(|e| e.to_string())
             }
             "suffix_enabled" | "suffix_text" | "suffix_blacklist" => {
                 let Some(base) = &self.base else { return self.fail(key, "没有配置文件夹") };
@@ -3908,6 +3936,8 @@ mod tests {
             ("suffix_enabled", "voice-suffix-enabled"),
             ("suffix_text", "voice-suffix-text"),
             ("suffix_blacklist", "voice-suffix-blacklist"),
+            ("suffix_option", "voice-commit-option-suffix"),
+            ("translate_option", "voice-commit-option-translate"),
             ("sound_start", "voice-sound-start"),
             ("sound_done", "voice-sound-done"),
             ("images", "images"),
@@ -4100,6 +4130,7 @@ mod tests {
             [
                 ("translate_direction", "choice"),
                 ("translate_directions", "choice"),
+                ("translate_option", "switch"),
                 ("translate_enabled", "switch"),
                 ("translate_provider", "choice"),
                 ("translate_azure_key", "text"),
@@ -5808,8 +5839,8 @@ mod snapshot_tests {
         own("settings-lifecycle-postprocess", "postprocess", &["定稿后处理链 · Finalizing"]);
         own("settings-lifecycle-translate", "translate", &["语音翻译 · Translation"]);
         own("settings-lifecycle-suffix", "suffix", &["上屏小尾巴"]);
-        assert_eq!(rows(&state(&out, "settings-lifecycle-suffix")), ["suffix_enabled", "suffix_text", "suffix_blacklist"]);
-        assert_eq!(rows(&state(&out, "settings-lifecycle-translate")), ["translate_direction", "translate_directions", "translate_enabled", "translate_provider", "translate_azure_key", "translate_azure_region", "translate_azure_endpoint", "translate_google_endpoint", "translate_status"]);
+        assert_eq!(rows(&state(&out, "settings-lifecycle-suffix")), ["suffix_enabled", "suffix_text", "suffix_blacklist", "suffix_option"]);
+        assert_eq!(rows(&state(&out, "settings-lifecycle-translate")), ["translate_direction", "translate_directions", "translate_option", "translate_enabled", "translate_provider", "translate_azure_key", "translate_azure_region", "translate_azure_endpoint", "translate_google_endpoint", "translate_status"]);
 
         // The timeline: top to bottom in the order an utterance passes the positions. Translation and the tail are two consecutive positions with the Gateway | frontend boundary between them,
         // and the hooks that can be switched carry their switch on the timeline.

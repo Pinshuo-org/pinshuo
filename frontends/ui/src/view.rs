@@ -1,7 +1,7 @@
 //! Turns the interface protocol's `Scene` into the flat state the UI displays. Pure logic, does not depend on Qt, and can be tested on its own.
 
 use pinshuo_proto::client::{Capability, CapabilityStatus, LaneState, ServiceState, StatusReason};
-use pinshuo_proto::ui::{ExitStyle, Scene, VoiceChoice, VoiceLane};
+use pinshuo_proto::ui::{CommitOption, CommitOptionKind, ExitStyle, Scene, VoiceChoice, VoiceLane};
 use serde_json::{json, Value};
 
 use crate::diff;
@@ -329,6 +329,15 @@ fn tally(items: &[pinshuo_proto::client::SpeechChoiceItem]) -> (usize, usize, bo
 /// `cd`/`cdTotal` (countdown in milliseconds, 0 for none), `differences` (total number of differences, from the Gateway). Cells are [kind, text], kind "d" or "s".
 /// Also `autoIndex` (index of the item picked when the countdown ends), `votes` (number of engines for the largest item), `total` (number of engines with a result) and
 /// `majority` (majority agreement; the UI collapses the choice card into one line, decision 0027; same rule as the Gateway's `speech_merge::has_majority`, so change both together).
+fn option_json(option: &CommitOption) -> Option<Value> {
+    let kind = match CommitOptionKind::try_from(option.kind).ok()? {
+        CommitOptionKind::Suffix => "suffix",
+        CommitOptionKind::Translate => "translate",
+        CommitOptionKind::Unspecified => return None,
+    };
+    Some(json!({ "kind": kind, "on": option.on }))
+}
+
 pub fn choice_json(choice: &VoiceChoice) -> String {
     let texts: Vec<&str> = choice.items.iter().map(|i| i.text.as_str()).collect();
     let layout = diff::choice_layout(&texts);
@@ -361,7 +370,8 @@ pub fn choice_json(choice: &VoiceChoice) -> String {
         .collect();
     // The fork view (decision 0088): the sentence committed by default, with the differing places marked out; null when the texts are not aligned.
     let auto_row = if n == 0 { 0 } else { (choice.auto_index as usize).min(n - 1) };
-    let aligned_forks = diff::choice_forks(&texts, auto_row);
+    let highlight_row = usize::try_from(choice.highlight).unwrap_or(auto_row);
+    let aligned_forks = diff::choice_forks(&texts, diff::fork_base(&texts, auto_row, highlight_row));
     let left_out = aligned_forks.as_ref().map(|(_, out)| out.clone()).unwrap_or_default();
     let forks = aligned_forks.map(|(pieces, _)| {
         pieces
@@ -375,6 +385,8 @@ pub fn choice_json(choice: &VoiceChoice) -> String {
     json!({
         "rows": rows,
         "forks": forks,
+        // Switches offered after the commit button (decision 0090).
+        "options": choice.options.iter().filter_map(option_json).collect::<Vec<_>>(),
         // Items that share too little to take part in the forks: highlighting one shows its own text.
         "out": left_out,
         "texts": texts,
@@ -703,7 +715,8 @@ mod multi_tests {
             countdown_total_ms: 3000,
             auto_index: 0,
             differences: 1,
-        };
+..Default::default()
+};
         let scene = Scene {
             seq: 4,
             voice: Some(VoicePanel {

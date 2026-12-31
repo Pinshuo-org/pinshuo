@@ -356,7 +356,7 @@ mod tests {
         let sink = Arc::new(FakeSink::default());
         let (mut client, outbox) = start_with_outbox(sink).await;
         let pick = |seq: u64, index: u32| HelperMessage {
-            message: Some(helper_message::Message::ChoicePicked(pinshuo_proto::ui::ChoicePicked { scene_seq: seq, index, text: String::new() })),
+            message: Some(helper_message::Message::ChoicePicked(pinshuo_proto::ui::ChoicePicked { scene_seq: seq, index, text: String::new(), suffix: None, translate: None })),
         };
         assert!(!outbox.send(pick(1, 0)), "cannot send without a session");
 

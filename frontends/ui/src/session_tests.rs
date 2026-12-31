@@ -725,7 +725,8 @@ async fn choice_countdown_at_about_half() {
         countdown_total_ms: 6000,
         auto_index: 0,
         differences: 1,
-    };
+..Default::default()
+};
     let scene = voice_scene(1, SpeechPhase::Recognizing, vec![], Some(choice));
     let state = show(&helper, &tx, &mut inbound, scene).await;
     assert_eq!((state["choice"]["cd"].as_u64(), state["choice"]["cdTotal"].as_u64()), (Some(3000), Some(6000)));
@@ -785,7 +786,8 @@ async fn choice_shows_the_sentence_with_its_forks() {
         differences: 4,
         countdown_ms: 4000,
         countdown_total_ms: 6000,
-    };
+..Default::default()
+};
     let state = show(&helper, &tx, &mut inbound, voice_scene(1, SpeechPhase::Recognizing, vec![], Some(choice))).await;
     let forks: Vec<&Value> = state["choice"]["forks"].as_array().expect("aligned").iter().filter(|p| p.is_object()).collect();
     assert_eq!(forks.len(), 4);
@@ -807,7 +809,8 @@ async fn merged_choice_lists_both_engines_on_one_item() {
         differences: 1,
         countdown_ms: 4000,
         countdown_total_ms: 6000,
-    };
+..Default::default()
+};
     let state = show(&helper, &tx, &mut inbound, voice_scene(1, SpeechPhase::Recognizing, vec![], Some(choice))).await;
     assert_eq!(state["choice"]["rows"][0]["name"], "豆包 + SenseVoice");
     assert_eq!(state["choice"]["rows"][0]["ids"], json!(["doubao", "sensevoice"]));
@@ -927,7 +930,8 @@ async fn merged_choice_with_four_engines_and_the_record_strip() {
         differences: 2,
         countdown_ms: 4200,
         countdown_total_ms: 6000,
-    };
+..Default::default()
+};
     let mut scene = voice_scene(1, SpeechPhase::Recognizing, vec![], Some(choice));
     scene.voice.as_mut().unwrap().record =
         vec![record("doubao", 120, 72), record("xunfei", 40, 9), record("sensevoice", 120, 31), record("azure", 0, 0)];
@@ -1039,7 +1043,8 @@ async fn a_majority_choice_folds_to_one_line_and_opens_when_the_highlight_moves(
         differences: 2,
         countdown_ms,
         countdown_total_ms: if countdown_ms > 0 { 1500 } else { 0 },
-    };
+..Default::default()
+};
     let mut scene = voice_scene(1, SpeechPhase::Recognizing, vec![], Some(choice(0, 1200)));
     scene.voice.as_mut().unwrap().record = vec![record("doubao", 120, 72), record("xunfei", 40, 9), record("sensevoice", 120, 31)];
     let state = show(&helper, &tx, &mut inbound, scene).await;

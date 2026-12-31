@@ -540,6 +540,25 @@ pub struct Fork {
     pub link: usize,
 }
 
+/// Which text the forks of the choice card are built on. `auto` (the one committed by default) as long as no other text has more texts in common
+/// with it; otherwise the first of those with the most. A highlight moved off `auto` onto a text that takes no part there, but has something in common
+/// with others, becomes the base, so the user can switch to the other group.
+pub fn fork_base(texts: &[&str], auto: usize, highlight: usize) -> usize {
+    if texts.is_empty() || texts.iter().any(|t| t.chars().count() > MAX_CHARS) {
+        return auto;
+    }
+    let toks: Vec<Toks> = texts.iter().map(|t| Toks::new(t)).collect();
+    let shares = |i: usize, j: usize| !toks[j].keys.is_empty() && matches(&toks[i], &toks[j]).is_some_and(|found| share_enough(&toks[i], &toks[j], &found));
+    let peers: Vec<usize> = (0..texts.len()).map(|i| (0..texts.len()).filter(|&j| j != i && shares(i, j)).count()).collect();
+    let most = peers.iter().copied().max().unwrap_or(0);
+    let auto = auto.min(texts.len() - 1);
+    let base = if peers[auto] == most { auto } else { peers.iter().position(|&n| n == most).unwrap_or(auto) };
+    if highlight != auto && highlight < texts.len() && highlight != base && !shares(base, highlight) && peers[highlight] > 0 {
+        return highlight;
+    }
+    base
+}
+
 /// The sentence of `texts[base]` with the places where the texts differ marked out. Joining every piece's reading 0 gives `texts[base]` exactly.
 /// Texts with too little in common with the base take no part and are returned as the second value (their readings are 0 in `of`), so that one stray
 /// result does not take the fork view away from the others. None when fewer than two texts take part or those that do read the same.
@@ -1164,6 +1183,19 @@ mod tests {
         assert_eq!(forks[0].link, forks[3].link);
         assert_ne!(forks[0].link, forks[1].link);
         assert_eq!(forks[0].readings, vec![("基".to_string(), vec![0, 2]), ("吉".to_string(), vec![1])]);
+    }
+
+    #[test]
+    fn a_stray_default_is_not_the_base_and_the_highlight_can_switch_groups() {
+        let stray = "完全另外一句话语";
+        let texts = [stray, "周三发布新版本", "周四发布新版本", "周三发步新版本"];
+        assert_eq!(fork_base(&texts, 0, 0), 1, "the default stands alone, so the next one with the most in common");
+        assert_eq!(fork_base(&texts, 2, 2), 2, "a default that agrees with most stays");
+        assert_eq!(fork_base(&texts, 2, 0), 2, "a highlight with nothing in common shows its own text");
+        let two = ["周三发布新版本", "周四发布新版本", "周三发步新版本", "帮我打开设置", "帮我打开设计"];
+        assert_eq!(fork_base(&two, 0, 4), 4, "the highlight moved to the smaller group");
+        assert_eq!(fork_base(&two, 0, 1), 0, "the base does not move within a group");
+        assert_eq!(fork_base(&["甲乙丙丁", "戊己庚辛"], 1, 1), 1, "nothing agrees: no change");
     }
 
     #[test]
