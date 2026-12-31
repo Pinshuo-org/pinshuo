@@ -500,7 +500,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "voice-size",
         env: Some("PINSHUO_VOICE_SIZE"),
         kind: Kind::Choice {
-            choices: &["small", "medium", "large"],
+            choices: &["small", "medium", "large", "xlarge"],
             default: "small",
             ignore_case: true,
         },
@@ -596,6 +596,16 @@ pub const SETTINGS: &[Setting] = &[
             ignore_case: false,
         },
         summary: "Color of the frame around the fork column under the pointer",
+    },
+    Setting {
+        key: "voice-fork-homophone",
+        env: None,
+        kind: Kind::Choice {
+            choices: ON_OFF,
+            default: "off",
+            ignore_case: true,
+        },
+        summary: "Clicking a homophone reading on the voice choice card also picks it at the other unpicked places (on, off)",
     },
     Setting {
         key: "voice-sound-volume",
