@@ -38,6 +38,8 @@ pub trait Surface {
     fn insert_text(&self, text: &str);
     fn show_candidates(&self, list: &CandidateList);
     fn hide_candidates(&self);
+    /// Takes the Esc key away from every application (`Some`) or gives it back (`None`); see [`VoiceHost::hold_escape`].
+    fn hold_escape(&self, _on_press: Option<Box<dyn Fn()>>) {}
     /// Where the composition is on screen, in global coordinates with the origin at the top left of the primary screen; the UI helper puts the candidate card there.
     fn caret_rect(&self) -> Option<CaretRect> {
         None
@@ -193,6 +195,10 @@ impl VoiceHost for MacHost {
     fn commit(&self, text: &str) {
         self.surface.insert_text(text);
         self.marked_shown.set(false);
+    }
+
+    fn hold_escape(&self, on_press: Option<Box<dyn Fn()>>) {
+        self.surface.hold_escape(on_press);
     }
 
     fn captures_audio(&self) -> bool {

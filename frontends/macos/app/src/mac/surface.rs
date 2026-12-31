@@ -58,6 +58,10 @@ impl ClientSurface {
 }
 
 impl Surface for ClientSurface {
+    fn hold_escape(&self, on_press: Option<Box<dyn Fn()>>) {
+        super::escape::hold(on_press);
+    }
+
     fn caret_rect(&self) -> Option<CaretRect> {
         let mut line = NSRect::ZERO;
         // SAFETY: IMKTextInput's `attributesForCharacterIndex:lineHeightRectangle:` writes the NSRect; the returned dictionary is not used.

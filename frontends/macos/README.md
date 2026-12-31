@@ -71,6 +71,7 @@ Release builds are unsigned until the macOS signing secrets are set (see the `ma
 - Each controller (one per client text field) owns an `Engine` keyed by the controller's address. Engines share one `Client` and one `SessionTable`. Gateway calls time out after 700 ms. When the Gateway is down, keys go back to the app.
 - `IMKCandidates` asks for its contents (`candidates:`) while a key is still being handled. The surface caches the texts it last showed and answers from that cache, so the engine is not re-entered.
 - The controller class is registered before `IMKServer` is created. Registered any later, the system still activates the input method but no controller is ever made, and every key passes through as a Latin letter.
+- While the voice choice card is open, Esc is held as a Carbon hot key (`app/src/mac/escape.rs`), so it cancels the card and reaches no application. Consuming it in `handleEvent:client:` alone is not enough, because there is no marked text then. Not yet tried on a real desktop.
 - Panics are caught at every Objective-C entry point and logged. The key goes back to the app.
 - Timers from core hold non-`Send` callbacks. They stay in a main-thread table, and only an id crosses the dispatch queue.
 

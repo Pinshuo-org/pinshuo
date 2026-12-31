@@ -1,6 +1,7 @@
 //! The server: process-wide state, start-up, and the command-line modes.
 
 mod controller;
+mod escape;
 mod microphone;
 mod register;
 mod surface;
