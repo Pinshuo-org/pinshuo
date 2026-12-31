@@ -134,6 +134,28 @@ pub const VOICE_SUFFIX_BLACKLIST: Setting = Setting {
     summary: "Programs that do not get the voice suffix: comma-separated program identifiers (e.g. qq, case-insensitive); empty means all programs get it",
 };
 
+pub const VOICE_COMMIT_OPTION_SUFFIX: Setting = Setting {
+    key: "voice-commit-option-suffix",
+    env: None,
+    kind: Kind::Choice {
+        choices: ON_OFF,
+        default: "on",
+        ignore_case: true,
+    },
+    summary: "Offer the voice suffix as a switch after the commit button of the voice choice card (on, off); shown only when there is suffix text (decision 0090)",
+};
+
+pub const VOICE_COMMIT_OPTION_TRANSLATE: Setting = Setting {
+    key: "voice-commit-option-translate",
+    env: None,
+    kind: Kind::Choice {
+        choices: ON_OFF,
+        default: "on",
+        ignore_case: true,
+    },
+    summary: "Offer translation as a switch after the commit button of the voice choice card (on, off); shown only when the Gateway can translate (decision 0090)",
+};
+
 pub const ENGINE_RESTART_TIMES: Setting = Setting {
     key: "engine-restart-times",
     env: None,
@@ -503,6 +525,8 @@ pub const SETTINGS: &[Setting] = &[
     VOICE_SUFFIX_ENABLED,
     VOICE_SUFFIX_TEXT,
     VOICE_SUFFIX_BLACKLIST,
+    VOICE_COMMIT_OPTION_SUFFIX,
+    VOICE_COMMIT_OPTION_TRANSLATE,
     Setting {
         key: "voice-sound-start",
         env: None,
