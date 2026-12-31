@@ -53,7 +53,7 @@ Each item needs matching evidence before release (a file path, a packaging scrip
 - [ ] Ship the full LGPL-3.0 text and the full GPL-3.0 text it refers to.
 - [~] The "About" page of the software or the bundled `THIRD-PARTY-NOTICES` clearly states: Qt is used, under LGPL v3, with the Qt version number and copyright notice. `THIRD-PARTY-NOTICES.md` is already bundled (`frontends/ui/packaging/`) and covers Qt and LayerShellQt. **The license scan of the Rust dependencies has not been done, and the file honestly says it is incomplete**, so this item is not finished.
 - [ ] Ship the notices for third-party code bundled inside Qt (FreeType, HarfBuzz, libpng, PCRE2, ICU, etc.). Qt 6.8 and later provide an SPDX-format SBOM that can be referenced directly.
-- [ ] Include the notices for LayerShellQt (BSD, MIT, CC0, LGPL-3.0-or-later), PySide6 and Shiboken6, and the Python runtime (PSF license) together; if `jieba` (MIT, used only for the Taijie voice panel's correction) is used, it must be listed too.
+- [ ] Include the notices for LayerShellQt (BSD, MIT, CC0, LGPL-3.0-or-later), PySide6 and Shiboken6, and the Python runtime (PSF license) together; if `jieba` (MIT, used only for the Taijie voice panel's correction) is used, it must be listed too. The helper links `jieba-rs` with its dictionary (MIT) for the word-sized forks (decision 0088): list it.
 - [ ] Update the repository's `NOTICE` when Qt is first distributed with a package.
 
 ### 2.3 Source code and replaceability
