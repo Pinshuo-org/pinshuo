@@ -568,6 +568,16 @@ pub const SETTINGS: &[Setting] = &[
         summary: "Timbre of the notification sound",
     },
     Setting {
+        key: "voice-sound-fork",
+        env: None,
+        kind: Kind::Choice {
+            choices: &["tick", "woodblock", "drop", "marimba", "bubble", "off"],
+            default: "tick",
+            ignore_case: false,
+        },
+        summary: "Sound while the pointer moves across the forks of the voice choice card, or off",
+    },
+    Setting {
         key: "voice-sound-volume",
         env: None,
         kind: Kind::Choice {
