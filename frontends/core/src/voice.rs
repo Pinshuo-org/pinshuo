@@ -177,6 +177,9 @@ pub trait VoiceHost: UiHost {
     fn program(&self) -> Option<String> {
         None
     }
+    /// The choice card opened (`Some`) or closed (`None`). A frontend whose applications can receive a key the input method already consumed
+    /// takes Esc away from them while the card is open and calls `on_press` for it. The default does nothing.
+    fn hold_escape(&self, _on_press: Option<Box<dyn Fn()>>) {}
     /// True when this frontend records the microphone itself and uploads the audio (decision 0085, macOS). The default is false: the Gateway or the engine records.
     fn captures_audio(&self) -> bool {
         false
@@ -1061,7 +1064,9 @@ impl Inner {
     }
 
     fn clear_choice(&self) {
-        *self.choice.borrow_mut() = None;
+        if self.choice.borrow_mut().take().is_some() {
+            self.host.hold_escape(None);
+        }
         self.lanes.borrow_mut().clear();
         self.record.borrow_mut().clear();
         self.choice_pending.set(false);
@@ -1276,7 +1281,14 @@ impl Inner {
             self.composed_picks.set(OptionPicks::default());
         }
         self.last_choice_id.set(choice.choice_id);
-        *self.choice.borrow_mut() = Some(choice.clone());
+        if self.choice.borrow_mut().replace(choice.clone()).is_none() {
+            let weak = self.weak.clone();
+            self.host.hold_escape(Some(Box::new(move || {
+                if let Some(inner) = weak.upgrade() {
+                    inner.cancel();
+                }
+            })));
+        }
         if !choice.record.is_empty() {
             *self.record.borrow_mut() = choice.record.clone(); // if not carried, keep the lane snapshot's
         }

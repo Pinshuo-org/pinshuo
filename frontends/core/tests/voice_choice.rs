@@ -160,13 +160,27 @@ fn choice_esc_cancel() {
     push_speech_cancel_ok(&r.gw);
     push_close_session(&r.gw);
     r.start_choice(7, &two_items(), 0, 0);
+    assert!(r.host.holds_escape(), "Esc is held while the card is open");
     assert!(r.voice.handle_choice_key(kind(K::Cancel)), "Esc is consumed");
+    assert!(!r.host.holds_escape(), "Esc is given back when the card closes");
     assert_eq!(r.gw.count("SpeechCancel"), 1, "Esc sends SpeechCancel once");
     assert!(r.host.commits().is_empty(), "nothing is committed after Esc");
     assert!(!r.voice.choice_active() && !r.voice.active() && r.host.preedit().is_empty(), "Esc clears the choice and the panel");
     assert!(choose_calls(&r).is_empty(), "Esc sends no SpeechChoose");
     r.voice.shutdown();
     assert_eq!(r.gw.count("CloseSession"), 1, "the session closes cleanly at shutdown");
+}
+
+// The held Esc (a system hot key on macOS) cancels like the key itself.
+#[test]
+fn choice_held_escape_cancels() {
+    let r = rig();
+    r.begin_segment();
+    push_speech_cancel_ok(&r.gw);
+    r.start_choice(7, &two_items(), 0, 0);
+    r.host.press_held_escape();
+    assert_eq!(r.gw.count("SpeechCancel"), 1);
+    assert!(!r.voice.choice_active() && !r.host.holds_escape() && r.host.commits().is_empty());
 }
 
 // While the choice card is open, the keyboard belongs to voice: non-modifier keys are swallowed, modifier keys pass through, and none send an RPC.

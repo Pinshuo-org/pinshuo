@@ -46,6 +46,7 @@ struct TimerState {
 
 /// Fake framework adapter layer. It is also the pinyin adapter layer (`PinyinHost`): pinyin preedit and voice preedit are drawn in the same place, as in the real adapter layer.
 pub struct VoiceTestHost {
+    escape: RefCell<Option<Box<dyn Fn()>>>,
     /// "Pinyin has a composition", set directly by the test. The real adapter layer reads a flag on the pinyin controller or on the session; here the two are OR-ed.
     pub composing: Cell<bool>,
     /// When a session is bound, `pinyin_composing()` also checks the pinyin flag written on the session,
@@ -70,6 +71,7 @@ pub struct VoiceTestHost {
 impl VoiceTestHost {
     pub fn new() -> Rc<VoiceTestHost> {
         Rc::new(VoiceTestHost {
+            escape: RefCell::new(None),
             composing: Cell::new(false),
             session: RefCell::new(None),
             preedit: RefCell::new(String::new()),
@@ -167,6 +169,16 @@ impl VoiceTestHost {
         self.pump_until(|| false, duration);
     }
 
+    pub fn holds_escape(&self) -> bool {
+        self.escape.borrow().is_some()
+    }
+
+    /// The hot key fires: what the macOS frontend does on Esc while the card is open.
+    pub fn press_held_escape(&self) {
+        let on_press = self.escape.borrow_mut().take().expect("Esc is held");
+        on_press();
+    }
+
     pub fn warning_contains(&self, text: &str) -> bool {
         self.warnings.borrow().iter().any(|w| w.contains(text))
     }
@@ -224,6 +236,10 @@ impl VoiceHost for VoiceTestHost {
 
     fn commit(&self, text: &str) {
         self.commits.borrow_mut().push(text.to_string());
+    }
+
+    fn hold_escape(&self, on_press: Option<Box<dyn Fn()>>) {
+        *self.escape.borrow_mut() = on_press;
     }
 
     fn program(&self) -> Option<String> {
