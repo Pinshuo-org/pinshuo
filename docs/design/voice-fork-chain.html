@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>语音对比面板 · 分叉链选（效果图）</title>
+<style>
+:root{--ink:#17191d;--paper:#f2f0ea;--mute:#a9a79f;--good:#6ee0a0;--warn:#ffc266;--node:#24272d;--rail:#22252b;--line:#393d45}
+*{box-sizing:border-box;margin:0}
+body{background:#0b0c0e;color:var(--paper);font:14px/1.4 "PingFang SC","Noto Sans CJK SC",system-ui,sans-serif;padding:32px 16px;display:grid;justify-items:center;gap:16px}
+.demo{display:flex;gap:8px;flex-wrap:wrap;color:var(--mute);align-items:center}
+button{font:inherit;color:inherit;background:var(--node);border:1px solid var(--line);border-radius:8px;padding:4px 10px;cursor:pointer}
+button:hover{border-color:var(--mute)}
+button:focus-visible{outline:2px solid var(--good);outline-offset:2px}
+.panel{width:min(780px,100%);background:var(--ink);border-radius:26px;padding:22px 24px 18px;box-shadow:0 18px 50px #000a}
+header{display:flex;justify-content:space-between;gap:12px;align-items:center;font-size:16px;font-weight:600}
+header .count{color:var(--warn);font-size:13px}
+header .count.done{color:var(--good)}
+.cd{height:2px;margin:12px 0 4px;background:var(--line);border-radius:2px;overflow:hidden}
+.cd i{display:block;height:100%;width:62%;background:var(--good)}
+.cd.off{visibility:hidden}
+#stage{position:relative;touch-action:none;user-select:none;padding-top:8px}
+#flow{display:flex;flex-wrap:wrap;align-items:flex-end;row-gap:18px}
+.seg{display:flex;flex-direction:column;align-items:stretch}
+.word{background:var(--rail);height:52px;display:flex;align-items:center;justify-content:center;font-size:21px;white-space:pre;padding:0 1px}
+.fork{margin:0 4px}
+.fork .word{margin:0 -4px;padding:0 4px}
+.fork .slot{flex:1;display:flex;align-items:center;justify-content:center;border-bottom:2px solid var(--warn);height:36px;min-width:100%;color:var(--warn)}
+.fork.picked .slot{color:var(--good);border-color:var(--good)}
+.opts{display:grid;grid-template-rows:repeat(3,54px);row-gap:10px;padding-bottom:12px}
+.node{position:relative;z-index:1;display:grid;justify-items:center;align-content:center;gap:3px;min-width:56px;padding:6px 10px 5px;border-radius:12px;font-size:19px;background:var(--node);white-space:nowrap;touch-action:none}
+.node.none{font-size:13px;color:var(--mute);line-height:27px}
+.node[aria-checked=true]{border:1px dashed var(--paper)}
+.fork.picked .node[aria-checked=true]{background:#203a2e;border:1px solid var(--good)}
+.dots{display:flex;gap:3px;height:6px}
+.dots b{width:6px;height:6px;border-radius:50%;background:var(--c)}
+.tag{position:absolute;top:-8px;right:-6px;font-size:10px;background:var(--ink);border:1px solid var(--line);border-radius:6px;padding:0 4px;color:var(--mute)}
+svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+path{fill:none;stroke:var(--good);stroke-width:3;stroke-linecap:round;stroke-linejoin:round;opacity:.75}
+#cursor{position:absolute;width:18px;height:18px;border-radius:50%;border:2px solid #fff;transform:translate(-50%,-50%);display:none;z-index:2;pointer-events:none}
+footer{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:14px;padding-top:14px;border-top:1px solid var(--line);color:var(--mute);font-size:13px;align-items:center}
+kbd{font:600 11px/1 ui-monospace,monospace;color:var(--paper);background:var(--node);border-radius:5px;padding:4px 6px;margin-right:4px}
+.confirm{background:var(--good);border-color:var(--good);color:var(--ink);font-weight:700}
+#out{width:min(780px,100%);color:var(--mute);min-height:20px}
+</style>
+
+<div class="demo">演示状态：
+  <button data-s="init">刚出结果</button><button data-s="drag">划选中</button><button data-s="done">形成结果</button>
+</div>
+
+<main class="panel" aria-label="语音结果对比">
+  <header><span>划一下，选出最好的一句</span><span class="count" id="count" aria-live="polite"></span></header>
+  <div class="cd" id="cd"><i></i></div>
+  <div id="stage"><div id="flow"></div><svg aria-hidden="true"></svg><div id="cursor"></div></div>
+  <footer>
+    <span><kbd>拖动</kbd>串选　<kbd>←→</kbd>换分叉　<kbd>↑↓</kbd>换读法　<kbd>Esc</kbd>放弃</span>
+    <button class="confirm" id="ok">上屏 ↵</button>
+  </footer>
+</main>
+<div id="out" role="status"></div>
+
+<script>
+// Synthetic sample data; no real recognition text.
+const E=[['豆包','#8c9bff'],['讯飞','#00bfcd'],['SenseVoice','#f58a00'],['Azure','#e077d8']];
+const F={ // fork id -> readings (most engines first): [text, engine indexes]
+ term:[['哈基',[0,1,3]],['哈吉',[2]]],
+ flow:[['发布流程',[0,2,3]],['发步流程',[1]]],
+ day:[['周三',[0,3]],['周四',[1]],['周日',[2]]],
+ to:[['推到',[0,1]],['推到了',[2]],['',[3]]],
+ doc:[['接口',[1,3]],['借口',[0]],['街口',[2]]]};
+const S=['帮我把',{f:'term'},'的',{f:'flow'},'整理一下，',{f:'day'},'之前',{f:'to'},'仓库，顺便更新',{f:'term'},'的',{f:'doc'},'文档。'];
+const ids=Object.keys(F), pick={}, touched=new Set();
+const $=s=>document.querySelector(s), flow=$('#flow'), stage=$('#stage'), svg=$('svg');
+let cur=0, drag=null;
+
+flow.innerHTML=S.map(s=>{
+  if(typeof s==='string') return [...s.matchAll(/[^，。]+[，。]?/g)].map(m=>`<div class="seg"><div class="word">${m[0]}</div></div>`).join('');
+  const r=F[s.f], linked=S.filter(x=>x.f===s.f).length>1;
+  return `<div class="seg fork" data-f="${s.f}"><div class="opts" role="radiogroup" aria-label="分叉：${r.map(v=>v[0]||'不要').join('、')}">`+
+    r.map((v,i)=>`<button style="grid-row:${[2,1,3][i]}" class="node${v[0]?'':' none'}" role="radio" data-f="${s.f}" data-i="${i}" title="${v[1].map(e=>E[e][0]).join('、')}" aria-label="${v[0]||'不要这段'}，${v[1].length} 路">${linked&&i===0?'<span class="tag">两处联动</span>':''}${v[0]||'不要'}<span class="dots">${v[1].map(e=>`<b style="--c:${E[e][1]}"></b>`).join('')}</span></button>`).join('')+
+    `</div><div class="word"><span class="slot"></span></div></div>`;
+}).join('');
+
+const text=()=>S.map(s=>typeof s==='string'?s:F[s.f][pick[s.f]][0]).join('');
+function render(){
+  document.querySelectorAll('.node').forEach(n=>{const on=pick[n.dataset.f]==n.dataset.i;n.setAttribute('aria-checked',on);n.tabIndex=on?0:-1});
+  document.querySelectorAll('.fork').forEach(c=>{c.classList.toggle('picked',touched.has(c.dataset.f));c.querySelector('.slot').textContent=F[c.dataset.f][pick[c.dataset.f]][0]||'·'});
+  const left=ids.filter(f=>!touched.has(f)).length;
+  $('#count').textContent=left?`${left} 处分叉${touched.size?'未划':''}`:'已串成一句';
+  $('#count').classList.toggle('done',!left);
+  $('#cd').classList.toggle('off',touched.size>0);
+  chain();
+}
+// The chain joins the selected nodes in reading order; a wrapped line starts a new stroke.
+function chain(){
+  const o=stage.getBoundingClientRect();let d='',prev=null;
+  document.querySelectorAll('.fork.picked').forEach(c=>{
+    const n=c.querySelector('[aria-checked=true]').getBoundingClientRect();
+    const x=n.left-o.left,y=n.top+n.height/2-o.top,row=c.getBoundingClientRect().bottom;
+    if(prev&&prev.row===row){const m=(prev.x+x)/2;d+=`C${m} ${prev.y} ${m} ${y} ${x} ${y}`}else d+=`M${x} ${y}`;
+    d+=`L${x+n.width} ${y}`;prev={x:x+n.width,y,row};
+  });
+  svg.innerHTML=d?`<path d="${d}"/>`:'';
+}
+function choose(f,i){pick[f]=+i;touched.add(f);cur=ids.indexOf(f);$('#out').textContent='';render()}
+function reset(){ids.forEach(f=>pick[f]=0);touched.clear();cur=0;$('#cursor').style.display='none';$('#out').textContent='';render()}
+function hit(x,y){const n=document.elementFromPoint(x,y)?.closest('.node');if(n)choose(n.dataset.f,n.dataset.i)}
+stage.addEventListener('pointerdown',e=>{const n=e.target.closest('.node');if(!n)return;drag=[e.clientX,e.clientY];stage.setPointerCapture(e.pointerId);choose(n.dataset.f,n.dataset.i)});
+stage.addEventListener('pointermove',e=>{if(!drag)return;
+  // Sample along the movement so a fast swipe cannot jump over a fork.
+  const [x,y]=drag,k=Math.ceil(Math.hypot(e.clientX-x,e.clientY-y)/6)||1;
+  for(let j=1;j<=k;j++)hit(x+(e.clientX-x)*j/k,y+(e.clientY-y)*j/k);
+  drag=[e.clientX,e.clientY]});
+for(const t of ['pointerup','pointercancel'])stage.addEventListener(t,()=>drag=null);
+stage.addEventListener('click',e=>{const n=e.target.closest('.node');if(n&&e.detail===0)choose(n.dataset.f,n.dataset.i)});
+const commit=()=>$('#out').textContent='将上屏：'+text();
+$('#ok').onclick=commit;
+addEventListener('keydown',e=>{
+  const step=(f,d)=>{const col=[1,0,2].filter(i=>i<F[f].length);choose(f,col[Math.max(0,Math.min(col.length-1,col.indexOf(pick[f])+d))]);document.querySelector(`.node[data-f="${f}"][data-i="${pick[f]}"]`).focus()};
+  if(e.key==='ArrowRight'||e.key==='ArrowLeft'){cur=(cur+(e.key==='ArrowRight'?1:-1)+ids.length)%ids.length;document.querySelector(`.node[data-f="${ids[cur]}"][aria-checked=true]`).focus()}
+  else if(e.key==='ArrowUp')step(ids[cur],-1);
+  else if(e.key==='ArrowDown')step(ids[cur],1);
+  else if(e.key==='Enter'){if(e.target.closest('.demo'))return;commit()}
+  else if(e.key==='Escape'){reset();$('#out').textContent='已放弃（演示里重置）'}
+  else return;
+  e.preventDefault();
+});
+function state(s){
+  reset();
+  if(s==='drag'){choose('term',0);choose('flow',0);choose('day',1);
+    const n=document.querySelector('.node[data-f=day][data-i="1"]').getBoundingClientRect(),o=stage.getBoundingClientRect(),c=$('#cursor');
+    Object.assign(c.style,{display:'block',left:n.right-o.left-6+'px',top:n.bottom-o.top-6+'px'})}
+  if(s==='done'){[['term',0],['flow',0],['day',1],['to',0],['doc',0]].forEach(a=>choose(...a));commit()}
+}
+document.querySelector('.demo').onclick=e=>{if(e.target.dataset.s)state(e.target.dataset.s)};
+addEventListener('resize',chain);
+document.fonts.ready.then(()=>state(location.hash.slice(1)||'init'));
+</script>
+</html>
