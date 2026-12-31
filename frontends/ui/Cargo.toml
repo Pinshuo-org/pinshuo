@@ -12,6 +12,7 @@ publish = false
 
 [dependencies]
 jieba-rs = "0.12"
+pinyin = { version = "0.11", default-features = false, features = ["plain"] }
 pinshuo-proto = { path = "../../crates/pinshuo-proto" }
 pinshuo-symbols = { path = "../../crates/pinshuo-symbols" }
 pinshuo-config = { path = "../../crates/pinshuo-config", features = ["gallery-import", "theme-fetch"] }
