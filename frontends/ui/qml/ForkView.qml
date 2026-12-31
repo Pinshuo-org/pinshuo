@@ -34,6 +34,7 @@ Item {
     signal ticked()                           // The pointer moved onto another reading of a fork
     property string underReading: ""          // The reading last under the pointer, so resting on one ticks once
     function feel(n) {
+        pointed = n ? { fork: n.fork, readingIndex: n.readingIndex } : null
         var key = n ? n.fork + ":" + n.readingIndex : ""
         if (key === underReading) return
         underReading = key
@@ -94,7 +95,24 @@ Item {
         for (var i = 0; i < forks.length; ++i) if (!seen[forks[i].link]) { seen[forks[i].link] = true; out.push(i) }
         return out
     }
+    // Columns and their places in the sentence carry the same number, once there is more than one to tell apart
+    function numberOf(link) {
+        if (!interactive || columns.length < 2) return ""
+        for (var c = 0; c < columns.length; ++c) if (forks[columns[c]] && forks[columns[c]].link === link) return String(c + 1)
+        return ""
+    }
+    // The reading whose engines are named: the one pointed at, else the one picked in the column the arrow keys are on
+    property var pointed: null
+    readonly property var named: {
+        var at = pointed
+        if (!at && cursor >= 0 && cursor < columns.length) at = { fork: columns[cursor], readingIndex: picks[columns[cursor]] || 0 }
+        var f = at && forks[at.fork]
+        if (!f || !f.r[at.readingIndex]) return null
+        var mark = numberOf(f.link)          // The chip stands where the column's number is, so it carries it
+        return { fork: at.fork, text: (mark ? mark + "  " : "") + f.r[at.readingIndex].names.join(" · ") }
+    }
     property int hoverLink: -1                // The column the pointer is on; its places in the sentence light up
+    readonly property int cursorLink: cursor >= 0 && cursor < columns.length && forks[columns[cursor]] ? forks[columns[cursor]].link : -1
     function esc(t) { return t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") }
     property var landing: ({})                // Forks whose new word is still flying to the sentence
     // [start, length] of every fork in the sentence as drawn
@@ -102,8 +120,8 @@ Item {
         var p = (choice && choice.forks) || [], at = 0, out = [], f = 0
         for (var i = 0; i < p.length; ++i) {
             if (typeof p[i] === "string") { at += p[i].length; continue }
-            var n = (p[i].r[picks[f] < p[i].r.length ? picks[f] : 0].t || "·").length
-            out.push([at, n]); at += n; ++f
+            var n = (p[i].r[drawn[f] < p[i].r.length ? drawn[f] : 0].t || "·").length
+            out.push([at, n]); at += n + numberOf(p[i].link).length; ++f
         }
         return out
     }
@@ -112,9 +130,12 @@ Item {
         var p = (choice && choice.forks) || [], out = "", f = 0
         for (var i = 0; i < p.length; ++i) {
             if (typeof p[i] === "string") { out += esc(p[i].replace(/\n/g, " ")); continue }
-            var r = p[i].r[picks[f] < p[i].r.length ? picks[f] : 0].t
-            var lit = p[i].link === hoverLink
-            out += '<span style="color:' + (landing[f] ? "transparent" : lit ? ink : touched[f] ? good : warn) + (lit ? ';background-color:' + warn : '') + '"><u>' + esc(r || "·") + '</u></span>'
+            var r = p[i].r[drawn[f] < p[i].r.length ? drawn[f] : 0].t
+            var lit = p[i].link === hoverLink || p[i].link === cursorLink
+            var changes = previewing && recommendedPicks[f] !== picks[f]     // What the recommended route would alter
+            out += '<span style="color:' + (landing[f] ? "transparent" : lit || changes ? ink : touched[f] ? good : warn) + (changes ? ';background-color:' + good : lit ? ';background-color:' + warn : '') + '"><u>' + esc(r || "·") + '</u></span>'
+            var mark = numberOf(p[i].link)
+            if (mark) out += '<sup style="color:' + mute + '">' + mark + '</sup>'
             ++f
         }
         return out
@@ -126,26 +147,35 @@ Item {
     readonly property int below: Math.floor((maxReadings - 1) / 2)
     readonly property real nodeH: Math.round(textPx * 1.4) + 14
     readonly property real gap: 8
-    readonly property real lead: 6          // Room above the readings for the "×2" tag
+    readonly property real lead: 18         // Room above the readings for the column number, the engine names and the "×2" tag
     readonly property real lineH: lead + (above + below + 1) * (nodeH + gap)
     // Row of the i-th shown reading: the first on the middle row, then above, below, above...
     function rowOf(i) { return above + (i % 2 ? -(i + 1) / 2 : i / 2) }
     function yOf(i) { return lead + rowOf(i) * (nodeH + gap) }
 
     property var picks: []                    // Reading index per fork
+    property var handPicked: []               // Whether the user picked it here (or in the sentence a reopened card brings back)
+    property bool previewing: false           // The sentence shows the recommended route while its button is pointed at
+    readonly property var drawn: previewing ? recommendedPicks : picks
+    // Keyboard (decision 0088): the column the arrow keys are on, and the number of the last key applied
+    property int cursor: -1
+    property int seenKey: 0
     property var touched: []                  // Whether each fork was picked by the user
     property string seenForks: ""
     property int seenHighlight: -1
     readonly property string sentence: stray ? stray : sentenceOf(picks)
     // The recommended route: at every fork the reading most engines give. A tie goes to the one committed by default, else the first listed.
-    readonly property string recommended: {
+    // Forks picked by hand keep their reading.
+    readonly property var recommendedPicks: {
         var auto = choice ? choice.autoIndex : -1
-        return sentenceOf(forks.map(function (f) {
+        return forks.map(function (f, n) {
+            if (handPicked[n] === true) return picks[n]
             var best = auto >= 0 && auto < f.of.length ? f.of[auto] : 0
             for (var i = 0; i < f.r.length; ++i) if (f.r[i].names.length > f.r[best].names.length) best = i
             return best
-        }))
+        })
     }
+    readonly property string recommended: sentenceOf(recommendedPicks)
     // The sentence with reading `at[n]` taken at the n-th fork
     function sentenceOf(at) {
         var p = (choice && choice.forks) || [], out = "", f = 0
@@ -251,6 +281,7 @@ Item {
     function sync() {
         // Read from `choice` itself: the `forks` binding may not have caught up when the change handler runs
         var now = forksOf(choice), key = JSON.stringify(now), hl = choice ? choice.highlight : -1
+        if (now.length === 0) seenKey = 0
         if (key === seenForks && hl === seenHighlight) return
         var moved = []                        // Arrow keys: the forks whose reading changes send their word down
         if (key === seenForks && interactive)
@@ -261,18 +292,45 @@ Item {
         picked = false
         set = []
         if (now.length === 0) follow = true
-        var p = [], t = []
+        var back = interactive && choice && choice.picks && choice.picks.length === now.length ? choice.picks : null
+        var p = [], t = [], h = []
         for (var i = 0; i < now.length; ++i) {
-            p.push(hl >= 0 && hl < now[i].of.length ? now[i].of[hl] : 0)
-            t.push(choice !== null && hl !== choice.autoIndex)
+            p.push(back ? back[i] : hl >= 0 && hl < now[i].of.length ? now[i].of[hl] : 0)
+            t.push(back !== null || (choice !== null && hl !== choice.autoIndex))
+            h.push(back !== null)
         }
-        picks = p; touched = t
+        if (back) picked = true
+        cursor = -1
+        pointed = null
+        previewing = false
+        picks = p; touched = t; handPicked = h
         syncColumns()
         for (var j = 0; j < moved.length; ++j) fly(moved[j])
         if (moved.length) Qt.callLater(function () { view.show(moved[0]) })
         Qt.callLater(chain.requestPaint)
     }
-    onChoiceChanged: sync()
+    // An arrow key from the frontend: left and right move between the columns, up and down take the reading above or below in that column.
+    function applyKey() {
+        var k = choice && choice.key
+        if (!k || k[0] === seenKey) return
+        seenKey = k[0]
+        if (!interactive || columns.length === 0 || k[0] === 0) return
+        var left = k[1] === 1, sideways = left || k[1] === 2
+        var fresh = cursor < 0              // The first arrow only shows where the keys are
+        cursor = fresh ? 0 : sideways ? Math.max(0, Math.min(columns.length - 1, cursor + (left ? -1 : 1))) : cursor
+        var f = columns[cursor], cell = cellOf(f)
+        if (!cell) return
+        if (!sideways && !fresh) {
+            var n = Math.min(maxShown, forks[f].r.length), order = []   // Places from the top row down
+            for (var i = n - 1; i >= 1; --i) if (i % 2) order.push(i)
+            for (var j = 0; j < n; j += 2) order.push(j)
+            var at = order.indexOf(placeOf(f, picks[f])) + (k[1] === 3 ? -1 : 1)
+            pick(f, cell.readingAt(order[Math.max(0, Math.min(n - 1, at))]))
+            view.composed(view.sentence)
+        }
+        Qt.callLater(function () { view.show(f) })
+    }
+    onChoiceChanged: { sync(); applyKey() }
     Component.onCompleted: sync()
     onImplicitHeightChanged: Qt.callLater(chain.requestPaint)
     onVisibleChanged: Qt.callLater(chain.requestPaint)
@@ -280,9 +338,9 @@ Item {
     // Picks reading `i` of fork `f`, and of every fork linked to it
     function pick(f, i) {
         if (picks[f] === i && touched[f]) return false
-        var p = picks.slice(), t = touched.slice()
-        for (var g = 0; g < forks.length; ++g) if (forks[g].link === forks[f].link) { p[g] = i; t[g] = true }
-        picks = p; touched = t
+        var p = picks.slice(), t = touched.slice(), h = handPicked.slice()
+        for (var g = 0; g < forks.length; ++g) if (forks[g].link === forks[f].link) { p[g] = i; t[g] = true; h[g] = true }
+        picks = p; touched = t; handPicked = h
         picked = true
         held = true                           // A pick is followed by composed(), which stops the countdown
         for (var h = 0; h < forks.length; ++h) if (forks[h].link === forks[f].link) fly(h)
@@ -436,6 +494,22 @@ Item {
                     return Math.ceil(w)
                 }
                 height: view.lineH
+                Text {   // Its number, the same as after its word in the sentence
+                    visible: view.numberOf(cell.fork ? cell.fork.link : -1) !== ""
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: 1
+                    text: view.numberOf(cell.fork ? cell.fork.link : -1)
+                    color: view.cursor === cell.index ? view.paper : view.mute
+                    font.family: view.family; font.pixelSize: 11; font.weight: Font.Bold
+                }
+                Rectangle {   // The column the arrow keys are on
+                    visible: view.cursor === cell.index
+                    z: -1
+                    x: -6; y: view.lead - 4
+                    width: cell.width + 12; height: cell.height - view.lead + 2
+                    radius: 12
+                    color: Qt.rgba(1, 1, 1, 0.1)
+                }
                 Behavior on width { enabled: cell.settled; NumberAnimation { duration: view.dur(200); easing.type: Easing.OutQuint } }
 
                 Repeater {
@@ -704,6 +778,23 @@ Item {
         }
     }
 
+    Rectangle {   // Which engines gave the reading pointed at, over its column's number
+        id: chip
+        objectName: "forkEngines"
+        visible: view.interactive && view.named !== null && view.columns.length > 0
+        readonly property real middle: {
+            var moved = view.camX + cols.width       // Read so the binding follows the track
+            var cell = view.named ? view.cellOf(view.named.fork) : null
+            return cell && moved >= 0 ? view.pad + cell.x + cell.width / 2 - view.camX : 0
+        }
+        x: Math.max(0, Math.min(view.width - width, middle - width / 2))
+        y: 0; z: 4
+        width: chipText.implicitWidth + 12; height: 16; radius: 5
+        color: view.ink
+        border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.24)
+        Text { id: chipText; anchors.centerIn: parent; text: view.named ? view.named.text : ""; color: view.paper; font.family: view.family; font.pixelSize: 10 }
+    }
+
     TextEdit {   // Everything recognized, as one ordinary sentence (a TextEdit only because it can tell where a character is)
         id: line
         y: view.columns.length || view.reserve ? view.lineH + 6 : 0
@@ -782,7 +873,7 @@ Item {
             view.composed(view.sentence)          // At once, so the countdown stops while the sweep goes on
         }
         onEntered: if (!pressed) lastX = mouseX
-        onExited: { view.hoverLink = -1; if (!pressed) { lastX = -1; view.underReading = "" } }
+        onExited: { view.hoverLink = -1; if (!pressed) { lastX = -1; view.underReading = ""; view.pointed = null } }
         onPositionChanged: (e) => {
             var fromX = lastX < 0 ? e.x : lastX, fromY = lastX < 0 ? e.y : lastY, fromCam = view.camX
             lastX = e.x; lastY = e.y

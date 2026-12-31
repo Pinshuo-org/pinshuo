@@ -16,7 +16,7 @@ use pinshuo_proto::client::{
 };
 use pinshuo_proto::ui::ui_service_client::UiServiceClient;
 use pinshuo_proto::ui::{
-    frontend_message, helper_message, CandidateCard, DictationState, DisplayState, ExitStyle, FrontendHello, FrontendMessage, HelperMessage,
+    frontend_message, helper_message, CandidateCard, DictationState, DisplayState, ExitStyle, ForkKey, FrontendHello, FrontendMessage, HelperMessage,
     Platform, Scene, SceneResult, VoiceChoice, VoiceLane, VoiceOutcome, VoicePanel,
 };
 use pinshuo_proto::UI_PROTOCOL_VERSION;
@@ -212,9 +212,13 @@ async fn recv(inbound: &mut Streaming<HelperMessage>) -> helper_message::Message
 }
 
 async fn next_result(inbound: &mut Streaming<HelperMessage>) -> SceneResult {
-    match recv(inbound).await {
-        helper_message::Message::SceneResult(r) => r,
-        other => panic!("expected SceneResult, got {other:?}"),
+    loop {
+        match recv(inbound).await {
+            helper_message::Message::SceneResult(r) => return r,
+            // Sent whenever a choice card starts or stops showing forks
+            helper_message::Message::ChoiceForks(_) => {}
+            other => panic!("expected SceneResult, got {other:?}"),
+        }
     }
 }
 
@@ -793,6 +797,41 @@ async fn choice_shows_the_sentence_with_its_forks() {
     assert_eq!(forks.len(), 4);
     assert_eq!(forks[2]["r"].as_array().map(Vec::len), Some(3));
     assert_eq!(forks[2]["of"], json!([0, 1, 2]));
+}
+
+/// Keyboard on the fork view (decision 0088): the card says it shows forks, a composed sentence comes back picked, and an arrow key takes the reading below.
+#[tokio::test]
+async fn arrow_keys_pick_readings_on_the_fork_view() {
+    let helper = Helper::spawn("arrow_keys_pick_readings_on_the_fork_view").await;
+    let (tx, mut inbound) = helper.open(UI_PROTOCOL_VERSION).await;
+    expect_hello(&mut inbound).await;
+
+    let choice = |seq: u32, key: ForkKey| VoiceChoice {
+        items: vec![choice_item(&["doubao", "azure"], "周三发布新版本"), choice_item(&["xunfei"], "周四发步新版本")],
+        composed: "周四发布新版本".into(),
+        fork_key_seq: seq,
+        fork_key: key as i32,
+        // Running on the first Scene, stopped by the first arrow as the frontend does it
+        countdown_ms: if seq == 0 { 4000 } else { 0 },
+        countdown_total_ms: if seq == 0 { 6000 } else { 0 },
+        ..Default::default()
+    };
+    tx.send(scene_message(voice_scene(1, SpeechPhase::Recognizing, vec![], Some(choice(0, ForkKey::Unspecified))))).await.unwrap();
+    // The first arrow only shows the column, the second changes its reading.
+    tx.send(scene_message(voice_scene(2, SpeechPhase::Recognizing, vec![], Some(choice(1, ForkKey::Down))))).await.unwrap();
+    tx.send(scene_message(voice_scene(3, SpeechPhase::Recognizing, vec![], Some(choice(2, ForkKey::Down))))).await.unwrap();
+    let (mut shown, mut composed) = (false, None);
+    while composed.is_none() {
+        match recv(&mut inbound).await {
+            helper_message::Message::ChoiceForks(f) => shown = f.shown,
+            helper_message::Message::ChoiceComposed(c) => composed = Some(c.text),
+            _ => {}
+        }
+    }
+    assert!(shown, "the card reported its forks");
+    // Picked: 周四 and 发布. Down on the first column takes the reading below 周四.
+    assert_eq!(composed.as_deref(), Some("周三发布新版本"));
+    wait_for_png(&helper.shots, 3).await;
 }
 
 /// Two engines say the same sentence: merged into one item with the names joined; the other item on its own row.

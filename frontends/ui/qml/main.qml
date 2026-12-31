@@ -1533,6 +1533,13 @@ Window {
     property bool listView: false
     readonly property bool forkable: choiceOn && !!choiceData.forks && forkView.implicitHeight <= maxBodyH
     readonly property bool forkOn: forkable && !listView
+    onForkOnChanged: ui.choiceForks(forkOn)     // The arrow keys go to the forks while they show
+    // The pointer moving over the card stops the countdown: someone is reading it
+    function holdCountdown() {
+        if (!counting) return
+        if (forkOn) forkView.hold()
+        else ui.choiceCompose("", -1, -1)
+    }
     readonly property bool compact: choiceOn && !forkOn && choiceData.majority === true && !engaged && choiceData.highlight === choiceData.autoIndex
     readonly property real compactBarH: compact ? 26 : 0
     property bool focusDiffs: true              // Choice card: show the surroundings of the changes first (folded), or the full text
@@ -1602,7 +1609,12 @@ Window {
         return choiceData.differences > 0 ? choiceData.differences + " 处不同" : which + "一致"
     }
     readonly property string keyLabel: { var a = []; for (var i = 1; i <= (choiceOn ? Math.max(choiceData.rows.length, 1) : 1); ++i) a.push(i); return a.join(" ") }
-    readonly property string countdownText: (counting && choiceData !== null) ? Math.ceil(cdLeft / 1000) + (compact ? " 秒后自动确认" : " 秒后自动选用" + choiceData.auto) : ""
+    // A countdown that was stopped says so, or it would only seem to have vanished
+    property bool hadCountdown: false
+    onCountingChanged: if (counting) hadCountdown = true
+    readonly property bool countdownStopped: choiceOn && !counting && hadCountdown
+    readonly property string countdownText: (counting && choiceData !== null) ? Math.ceil(cdLeft / 1000) + (compact ? " 秒后自动确认" : " 秒后自动选用" + choiceData.auto)
+        : countdownStopped ? (compact ? "已暂停，按 Enter 确认" : "已暂停，按 Enter 上屏") : ""
 
     function countState(s) { var n = 0; for (var i = 0; i < laneList.length; ++i) if (laneList[i].state === s) ++n; return n }
     function laneBadge(s) {
@@ -1785,6 +1797,7 @@ Window {
         NumberAnimation { target: root; property: "emph"; from: 0; to: 1; duration: 380; easing.type: Easing.OutCubic }
     }
     onChoiceOnChanged: {
+        if (!choiceOn) hadCountdown = false
         if (choiceOn) {
             resetFull()
             emphAnim.stop(); emph = calm ? 1 : 0
@@ -2126,7 +2139,7 @@ Window {
         }
         Text {
             objectName: "choiceAutoLabel"
-            visible: root.counting && root.cdLeft > 0
+            visible: (root.counting && root.cdLeft > 0) || root.countdownStopped
             x: hdrTitle.x + hdrTitle.width + 14
             y: (root.headH - height) / 2
             text: root.countdownText
@@ -2966,6 +2979,20 @@ Window {
             }
         }
 
+        // Only movement counts, so a card that appears under a resting pointer keeps its countdown.
+        HoverHandler {
+            id: cardHover
+            property var from: null
+            enabled: root.choiceOn
+            onHoveredChanged: from = null
+            onPointChanged: {
+                if (!hovered) return
+                var at = point.scenePosition
+                if (from === null) from = Qt.point(at.x, at.y)
+                else if (Math.abs(at.x - from.x) + Math.abs(at.y - from.y) > 6) root.holdCountdown()
+            }
+        }
+
         // Footer: key hints (keys are handled by the frontend; this only tells the user how to press them) and "都不使用 Esc" (none, Esc)
         Item {
             id: mFoot
@@ -2980,7 +3007,7 @@ Window {
                 Repeater {
                     model: !root.choiceOn ? [] : root.compact
                         ? [ { k: "Enter", t: "确认" }, { k: "↓", t: "看另外 " + (root.choiceData.rows.length - 1) + " 种" } ]
-                        : root.forkOn ? [ { k: "拖动", t: "串选" }, { k: "↑ ↓", t: "换整句" }, { k: "Enter", t: "上屏" } ]
+                        : root.forkOn ? [ { k: "← →", t: "换分歧" }, { k: "↑ ↓", t: "换读法" }, { k: "Tab", t: "换整句" } ]
                         : [ { k: root.keyLabel, t: "选择" }, { k: "↑ ↓", t: "切换" }, { k: "Enter", t: "确认" } ]
                     delegate: Row {
                         required property var modelData
@@ -3068,6 +3095,7 @@ Window {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
+                onContainsMouseChanged: forkView.previewing = containsMouse
                 onClicked: commit()
             }
         }

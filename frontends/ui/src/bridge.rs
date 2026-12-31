@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use cxx_qt::{CxxQtThread, Threading};
 use cxx_qt_lib::QString;
 use pinshuo_proto::ui::ui_service_server::UiServiceServer;
-use pinshuo_proto::ui::{helper_message, Appearance, CancelRequested, ChoiceComposed,ChoicePicked, ColorScheme, DisplayFailure, DisplayState, HelperFeatures, HelperMessage, LanePicked, Placement, Scene};
+use pinshuo_proto::ui::{helper_message, Appearance, CancelRequested, ChoiceComposed, ChoiceForks,ChoicePicked, ColorScheme, DisplayFailure, DisplayState, HelperFeatures, HelperMessage, LanePicked, Placement, Scene};
 
 use crate::locator::{self, Located};
 use crate::overlay;
@@ -138,6 +138,11 @@ pub mod qobject {
         #[cxx_name = "choiceCompose"]
         fn choice_compose(self: &UiBridge, text: QString, suffix: i32, translate: i32);
 
+        /// The choice card started or stopped showing forks: while it does, the frontend sends the arrow keys to them.
+        #[qinvokable]
+        #[cxx_name = "choiceForks"]
+        fn choice_forks(self: &UiBridge, shown: bool);
+
         /// The pointer moved onto another reading in the fork view: the tick sound, if it is on.
         #[qinvokable]
         #[cxx_name = "forkTick"]
@@ -222,6 +227,21 @@ pub struct UiBridgeRust {
     theme: QString,
 }
 
+/// Reads the user's hotwords and terms when the voice panel comes up, so their words stay whole in the forks (decision 0088). Nothing is logged.
+fn load_names(voice: bool) {
+    static SHOWING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if SHOWING.swap(voice, Ordering::SeqCst) || !voice {
+        return;
+    }
+    let Ok(vocabulary) = pinshuo_config::vocabulary::Vocabulary::from_env() else { return };
+    let mut words: Vec<String> = vocabulary.voice_hotwords().unwrap_or_default().into_iter().map(|h| h.word).collect();
+    for term in vocabulary.terms().unwrap_or_default() {
+        words.push(term.correct);
+        words.extend(term.wrong);
+    }
+    crate::diff::set_names(&words);
+}
+
 impl qobject::UiBridge {
     /// Writes the flat state into the properties. Order: content first, then visibility, and the sequence number last (a change of sequence number triggers the snapshot).
     fn apply_view(mut self: Pin<&mut Self>, v: &View, seq: i32) {
@@ -298,6 +318,14 @@ impl qobject::UiBridge {
         if let Some(outbox) = OUTBOX.get() {
             outbox.send(HelperMessage {
                 message: Some(helper_message::Message::ChoiceComposed(ChoiceComposed { scene_seq: PICK_SEQ.load(Ordering::SeqCst), text: text.to_string(), suffix: switched(suffix), translate: switched(translate) })),
+            });
+        }
+    }
+
+    pub fn choice_forks(&self, shown: bool) {
+        if let Some(outbox) = OUTBOX.get() {
+            outbox.send(HelperMessage {
+                message: Some(helper_message::Message::ChoiceForks(ChoiceForks { scene_seq: PICK_SEQ.load(Ordering::SeqCst), shown })),
             });
         }
     }
@@ -412,6 +440,7 @@ const LOCATE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(120
 
 impl Sink for QtSink {
     fn apply_scene(&self, scene: Scene, reply: Reply) {
+        load_names(scene.voice.is_some());
         let mut view = View::from_scene(&scene);
         // The reply is computed from what the frontend sent (collapsed means HIDDEN); the "done" the UI adds itself does not affect it.
         let shown = if view.is_empty() { DisplayState::Hidden } else { DisplayState::Shown };
