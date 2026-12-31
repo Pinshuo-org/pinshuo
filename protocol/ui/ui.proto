@@ -157,6 +157,18 @@ message VoiceChoice {
   uint32 countdown_total_ms = 4;
   uint32 auto_index = 5;
   uint32 differences = 6;
+  repeated CommitOption options = 7; // switches offered after the commit button (decision 0090), in the order shown
+}
+
+enum CommitOptionKind {
+  COMMIT_OPTION_KIND_UNSPECIFIED = 0;
+  COMMIT_OPTION_KIND_SUFFIX = 1;     // append the voice suffix
+  COMMIT_OPTION_KIND_TRANSLATE = 2;  // translate before committing
+}
+
+message CommitOption {
+  CommitOptionKind kind = 1;
+  bool on = 2; // what happens when the user does not touch it
 }
 
 enum VoiceOutcome {
@@ -343,6 +355,8 @@ message ChoicePicked {
   uint64 scene_seq = 1;
   uint32 index = 2;
   string text = 3; // a sentence put together from several items (decision 0088); empty for "item `index` as it is"
+  optional bool suffix = 4;    // the user's choice for a `CommitOption` (decision 0090); absent keeps the default
+  optional bool translate = 5;
 }
 
 // The user picked readings at the forks of the choice card but has not confirmed (decision 0088). The frontend stops the countdown and, if the user then confirms with the
@@ -350,4 +364,6 @@ message ChoicePicked {
 message ChoiceComposed {
   uint64 scene_seq = 1;
   string text = 2;
+  optional bool suffix = 3;    // same as in ChoicePicked
+  optional bool translate = 4;
 }

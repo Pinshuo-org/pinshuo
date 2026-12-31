@@ -126,3 +126,7 @@ Capability status (`CapabilityStatus`) only says "whether pinyin and voice can b
 - How much native capability the frontend needs, for example the pre-edit area and candidate window position.
 
 This is only a scope description; the contract body will be filled in once the `.proto` is written.
+
+## Translation switched on the choice card (decision 0090)
+
+`SpeechChoice.translate` is the direction the utterance will be committed with and `can_translate` whether a confirmed text can be translated at all. `SpeechChooseRequest.translate` overrides the direction for one CONFIRM (empty for none).

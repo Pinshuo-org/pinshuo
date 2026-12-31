@@ -79,3 +79,7 @@ if empty (no history, a single engine, or the Gateway turned off recording), thi
 
 - Volume (`VoicePanel.level`): comes from `SessionEvent.speech_level` in `client.proto`, which comes from the engine's `SpeechLevel`. When a backend does not declare the feature `feature.pinshuo.dev/speech-level`, there are no such events, `level` is always 0, and the panel's volume bar stays at its lowest. See decision 0006.
 - Transport address: Linux and macOS use Unix sockets, Windows uses named pipes. The specific paths and permissions are described in each frontend's directory; this contract does not specify them.
+
+## Switches after the commit button (decision 0090)
+
+`VoiceChoice.options` lists the switches the fork view offers after its commit button, with their defaults. `ChoicePicked` and `ChoiceComposed` carry what was set (`suffix`, `translate`); an absent field keeps the default.
