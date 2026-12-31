@@ -119,6 +119,7 @@ pub fn ev_choice(id: u64, items: &[(&str, &str)], highlight: u32) -> pb::Session
         differences: 0,
         translate: String::new(),
         can_translate: false,
+        composed: String::new(),
         record: Vec::new(),
     }))
 }
