@@ -127,6 +127,7 @@ pub struct SeenToolbar {
     pub active: bool,
     pub badge: String,
     pub busy_label: String,
+    pub input_mode: i32,
 }
 
 #[derive(Default)]
@@ -437,6 +438,7 @@ impl UiService for Service {
                             active: toolbar.active,
                             badge: toolbar.badge,
                             busy_label: toolbar.busy_label,
+                            input_mode: toolbar.input_mode,
                         });
                     }
                     FrontendBody::Overview(overview) => {

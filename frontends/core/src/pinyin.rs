@@ -167,7 +167,16 @@ pub trait CardSink {
     fn set_toolbar_active(&self, active: bool);
     /// Requests the UI helper process to open the settings panel; an empty `page` opens the default page.
     fn open_settings(&self, page: &str);
+    /// The mode button on the floating toolbar calls `pick` with `true` for English mode. A card with no handler set shows no mode button.
+    fn set_mode_handler(&self, pick: ModeFn) {
+        let _ = pick;
+    }
+    /// Chinese / English mode changed: the floating toolbar shows the new one.
+    fn mode_changed(&self) {}
 }
+
+/// Switches the mode to English (`true`) or Chinese.
+pub type ModeFn = Rc<dyn Fn(bool)>;
 
 /// The card asks the controller to redraw the system UI according to the current state (`helper_showing` changed for an asynchronous reason: shown confirmed, timeout, failure, stream break).
 pub type RedrawFn = Rc<dyn Fn()>;
@@ -287,6 +296,14 @@ impl PinyinController {
             }
         });
         LIVE.with(|live| live.borrow_mut().insert(id, Rc::downgrade(&inner)));
+        if let Some(card) = &inner.card {
+            let weak = Rc::downgrade(&inner);
+            card.set_mode_handler(Rc::new(move |ascii| {
+                if let Some(inner) = weak.upgrade() {
+                    inner.set_ascii(ascii);
+                }
+            }));
+        }
         Self { inner }
     }
 
@@ -312,11 +329,7 @@ impl PinyinController {
         if !ascii_mode::tapped(keysym, release, other_modifiers) || self.inner.session.voice_active() {
             return;
         }
-        if !ascii_mode::is_ascii() && self.composing() {
-            self.inner.send_key(VK_RETURN);
-        }
-        ascii_mode::toggle();
-        self.inner.host.log_info(if ascii_mode::is_ascii() { "pinshuo: English mode" } else { "pinshuo: Chinese mode" });
+        self.inner.set_ascii(!ascii_mode::is_ascii());
     }
 
     /// Mouse click on row `row` of the candidate window (index within the page); same as pressing the digit key.
@@ -480,6 +493,23 @@ impl Inner {
         match self.host.text_before_cursor(needed) {
             Some(before) => self.session.ledger().check_tail(&before),
             None => TailCheck::Unknown,
+        }
+    }
+
+    /// Switches between Chinese and English mode (Shift tap or toolbar button); letters being composed are committed as typed first.
+    fn set_ascii(&self, ascii: bool) {
+        if self.session.voice_active() {
+            return;
+        }
+        if ascii != ascii_mode::is_ascii() {
+            if ascii && self.is_composing() {
+                self.send_key(VK_RETURN);
+            }
+            ascii_mode::set(ascii);
+            self.host.log_info(if ascii { "pinshuo: English mode" } else { "pinshuo: Chinese mode" });
+        }
+        if let Some(card) = &self.card {
+            card.mode_changed();
         }
     }
 

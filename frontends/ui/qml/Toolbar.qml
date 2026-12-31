@@ -60,7 +60,7 @@ Window {
         if (ToolbarBridge.snapshotDir === "") return
         ToolbarBridge.writeState(JSON.stringify({
             shown: shown, visible: win.visible, width: win.width, height: win.height, left: ToolbarBridge.left, top: ToolbarBridge.top,
-            badge: ToolbarBridge.badge, busy: ToolbarBridge.busyLabel, enabled: ToolbarBridge.enabled, active: ToolbarBridge.active,
+            inputMode: ToolbarBridge.inputMode, badge: ToolbarBridge.badge, busy: ToolbarBridge.busyLabel, enabled: ToolbarBridge.enabled, active: ToolbarBridge.active,
             fullWidth: ToolbarBridge.fullWidth, chinesePunct: ToolbarBridge.chinesePunct, voiceSuffix: ToolbarBridge.voiceSuffix, translateAvailable: ToolbarBridge.translateAvailable, translate: ToolbarBridge.translateLabel,
             appear: win.appear, hides: win.hides, screen: win.screen ? win.screen.name : "", screens: JSON.parse(pill.screensJson())
         }))
@@ -75,6 +75,7 @@ Window {
     onShownChanged: { if (shown) reveal(); else conceal(); snapshotSoon() }
     Connections {
         target: ToolbarBridge
+        function onInputModeChanged() { win.snapshotSoon() }
         function onBadgeChanged() { win.snapshotSoon() }
         function onBusyLabelChanged() { win.snapshotSoon() }
         function onActiveChanged() { win.snapshotSoon() }

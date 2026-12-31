@@ -206,7 +206,7 @@ impl VoiceView {
         }
         let subscription = self.shared.state.borrow().subscription;
         if subscription != 0 {
-            ui.set_toolbar_active(subscription, active);
+            ui.set_toolbar_active(subscription, active, pinshuo_proto::ui::InputMode::Unspecified);
         }
     }
 

@@ -6,6 +6,8 @@
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
+use pinshuo_proto::ui::InputMode;
+
 use crate::config_files::read_config_file;
 use crate::voice_key::read_voice_key_name;
 
@@ -53,8 +55,17 @@ pub fn is_ascii() -> bool {
     ASCII.get() && enabled()
 }
 
-pub(crate) fn toggle() {
-    ASCII.set(!is_ascii());
+pub(crate) fn set(ascii: bool) {
+    ASCII.set(ascii);
+}
+
+/// The mode as the floating toolbar shows it; unspecified when the switch is turned off.
+pub(crate) fn input_mode() -> InputMode {
+    match (enabled(), ASCII.get()) {
+        (false, _) => InputMode::Unspecified,
+        (true, false) => InputMode::Chinese,
+        (true, true) => InputMode::English,
+    }
 }
 
 /// Feeds one key event, presses and releases of every key. Returns true when it completes a tap that should switch the mode. A Shift that is the voice key never does.

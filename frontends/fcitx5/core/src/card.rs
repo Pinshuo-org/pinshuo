@@ -3,7 +3,7 @@
 //! when the controller says a run has ended, the card is hidden at once, matching the C++ version's default `endRun()` with `immediate = true`.
 
 use pinshuo_frontend_core::card_view::CardView;
-use pinshuo_frontend_core::pinyin::CardSink;
+use pinshuo_frontend_core::pinyin::{CardSink, ModeFn};
 use pinshuo_frontend_core::types::{CaretRect, PinyinView};
 
 pub struct Card(pub CardView);
@@ -29,5 +29,11 @@ impl CardSink for Card {
     }
     fn open_settings(&self, page: &str) {
         self.0.open_settings(page);
+    }
+    fn set_mode_handler(&self, pick: ModeFn) {
+        self.0.set_mode_handler(pick);
+    }
+    fn mode_changed(&self) {
+        self.0.mode_changed();
     }
 }

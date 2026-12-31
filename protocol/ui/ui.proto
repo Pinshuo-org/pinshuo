@@ -240,10 +240,24 @@ message Appearance {
 // Unlike Scene, it is not bound by SceneResult: input works without it, so there is no 200 millisecond rule, and the helper does not reply.
 // Whether it is actually shown also depends on the user's setting (the "show floating toolbar" option in the settings panel; the close button writes the same item). That setting belongs to the helper, and the frontend does not manage it.
 // Every time the frontend connects to the helper, it must resend the current state.
+// Chinese / English mode of the pinyin input (a lone Shift tap switches it).
+enum InputMode {
+  INPUT_MODE_UNSPECIFIED = 0;  // this frontend has no mode switch, or the user turned it off: no mode button
+  INPUT_MODE_CHINESE = 1;
+  INPUT_MODE_ENGLISH = 2;
+}
+
+// The user clicked the mode button on the floating toolbar: the mode asked for (not a toggle, so a repeated click before the next Toolbar is harmless).
+// The frontend switches and reports the result in a Toolbar.
+message ModePicked {
+  InputMode mode = 1;
+}
+
 message Toolbar {
   bool active = 1;          // Taijie-style "the current IME is Taijie (Voice)": when true, the toolbar may show; when false, it collapses
   string badge = 2;         // small badge at the top-right of the capsule (such as "EN"), at most 4 characters; empty means none
   string busy_label = 3;    // when non-empty, the name area becomes a "blinking blue dot + this text" (such as "recognizing"), same width; empty means show the name
+  InputMode input_mode = 4;  // shown as the "中" / "英" button; unspecified hides it
 }
 
 // Request to open the settings panel (the "Settings..." entry in the IME status area). If the panel is already open, bring it to the front. If the page is unknown, open the first page.
@@ -291,6 +305,7 @@ message HelperMessage {
     LanePicked lane_picked = 8;        // while recognition is still running, the mouse picked a lane in the comparison panel
     ChoiceComposed choice_composed = 10; // the user is putting a sentence together on the choice card (not yet confirmed)
     ChoiceForks choice_forks = 11;       // the choice card started or stopped showing its forks
+    ModePicked mode_picked = 12;         // the mode button on the floating toolbar
   }
 }
 

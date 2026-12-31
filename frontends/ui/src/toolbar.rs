@@ -31,7 +31,7 @@ use std::sync::{Mutex, OnceLock};
 
 use cxx_qt::{CxxQtThread, CxxQtType, Threading};
 use cxx_qt_lib::QString;
-use pinshuo_proto::ui::Toolbar;
+use pinshuo_proto::ui::{helper_message, HelperMessage, InputMode, ModePicked, Toolbar};
 use pinshuo_config::settings::{Store, VOICE_TRANSLATE};
 use pinshuo_config::suffix_override;
 use pinshuo_config::translate as translation;
@@ -462,6 +462,7 @@ pub mod qobject {
         #[qproperty(bool, translate_available, cxx_name = "translateAvailable")]
         #[qproperty(QString, translate_label, cxx_name = "translateLabel")]
         #[qproperty(QString, translate_next, cxx_name = "translateNext")]
+        #[qproperty(i32, input_mode, cxx_name = "inputMode")]
         #[qproperty(QString, badge)]
         #[qproperty(QString, busy_label, cxx_name = "busyLabel")]
         #[qproperty(QString, theme)]
@@ -525,6 +526,11 @@ pub mod qobject {
         #[cxx_name = "cycleTranslate"]
         fn cycle_translate(self: Pin<&mut ToolbarBridge>);
 
+        /// "中" / "英" button: asks the frontend for the other mode. The button changes when the frontend sends the next Toolbar.
+        #[qinvokable]
+        #[cxx_name = "pickMode"]
+        fn pick_mode(self: &ToolbarBridge);
+
         /// Gear: opens the settings panel. The toolbar stays where it is.
         #[qinvokable]
         #[cxx_name = "reportSettings"]
@@ -543,6 +549,7 @@ pub struct ToolbarBridgeRust {
     translate_available: bool,
     translate_label: QString,
     translate_next: QString,
+    input_mode: i32,
     badge: QString,
     busy_label: QString,
     theme: QString,
@@ -569,6 +576,7 @@ impl Default for ToolbarBridgeRust {
             translate_available: false,
             translate_label: QString::default(),
             translate_next: QString::default(),
+            input_mode: 0,
             badge: QString::default(),
             busy_label: QString::default(),
             theme: QString::default(),
@@ -642,6 +650,7 @@ impl qobject::ToolbarBridge {
     }
 
     fn apply_toolbar(mut self: Pin<&mut Self>, toolbar: &Toolbar) {
+        self.as_mut().set_input_mode(toolbar.input_mode);
         self.as_mut().set_badge(QString::from(clean_badge(&toolbar.badge).as_str()));
         self.as_mut().set_busy_label(QString::from(toolbar.busy_label.as_str()));
         self.as_mut().refresh_theme();
@@ -815,6 +824,13 @@ impl qobject::ToolbarBridge {
         let dir = self.snapshot_dir().to_string();
         if !dir.is_empty() {
             let _ = std::fs::write(Path::new(&dir).join("toolbar-state.json"), json.to_string());
+        }
+    }
+
+    pub fn pick_mode(&self) {
+        let next = if *self.input_mode() == InputMode::English as i32 { InputMode::Chinese } else { InputMode::English };
+        if let Some(outbox) = crate::bridge::OUTBOX.get() {
+            outbox.send(HelperMessage { message: Some(helper_message::Message::ModePicked(ModePicked { mode: next as i32 })) });
         }
     }
 

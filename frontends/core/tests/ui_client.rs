@@ -16,6 +16,7 @@ use std::sync::atomic::Ordering::SeqCst;
 use std::time::Duration;
 
 use pinshuo_frontend_core::ui_client::{UiClient, UiHandlers};
+use pinshuo_proto::ui::{helper_message, InputMode, ModePicked};
 use pinshuo_proto::ui::{CandidateCard, DisplayFailure, DisplayState, ExitStyle, Placement, Platform, Rect, Scene, VoicePanel};
 
 use fake_helper::HelperReply;
@@ -28,6 +29,7 @@ enum Event {
     Choice(u64, u32),
     Candidate(u64, u32, u64),
     LinkLost(String),
+    Mode(bool),
 }
 
 /// A subscriber: records the events it receives.
@@ -41,7 +43,7 @@ impl Sub {
         use pinshuo_frontend_core::host::UiHost;
         let events = Rc::new(RefCell::new(Vec::new()));
         let (a, b, c, d) = (events.clone(), events.clone(), events.clone(), events.clone());
-        let (_e, f) = (events.clone(), events.clone());
+        let (e, f) = (events.clone(), events.clone());
         let handlers = UiHandlers {
             scene_result: Some(Box::new(move |seq, state, failure| a.borrow_mut().push(Event::SceneResult(seq, state, failure)))),
             cancel_requested: Some(Box::new(move || b.borrow_mut().push(Event::Cancel))),
@@ -50,6 +52,7 @@ impl Sub {
             choice_forks: None,
             candidate_picked: Some(Box::new(move |seq, index, snapshot| f.borrow_mut().push(Event::Candidate(seq, index, snapshot)))),
             lane_picked: None,
+            mode_picked: Some(Box::new(move |english| e.borrow_mut().push(Event::Mode(english)))),
             link_lost: Some(Box::new(move |reason| d.borrow_mut().push(Event::LinkLost(reason.to_string())))),
         };
         Sub { id: client.subscribe(handlers, host.main_thread_poster()), events }
@@ -360,7 +363,7 @@ fn an_absent_helper_means_no_layer_at_all() {
     assert_eq!(sub.lost(), vec!["helper not reachable".to_string()]);
     assert!(!rig.client().usable());
     assert_eq!(rig.client().show(sub.id, voice_scene(), None), 0);
-    rig.client().set_toolbar_active(sub.id, true);
+    rig.client().set_toolbar_active(sub.id, true, InputMode::Chinese);
     rig.client().open_settings("voice");
 }
 
@@ -430,15 +433,15 @@ fn the_toolbar_is_active_while_any_subscriber_is_and_the_state_is_sent_only_on_c
     let a = Sub::new(rig.client(), &host);
     let b = Sub::new(rig.client(), &host);
     assert!(rig.helper().toolbars().is_empty(), "nothing is sent while no input method is active");
-    rig.client().set_toolbar_active(a.id, true);
+    rig.client().set_toolbar_active(a.id, true, InputMode::Unspecified);
     assert!(host.pump_until(|| last_toolbar(&rig, true), WAIT), "the first context becomes active");
-    rig.client().set_toolbar_active(a.id, true);
-    rig.client().set_toolbar_active(b.id, true);
-    rig.client().set_toolbar_active(b.id, false);
+    rig.client().set_toolbar_active(a.id, true, InputMode::Unspecified);
+    rig.client().set_toolbar_active(b.id, true, InputMode::Unspecified);
+    rig.client().set_toolbar_active(b.id, false, InputMode::Unspecified);
     host.pump_for(ms(200));
     assert_eq!(rig.helper().toolbars().len(), 1, "an unchanged overall state is not sent again");
-    rig.client().set_toolbar_active(b.id, true);
-    rig.client().set_toolbar_active(a.id, false);
+    rig.client().set_toolbar_active(b.id, true, InputMode::Unspecified);
+    rig.client().set_toolbar_active(a.id, false, InputMode::Unspecified);
     host.pump_for(ms(200));
     assert_eq!(rig.helper().toolbars().len(), 1, "the overall state stays active while any context is active");
     rig.client().unsubscribe(b.id); // the input context is destroyed: its status is revoked
@@ -454,7 +457,7 @@ fn toolbar_state_set_before_connecting_is_sent_once_connected() {
     let rig = UiRig::new();
     let host = TestHost::new();
     let a = Sub::new(rig.client(), &host);
-    rig.client().set_toolbar_active(a.id, true); // not connected yet: only recorded
+    rig.client().set_toolbar_active(a.id, true, InputMode::Unspecified); // not connected yet: only recorded
     assert!(rig.helper().toolbars().is_empty());
     connect(&rig, &host);
     assert!(host.pump_until(|| last_toolbar(&rig, true), WAIT), "the current state is sent on the new connection");
@@ -468,7 +471,7 @@ fn the_toolbar_state_is_resent_after_a_reconnect_but_inactive_is_not() {
     let host = TestHost::new();
     connect(&rig, &host);
     let a = Sub::new(rig.client(), &host);
-    rig.client().set_toolbar_active(a.id, true);
+    rig.client().set_toolbar_active(a.id, true, InputMode::Unspecified);
     assert!(host.pump_until(|| last_toolbar(&rig, true), WAIT));
     rig.helper().drop_stream();
     assert!(host.pump_until(|| !rig.client().usable(), WAIT));
@@ -477,7 +480,7 @@ fn the_toolbar_state_is_resent_after_a_reconnect_but_inactive_is_not() {
     assert!(host.pump_until(|| rig.helper().hello_count() >= 2, WAIT), "the client connects again");
     assert!(host.pump_until(|| rig.helper().toolbars().len() >= 2 && rig.helper().toolbars().last().unwrap().active, WAIT), "the current state (active) is sent again");
     // On reconnect nothing is active, so nothing needs sending (the helper process toolbar starts collapsed).
-    rig.client().set_toolbar_active(a.id, false);
+    rig.client().set_toolbar_active(a.id, false, InputMode::Unspecified);
     assert!(host.pump_until(|| last_toolbar(&rig, false), WAIT));
     let before = rig.helper().toolbars().len();
     rig.helper().drop_stream();
@@ -497,7 +500,7 @@ fn toolbar_and_settings_are_not_sent_to_a_helper_that_does_not_report_them() {
     rig.helper().settings_panel.store(false, SeqCst);
     connect(&rig, &host);
     let a = Sub::new(rig.client(), &host);
-    rig.client().set_toolbar_active(a.id, true);
+    rig.client().set_toolbar_active(a.id, true, InputMode::Unspecified);
     rig.client().open_settings("");
     host.pump_for(ms(300));
     assert!(rig.helper().toolbars().is_empty(), "no Toolbar for a helper without a toolbar");
@@ -637,4 +640,26 @@ fn a_helper_that_cannot_be_executed_fails_cleanly_without_a_zombie() {
     assert!(host.pump_until(|| !sub.lost().is_empty(), WAIT));
     assert!(started.elapsed() < SECOND * 3, "a failed exec is reported at once, not after the 4 s launch wait");
     assert_eq!(ui_rig::zombie_children(), 0);
+}
+
+/// The mode button: the toolbar shows the mode of the subscriber that reported last, and a click goes to it.
+#[test]
+fn the_toolbar_mode_follows_the_last_subscriber_and_a_click_goes_to_it() {
+    let rig = UiRig::new();
+    let host = TestHost::new();
+    connect(&rig, &host);
+    let a = Sub::new(rig.client(), &host);
+    let b = Sub::new(rig.client(), &host);
+    let shows = |mode: InputMode| rig.helper().toolbars().last().is_some_and(|t| t.active && t.input_mode == mode as i32);
+    rig.client().set_toolbar_active(a.id, true, InputMode::Chinese);
+    assert!(host.pump_until(|| shows(InputMode::Chinese), WAIT));
+    rig.client().set_input_mode(a.id, InputMode::English);
+    assert!(host.pump_until(|| shows(InputMode::English), WAIT), "a mode change is sent although the toolbar stays active");
+    rig.client().set_input_mode(b.id, InputMode::Chinese);
+    host.pump_for(ms(150));
+    assert_eq!(rig.helper().toolbars().len(), 2, "a subscriber that is not active does not change the toolbar");
+    let click = |mode: InputMode| rig.helper().push_message(helper_message::Message::ModePicked(ModePicked { mode: mode as i32 }));
+    assert!(click(InputMode::Chinese));
+    assert!(host.pump_until(|| a.events().contains(&Event::Mode(false)), WAIT));
+    assert!(b.events().is_empty(), "only the subscriber whose mode is shown hears of the click");
 }

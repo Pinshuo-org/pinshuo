@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use hyper_util::rt::TokioIo;
 use pinshuo_proto::ui::ui_service_client::UiServiceClient;
 use pinshuo_proto::client::LifecycleHooksStatus;
-use pinshuo_proto::ui::{frontend_message, helper_message, FrontendHello, FrontendMessage, GatewayLink, HelperMessage, OpenSettings, Platform, ServiceOverview, Toolbar};
+use pinshuo_proto::ui::{InputMode, frontend_message, helper_message, FrontendHello, FrontendMessage, GatewayLink, HelperMessage, OpenSettings, Platform, ServiceOverview, Toolbar};
 use pinshuo_proto::UI_PROTOCOL_VERSION;
 use serde_json::Value;
 use tokio::net::UnixStream;
@@ -119,7 +119,7 @@ fn app_binary() -> PathBuf {
 
 fn toolbar_message(active: bool, badge: &str, busy: &str) -> FrontendMessage {
     FrontendMessage {
-        message: Some(frontend_message::Message::Toolbar(Toolbar { active, badge: badge.into(), busy_label: busy.into() })),
+        message: Some(frontend_message::Message::Toolbar(Toolbar { active, badge: badge.into(), busy_label: busy.into(), ..Default::default() })),
     }
 }
 
@@ -360,4 +360,21 @@ async fn open_settings_is_accepted_without_a_scene_result() {
     tx.send(toolbar_message(true, "", "")).await.unwrap();
     wait_state(&helper.shots, "shown", |v| v["shown"] == true && v["visible"] == true).await;
     let _ = &helper.config;
+}
+
+#[tokio::test]
+async fn the_mode_button_shows_chinese_or_english_and_is_hidden_without_a_mode() {
+    let helper = Helper::spawn("the_mode_button_shows_chinese_or_english_and_is_hidden_without_a_mode", &[]).await;
+    let (tx, _inbound) = helper.open().await;
+    let message = |mode: InputMode| FrontendMessage {
+        message: Some(frontend_message::Message::Toolbar(Toolbar { active: true, input_mode: mode as i32, ..Default::default() })),
+    };
+
+    tx.send(message(InputMode::Unspecified)).await.unwrap();
+    let without = wait_state(&helper.shots, "shown", |v| v["visible"] == true && v["appear"].as_f64() == Some(1.0)).await;
+    for mode in [InputMode::Chinese, InputMode::English] {
+        tx.send(message(mode)).await.unwrap();
+        let state = wait_state(&helper.shots, "mode shown", |v| v["inputMode"] == mode as i32).await;
+        assert!(state["width"].as_i64() > without["width"].as_i64(), "the button takes its own place: {state}");
+    }
 }

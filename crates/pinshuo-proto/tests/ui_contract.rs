@@ -61,7 +61,7 @@ const FROZEN_MESSAGES: &[(&str, &[(&str, i32, &str)])] = &[
     ),
     ("Notice", &[("status", 1, "CapabilityStatus")]),
     ("Rect", &[("x", 1, "float"), ("y", 2, "float"), ("width", 3, "float"), ("height", 4, "float")]),
-    ("Toolbar", &[("active", 1, "bool"), ("badge", 2, "string"), ("busy_label", 3, "string")]),
+    ("Toolbar", &[("active", 1, "bool"), ("badge", 2, "string"), ("busy_label", 3, "string"), ("input_mode", 4, "InputMode")]),
     ("OpenSettings", &[("page", 1, "string")]),
     ("Placement", &[("caret_known", 1, "bool"), ("caret", 2, "Rect"), ("output_name", 3, "string")]),
     (
@@ -371,7 +371,7 @@ fn optional_fields_distinguish_unset_from_default() {
     let a = Appearance { reduce_motion: Some(false), accent_rgb: None, ..Default::default() };
     // Toolbar and settings entry: not a Scene, fields survive losslessly; an older version (which does not know fields 5 and 6) skips them as unknown fields when reading, without error.
     let toolbar = FrontendMessage {
-        message: Some(frontend_message::Message::Toolbar(pinshuo_proto::ui::Toolbar { active: true, badge: "EN".into(), busy_label: "识别中".into() })),
+        message: Some(frontend_message::Message::Toolbar(pinshuo_proto::ui::Toolbar { active: true, badge: "EN".into(), busy_label: "识别中".into(), input_mode: pinshuo_proto::ui::InputMode::English as i32 })),
     };
     let decoded = FrontendMessage::decode(toolbar.encode_to_vec().as_slice()).unwrap();
     assert_eq!(decoded, toolbar);

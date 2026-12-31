@@ -35,10 +35,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pinshuo_proto::client::{CandidatePage, CandidateSources, PinyinLane, PinyinLaneState};
-use pinshuo_proto::ui::{CandidateCard, DisplayFailure, DisplayState, ExitStyle, Placement, Platform, Rect, Scene};
+use pinshuo_proto::ui::{InputMode, CandidateCard, DisplayFailure, DisplayState, ExitStyle, Placement, Platform, Rect, Scene};
 
 use crate::candidate_ui::custom_candidates_enabled;
 use crate::host::{TimerHandle, UiHost};
+use crate::pinyin::ModeFn;
 use crate::types::{CandidatePageView, CaretRect, PinyinView};
 use crate::ui_client::{UiClient, UiHandlers, SCENE_RESULT_TIMEOUT};
 
@@ -76,6 +77,8 @@ struct Shared {
     ui: Option<Arc<UiClient>>,
     system_ui_changed: Box<dyn Fn()>,
     state: RefCell<State>,
+    /// Switches the mode when the toolbar button is clicked; without one the toolbar shows no mode.
+    mode_handler: RefCell<Option<ModeFn>>,
 }
 
 /// The candidate card view. One per input context.
@@ -88,7 +91,7 @@ impl CardView {
     /// (SHOWN, timeout, failure, stream break), and the controller must redraw the system UI.
     pub fn new(host: Rc<dyn UiHost>, ui: Option<Arc<UiClient>>, system_ui_changed: impl Fn() + 'static) -> CardView {
         CardView {
-            shared: Rc::new(Shared { host, ui, system_ui_changed: Box::new(system_ui_changed), state: RefCell::new(State::default()) }),
+            shared: Rc::new(Shared { host, ui, system_ui_changed: Box::new(system_ui_changed), state: RefCell::new(State::default()), mode_handler: RefCell::new(None) }),
         }
     }
 
@@ -109,7 +112,20 @@ impl CardView {
         }
         let subscription = self.shared.state.borrow().subscription;
         if subscription != 0 {
-            ui.set_toolbar_active(subscription, active);
+            ui.set_toolbar_active(subscription, active, self.shared.input_mode());
+        }
+    }
+
+    /// The mode button of the floating toolbar calls `pick` (see [`crate::pinyin::CardSink::set_mode_handler`]). Call before the first use of the card.
+    pub fn set_mode_handler(&self, pick: ModeFn) {
+        *self.shared.mode_handler.borrow_mut() = Some(pick);
+    }
+
+    /// The mode changed: a toolbar that is showing is updated.
+    pub fn mode_changed(&self) {
+        let subscription = self.shared.state.borrow().subscription;
+        if let (Some(ui), true) = (&self.shared.ui, subscription != 0) {
+            ui.set_input_mode(subscription, self.shared.input_mode());
         }
     }
 
@@ -192,6 +208,14 @@ impl Drop for Shared {
 }
 
 impl Shared {
+    fn input_mode(&self) -> InputMode {
+        if self.mode_handler.borrow().is_some() {
+            crate::ascii_mode::input_mode()
+        } else {
+            InputMode::Unspecified
+        }
+    }
+
     fn ensure_subscribed(self: &Rc<Self>) {
         let Some(ui) = &self.ui else { return };
         if self.state.borrow().subscription != 0 {
@@ -212,6 +236,15 @@ impl Shared {
             choice_forks: None,
             lane_picked: None,
             candidate_picked: None,
+            mode_picked: Some({
+                let weak = Rc::downgrade(self);
+                Box::new(move |ascii| {
+                    let pick = weak.upgrade().and_then(|shared| shared.mode_handler.borrow().clone());
+                    if let Some(pick) = pick {
+                        pick(ascii);
+                    }
+                })
+            }),
             link_lost: Some(Box::new(move |reason| {
                 if let Some(shared) = on_lost.upgrade() {
                     shared.on_link_lost(reason);

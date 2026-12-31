@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use common::fake_gateway::FakeGateway;
 use common::host::*;
-use pinshuo_frontend_core::pinyin::{CardSink, PinyinController, RedrawFn};
+use pinshuo_frontend_core::pinyin::{CardSink, PinyinController, RedrawFn, ModeFn};
 use pinshuo_frontend_core::types::{CaretRect, PinyinView};
 use pinshuo_proto::client as pb;
 use pinshuo_proto::client::ClientErrorCode as Code;
@@ -242,6 +242,7 @@ fn events_that_arrive_after_the_controller_is_gone_are_dropped() {
 
 #[derive(Default)]
 struct CardLog {
+    mode: RefCell<Option<ModeFn>>,
     calls: RefCell<Vec<String>>,
     showing: Cell<bool>,
     shows: RefCell<Vec<(PinyinView, String, Option<CaretRect>)>>,
@@ -279,6 +280,12 @@ impl CardSink for MockCard {
     }
     fn open_settings(&self, page: &str) {
         self.0.calls.borrow_mut().push(format!("settings({page})"));
+    }
+    fn set_mode_handler(&self, pick: ModeFn) {
+        *self.0.mode.borrow_mut() = Some(pick);
+    }
+    fn mode_changed(&self) {
+        self.0.calls.borrow_mut().push("mode_changed".into());
     }
 }
 
@@ -487,3 +494,14 @@ fn toolbar_and_settings_go_to_the_card_and_are_ignored_without_one() {
 }
 
 
+
+#[test]
+fn the_toolbar_mode_button_switches_to_english_and_back() {
+    let c = card_ctx();
+    let pick = c.log.mode.borrow().clone().expect("the controller hands the card a mode handler");
+    pick(true);
+    assert!(!c.ctl.key(keysym("n")), "English mode leaves letters to the application");
+    pick(false);
+    assert_eq!(c.calls().iter().filter(|call| *call == "mode_changed").count(), 2);
+    c.type_n();
+}

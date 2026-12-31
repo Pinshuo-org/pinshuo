@@ -21,7 +21,7 @@
 //! Drafts, final text, preedit and candidates in a Scene are not written to logs. This module writes no logs at all; it hands only the reason (a fixed string) to subscribers.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -37,7 +37,7 @@ use pinshuo_proto::ui::helper_message::Message as HelperBody;
 use pinshuo_proto::ui::ui_service_client::UiServiceClient;
 use pinshuo_proto::ui::{
     DisplayFailure, DisplayState, ExitStyle, FrontendHello, FrontendMessage, OpenSettings, Placement, Platform, Scene,
-    ServiceOverview, Toolbar,
+    ServiceOverview, InputMode, Toolbar,
 };
 use pinshuo_proto::UI_PROTOCOL_VERSION;
 #[cfg(unix)]
@@ -239,6 +239,8 @@ pub struct UiHandlers {
     pub lane_picked: Option<ChoiceHandler>,
     /// `(scene_seq, index_in_page, snapshot)`: the user mouse-clicked a candidate on the candidate card. Only given to the subscriber that currently owns the panel.
     pub candidate_picked: Option<CandidateHandler>,
+    /// `(english)`: the user clicked the mode button on the floating toolbar. Given to the subscriber whose mode the toolbar shows.
+    pub mode_picked: Option<Box<dyn Fn(bool)>>,
     /// The helper became unusable; the argument is a fixed string with no input content. Received at the end of every connection (including failed ones).
     pub link_lost: Option<LinkLostHandler>,
 }
@@ -489,10 +491,12 @@ struct State {
     helper_tray: bool,
     have_overview: bool,
     overview: ServiceOverview,
-    /// Subscriber that reports "Pinshuo is the current input method".
-    toolbar_active: HashSet<u64>,
+    /// Subscribers that report "Pinshuo is the current input method", with their Chinese / English mode.
+    toolbar_active: HashMap<u64, InputMode>,
+    /// The subscriber that reported last: the toolbar shows its mode and a click on the mode button goes to it.
+    toolbar_owner: u64,
     /// The last overall state sent on the current connection.
-    toolbar_sent: bool,
+    toolbar_sent: (bool, InputMode),
     /// After connecting, OpenSettings must be sent.
     settings_pending: bool,
     settings_page: String,
@@ -618,7 +622,7 @@ impl UiClient {
         if state.owner == subscription {
             state.owner = 0;
         }
-        if state.toolbar_active.remove(&subscription) {
+        if state.toolbar_active.remove(&subscription).is_some() {
             self.inner.push_toolbar_locked(&mut state, false);
         }
         state.seq_owner.retain(|_, owner| *owner != subscription);
@@ -627,16 +631,26 @@ impl UiClient {
     /// Floating toolbar: whether the current input method is Pinshuo (it is activated in the input context). Each subscriber keeps its own state; if any subscriber is active, the whole is active;
     /// when a subscriber unsubscribes, its state is revoked. When the overall state changes, a `Toolbar` is sent (without seq, no reply expected, not subject to the 200 ms rule: toolbar input works regardless),
     /// and after the helper reconnects the current state is re-sent. Whether it is actually shown depends on the user's setting in the helper. Not sent if the helper does not support it (did not report toolbar).
-    pub fn set_toolbar_active(&self, subscription: u64, active: bool) {
+    pub fn set_toolbar_active(&self, subscription: u64, active: bool, mode: InputMode) {
         let mut state = lock(&self.inner.state);
         if !state.subscribers.contains_key(&subscription) {
             return;
         }
         if active {
-            state.toolbar_active.insert(subscription);
+            state.toolbar_active.insert(subscription, mode);
+            state.toolbar_owner = subscription;
         } else {
             state.toolbar_active.remove(&subscription);
         }
+        self.inner.push_toolbar_locked(&mut state, false);
+    }
+
+    /// The mode of a subscriber changed. Ignored while that subscriber is not active.
+    pub fn set_input_mode(&self, subscription: u64, mode: InputMode) {
+        let mut state = lock(&self.inner.state);
+        let Some(current) = state.toolbar_active.get_mut(&subscription) else { return };
+        *current = mode;
+        state.toolbar_owner = subscription;
         self.inner.push_toolbar_locked(&mut state, false);
     }
 
@@ -749,16 +763,21 @@ impl Inner {
             return;
         }
         let active = !state.toolbar_active.is_empty();
-        if !force && active == state.toolbar_sent {
+        if !state.toolbar_active.contains_key(&state.toolbar_owner) {
+            state.toolbar_owner = state.toolbar_active.keys().max().copied().unwrap_or(0);
+        }
+        // Inactive: keep the mode already shown, so the button does not vanish while the toolbar is still fading.
+        let mode = state.toolbar_active.get(&state.toolbar_owner).copied().unwrap_or(state.toolbar_sent.1);
+        if !force && (active, mode) == state.toolbar_sent {
             return;
         }
         // Nothing is active on a new connection, so nothing needs to be sent: the helper's toolbar is collapsed by default.
         if force && !active {
-            state.toolbar_sent = false;
+            state.toolbar_sent = Default::default();
             return;
         }
-        state.toolbar_sent = active;
-        link.push(FrontendMessage { message: Some(FrontendBody::Toolbar(Toolbar { active, ..Default::default() })) });
+        state.toolbar_sent = (active, mode);
+        link.push(FrontendMessage { message: Some(FrontendBody::Toolbar(Toolbar { active, input_mode: mode as i32, ..Default::default() })) });
     }
 
     /// Background task: waits for a trigger, connects once, reads until the stream ends, notifies subscribers, then comes back after the retry interval.
@@ -809,7 +828,7 @@ impl Inner {
                 state.helper_toolbar = false;
                 state.helper_settings = false;
                 state.helper_tray = false;
-                state.toolbar_sent = false;
+                state.toolbar_sent = Default::default();
                 state.settings_pending = false; // this connection did not deliver it (failed or dropped): discard, so it does not pop up much later
                 state.link = None;
                 state.owner = 0;
@@ -1014,6 +1033,22 @@ impl Inner {
                         }));
                     }
                 }
+                Some(HelperBody::ModePicked(picked)) => {
+                    let target = {
+                        let state = lock(&self.state);
+                        state.subscribers.get(&state.toolbar_owner).map(|sub| (state.toolbar_owner, sub.poster.clone()))
+                    };
+                    let mode = InputMode::try_from(picked.mode).unwrap_or(InputMode::Unspecified);
+                    if let (Some((subscription, poster)), false) = (target, mode == InputMode::Unspecified) {
+                        poster(Box::new(move || {
+                            with_handlers(subscription, |h| {
+                                if let Some(mode_picked) = &h.mode_picked {
+                                    mode_picked(mode == InputMode::English);
+                                }
+                            })
+                        }));
+                    }
+                }
                 // PageRequested: there is no frontend callback for paging yet; ignored when received.
                 _ => {}
             }
@@ -1028,7 +1063,7 @@ impl Inner {
             state.helper_toolbar = false;
             state.helper_settings = false;
             state.helper_tray = false;
-            state.toolbar_sent = false;
+            state.toolbar_sent = Default::default();
         }
         // inbound and out_tx are destroyed when the function returns: the request stream ends, the response stream is cancelled, and the helper side sees the stream end.
         reason

@@ -47,6 +47,7 @@ Item {
     // Hover hint: the capsule's window only covers the capsule and cannot draw a system tooltip, so the name cell temporarily shows the button's description (the cell width does not change, so the capsule and window keep their size).
     // It says what a click will do; the ghost takes no input, so it has no hint.
     readonly property string hint: {
+        if (modeArea.containsMouse) return ToolbarBridge.inputMode === 2 ? "切到中文输入" : "切到英文输入"
         if (translateArea.containsMouse) return ToolbarBridge.translateNext === "" ? "关闭翻译" : "切到 " + ToolbarBridge.translateNext
         if (suffixArea.containsMouse) return ToolbarBridge.voiceSuffix ? "临时关闭语音后缀" : "临时打开语音后缀"
         if (widthArea.containsMouse) return ToolbarBridge.fullWidth ? "切为半角符号" : "切为全角符号"
@@ -228,6 +229,35 @@ Item {
                         font.pixelSize: 15
                         font.weight: Font.DemiBold
                     }
+                }
+            }
+
+            // Chinese / English mode: shows the current one, a click asks the frontend for the other (a lone Shift tap does the same). Hidden when the frontend has no mode switch.
+            Rectangle {
+                id: modeBtn
+                objectName: "modeBtn"
+                visible: ToolbarBridge.inputMode !== 0
+                width: 26; height: 26; radius: 13
+                anchors.verticalCenter: parent.verticalCenter
+                color: modeArea.pressed ? pill.press : pill.hover
+                Text {
+                    objectName: "modeText"
+                    anchors.centerIn: parent
+                    text: ToolbarBridge.inputMode === 2 ? "英" : "中"
+                    color: pill.paper
+                    font.pixelSize: 14
+                    font.weight: Font.DemiBold
+                }
+                MouseArea {
+                    id: modeArea
+                    objectName: "modeArea"
+                    anchors.fill: parent
+                    enabled: !pill.ghost && ToolbarBridge.inputMode !== 0
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    Accessible.role: Accessible.Button
+                    Accessible.name: ToolbarBridge.inputMode === 2 ? "英文输入（点击切换为中文）" : "中文输入（点击切换为英文）"
+                    onClicked: ToolbarBridge.pickMode()
                 }
             }
 

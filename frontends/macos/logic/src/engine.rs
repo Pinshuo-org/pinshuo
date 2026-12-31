@@ -14,7 +14,7 @@ use pinshuo_frontend_core::ascii_mode;
 use pinshuo_frontend_core::card_view::CardView;
 use pinshuo_frontend_core::client::Client;
 use pinshuo_frontend_core::host::{MainPoster, TimerHandle, UiHost};
-use pinshuo_frontend_core::pinyin::{CardSink, PinyinController, PinyinHost};
+use pinshuo_frontend_core::pinyin::{CardSink, ModeFn, PinyinController, PinyinHost};
 use pinshuo_frontend_core::session::{GatewaySession, SessionTable, WarnFn};
 use pinshuo_frontend_core::types::{CaretRect, PinyinView};
 use pinshuo_frontend_core::ui_client::UiClient;
@@ -87,6 +87,12 @@ impl CardSink for Card {
     }
     fn open_settings(&self, page: &str) {
         self.0.open_settings(page);
+    }
+    fn set_mode_handler(&self, pick: ModeFn) {
+        self.0.set_mode_handler(pick);
+    }
+    fn mode_changed(&self) {
+        self.0.mode_changed();
     }
 }
 
