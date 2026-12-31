@@ -139,6 +139,7 @@ For all settings, valid values and when they take effect, see [references/settin
 | "它老是把 A 听成 B" (it keeps hearing A as B) | `voice-term add A B`; run `voice-term list` first to check for conflicts |
 | "改成全角" / "用中文标点" (switch to full width / use Chinese punctuation) | `config set symbol-width full` / `config set punctuation chinese` |
 | "别用你们的候选卡片" (don't use your candidate cards) | `config set candidate-ui system` |
+| "关掉分歧点的滑动音" (silence the fork ticks) | `config set voice-sound-fork off`; other values are timbres |
 | "换个提示音" (change the prompt sound) | `config set voice-sound-style <name>`; the names are in `references/settings.md` |
 | "只用某个语音引擎" (use only one speech engine) | `config set speech-engines <id>`; if the user does not say which id, ask first and do not guess |
 | "重启某个引擎 / 引擎卡住了" (restart an engine / an engine is stuck) | `engine list` to see whether it is attached to a supervisor, then `engine restart <id>` (get agreement first) |

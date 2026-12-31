@@ -19,6 +19,7 @@ Generated from `pinshuo config list --json`; consistent with the table in `crate
 | `voice-sound-start` | `on` | one of on, off | — | Prompt sound when recording starts (on, off) |
 | `voice-sound-done` | `on` | one of on, off | — | Prompt sound when recording ends (on, off) |
 | `voice-sound-style` | `woodblock` | one of woodblock, sine, drop, bell, bubble, marimba, tick, glass, soft-fifth | — | Timbre of the prompt sound |
+| `voice-sound-fork` | `tick` | one of tick, woodblock, drop, marimba, bubble, off | — | Sound while the pointer moves across the forks of the voice choice card, or off |
 | `voice-sound-volume` | `medium` | one of low, medium, high | — | Volume of the prompt sound |
 | `toolbar` | `on` | one of on, off | — | Floating toolbar (on, off) |
 | `symbol-width` | `half` | one of half, full | — | Width of symbols: half = half-width, full = full-width |
