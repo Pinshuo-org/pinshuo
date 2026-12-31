@@ -21,6 +21,8 @@ The choice card lists one row per distinct result (decision 0007), so only one e
 8. While the fork view shows, the left and right arrows move between columns and up and down take the reading above or below (the first arrow only shows the column); Tab and Shift+Tab walk whole items. The helper reports `ChoiceForks`, and the frontend then sends each arrow as `VoiceChoice.fork_key`; in the row list, or without a helper, the arrows move the highlight as before.
 9. A reopened card (decision 0030) starts from the composed sentence when that was what was confirmed last (`SpeechChoice.composed`).
 
+10. With `voice-fork-homophone` on (default off), a plain click on a reading that sounds the same as another reading of its column also picks it in every other column not picked yet that is torn between spellings of that sound (她 for 他/她, and 她们 for 他们/她们). A column already picked stays as it is, and so does one where not exactly one reading fits. Sounds are the toneless default pinyin of each character. It happens at the click only: nothing stays linked, and a sweep or the arrow keys pick column by column.
+
 ## Consequences
 
 - Frontend, helper and Gateway have to be updated together. An older Gateway ignores `text` and commits the highlighted item.

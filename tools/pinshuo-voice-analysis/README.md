@@ -16,6 +16,18 @@ Output (directory 0700, files 0600): `utterances.jsonl` (one row per utterance),
 
 The numbers are signals, not a score. A low signal-to-noise ratio or a repeated misheard word may be the microphone, the room or the engine. Thresholds are constants at the top of `voice_analysis.py`.
 
+## Fork experiment: does the audio help to choose between engines?
+
+`fork_experiment.py` takes the utterances you confirmed on the choice card where the engines wrote different things. At each such place (a fork) it puts every reading back into one sentence and scores it with a local text model and with the CTC head of SenseVoiceSmall on the retained audio. The newest 40% of the utterances measure how often each method, alone or combined with per-engine history, picks the reading you confirmed.
+
+Unlike `voice_analysis.py` it needs third-party packages and two models, fetched from Hugging Face on the first run; `uv` installs the packages. Audio and text stay on this machine. It writes counts to `summary.json` and per-fork scores without text to `forks.jsonl`, in `~/.local/state/pinshuo/fork-experiment`.
+
+```sh
+uv run fork_experiment.py --events-dir ~/.local/share/pinshuo/collector --audio-dir ~/.local/share/pinshuo/history/audio
+```
+
+Both `--events-dir` and `--audio-dir` can be given more than once. `--limit N` scores only the newest N utterances.
+
 ## Offline English speaking coach prototype
 
 `voice_coach.py` reviews clips you select, without reading the collector or changing what Pinshuo types. It uses local Qwen3-ASR in source-language mode. The report keeps the original-language transcript and replay together. English clips get pace, pauses, rough pitch span when measurable, and two suggestions for the next take. `--work` tailors the wording suggestions to a work setting. Chinese clips, detected Chinese–English mixtures, and unclear results don't get English feedback. Language detection can miss code-switching; check the transcript against the audio. This prototype doesn't grade pronunciation, grammar, professionalism, or proficiency.
