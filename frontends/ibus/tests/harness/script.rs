@@ -117,6 +117,8 @@ pub fn ev_choice(id: u64, items: &[(&str, &str)], highlight: u32) -> pb::Session
         countdown_ms: 3000,
         countdown_total_ms: 3000,
         differences: 0,
+        translate: String::new(),
+        can_translate: false,
         record: Vec::new(),
     }))
 }
