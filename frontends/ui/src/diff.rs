@@ -362,13 +362,80 @@ fn consensus_anchor(toks: &[Toks], pairs: &[Vec<Vec<(usize, usize)>>]) -> usize 
         .unwrap_or(0)
 }
 
+/// Longer dictionary entries are phrases, too much to take or leave as one piece.
+const MAX_WORD: usize = 4;
+
+/// The user's own words (voice hotwords and terms) as keys, the longest first: a fork keeps each whole, whatever the dictionary makes of it.
+static NAMES: std::sync::RwLock<Vec<Vec<String>>> = std::sync::RwLock::new(Vec::new());
+/// A longer entry is a sentence someone saved, not a name.
+const MAX_NAME: usize = 8;
+
+/// Replaces the user's words used to size forks.
+pub fn set_names(words: &[String]) {
+    let mut keys: Vec<Vec<String>> = words.iter().map(|w| Toks::new(w).keys).filter(|k| (2..=MAX_NAME).contains(&k.len())).collect();
+    keys.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    keys.dedup();
+    *NAMES.write().unwrap_or_else(|e| e.into_inner()) = keys;
+}
+
+/// The words of a text as key ranges, only those of two keys and more (a single key is its own column anyway).
+fn words(toks: &Toks) -> Vec<(usize, usize)> {
+    // Loading the dictionary takes a moment, so it happens once, on the first card that needs it.
+    static JIEBA: std::sync::OnceLock<jieba_rs::Jieba> = std::sync::OnceLock::new();
+    let text: String = toks.chars.iter().collect();
+    let mut at = 0;
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    let overlaps = |out: &[(usize, usize)], s: usize, e: usize| out.iter().any(|&(a, b)| a < e && s < b);
+    for name in NAMES.read().unwrap_or_else(|e| e.into_inner()).iter() {
+        for (s, window) in toks.keys.windows(name.len()).enumerate() {
+            if window == name.as_slice() && !overlaps(&out, s, s + name.len()) {
+                out.push((s, s + name.len()));
+            }
+        }
+    }
+    for token in JIEBA.get_or_init(jieba_rs::Jieba::new).cut(&text, false) {
+        let end = at + token.word.chars().count();
+        let (s, e) = (toks.starts.partition_point(|&c| c < at), toks.starts.partition_point(|&c| c < end));
+        if e > s + 1 && e - s <= MAX_WORD && !overlaps(&out, s, e) {
+            out.push((s, e));
+        }
+        at = end;
+    }
+    out
+}
+
+/// The key ranges of `toks[anchor]` that are one word in any of the texts, so that a fork reads as a word ("发布/发步") and not a lone character.
+/// The base text's own split is not enough: a misheard word usually falls apart into single characters there.
+fn anchor_words(toks: &[Toks], anchor: usize, pairs: &[Vec<(usize, usize)>]) -> Vec<(usize, usize)> {
+    let la = toks[anchor].keys.len();
+    let own = words(&toks[anchor]);
+    let mut out = own.clone();
+    for (i, text) in toks.iter().enumerate().filter(|&(i, _)| i != anchor) {
+        for (s, e) in words(text) {
+            // From just after the last match before the word to the first match after it
+            let lo = pairs[i].iter().rev().find(|&&(_, j)| j < s).map_or(0, |&(a, _)| a + 1);
+            let hi = pairs[i].iter().find(|&&(_, j)| j >= e).map_or(la, |&(a, _)| a);
+            // Far longer than the word means the text has a hole or ends there, not that the word covers it all.
+            // Another text may only join keys the base leaves loose: a misheard one holds words that straddle the base's own ("开平").
+            let straddles = own.iter().any(|&(a, b)| a < hi && lo < b && !(lo <= a && b <= hi));
+            if hi > lo + 1 && hi - lo <= e - s + 1 && !straddles {
+                out.push((lo, hi));
+            }
+        }
+    }
+    out
+}
+
 /// The columns of the texts aligned on `anchor` (`pairs[i]`: the matching of the anchor and text i). None when no column differs.
-fn columns(toks: &[Toks], anchor: usize, pairs: &[Vec<(usize, usize)>]) -> Option<Vec<Resolved>> {
+/// A difference inside one of `words` (key ranges of the anchor) widens to the whole of it.
+fn columns(toks: &[Toks], anchor: usize, pairs: &[Vec<(usize, usize)>], words: &[(usize, usize)]) -> Option<Vec<Resolved>> {
     let n = toks.len();
     let la = toks[anchor].keys.len();
     let mut tok_diff = vec![false; la];
     let mut gap_diff = vec![false; la + 1];
     let mut bnds: Vec<Bounds> = Vec::with_capacity(n);
+    // Gaps inside a stretch some text read differently as one piece: no column may end there.
+    let mut joined = vec![false; la + 1];
     for i in 0..n {
         if i == anchor {
             bnds.push(identity(la));
@@ -378,7 +445,10 @@ fn columns(toks: &[Toks], anchor: usize, pairs: &[Vec<(usize, usize)>]) -> Optio
         for op in &list {
             match op.tag {
                 Tag::Insert => gap_diff[op.i1] = true,
-                Tag::Replace | Tag::Delete => (op.i1..op.i2).for_each(|p| tok_diff[p] = true),
+                Tag::Replace | Tag::Delete => {
+                    (op.i1..op.i2).for_each(|p| tok_diff[p] = true);
+                    (op.i1 + 1..op.i2).for_each(|p| joined[p] = true);
+                }
                 Tag::Equal => {}
             }
         }
@@ -386,6 +456,17 @@ fn columns(toks: &[Toks], anchor: usize, pairs: &[Vec<(usize, usize)>]) -> Optio
     }
     if !tok_diff.iter().any(|&d| d) && !gap_diff.iter().any(|&d| d) {
         return None;
+    }
+    // Only the places that differ as heard widen: following a widened word into the next one would swallow the sentence.
+    let (tok_heard, gap_heard) = (tok_diff.clone(), gap_diff.clone());
+    // Where a widened word starts or ends, so that neighbors stay separate forks.
+    let mut edges = vec![false; la + 1];
+    for &(s, e) in words {
+        if (s..e).any(|p| tok_heard[p]) || (s + 1..e).any(|p| gap_heard[p]) {
+            tok_diff[s..e].fill(true);
+            gap_diff[s + 1..e].fill(true);
+            (edges[s], edges[e]) = (true, true);
+        }
     }
 
     // Atom sequence gap0, tok0, gap1, ..., tok(la-1), gap(la), split into regions by whether they changed.
@@ -407,10 +488,10 @@ fn columns(toks: &[Toks], anchor: usize, pairs: &[Vec<(usize, usize)>]) -> Optio
         if flag {
             let (first, last) = (group[0].0, group[group.len() - 1].0);
             // Two adjacent changes with only an unchanged gap between them (no insertion) sit right next to each other in the text, so merge them into one change column.
-            if let Some(Kind::Diff { last: prev_last, .. }) = kinds.last_mut() {
-                *prev_last = last;
-            } else {
-                kinds.push(Kind::Diff { first, last });
+            let apart = matches!(first, Atom::Tok(p) if edges[p] && !joined[p]);
+            match kinds.last_mut() {
+                Some(Kind::Diff { last: prev_last, .. }) if !apart => *prev_last = last,
+                _ => kinds.push(Kind::Diff { first, last }),
             }
         } else {
             let toks_in: Vec<usize> = group.iter().filter_map(|(a, _)| if let Atom::Tok(p) = a { Some(*p) } else { None }).collect();
@@ -471,7 +552,7 @@ fn reading_groups(toks: &[Toks]) -> Vec<Vec<(usize, usize, usize)>> {
     let anchor_pairs: Vec<Vec<(usize, usize)>> = kept.iter().map(|&i| pairs[anchor][i].clone()).collect();
     let anchor = kept.iter().position(|&i| i == anchor).unwrap_or(0);
     let part: Vec<Toks> = kept.iter().map(|&i| part[i].clone()).collect();
-    let Some(cols) = columns(&part, anchor, &anchor_pairs) else { return out };
+    let Some(cols) = columns(&part, anchor, &anchor_pairs, &[]) else { return out };
     for col in cols.iter().filter(|c| matches!(c.kind, Kind::Diff { .. })) {
         let reads: Vec<&[String]> = (0..part.len()).map(|i| &part[i].keys[col.spans[i].0..col.spans[i].1]).collect();
         // (reading, number of texts), in order of first appearance; the empty reading has nothing to color and takes no rank
@@ -582,7 +663,7 @@ pub fn choice_forks(texts: &[&str], base: usize) -> Option<(Vec<Piece>, Vec<usiz
     }
     let at = used.iter().position(|&i| i == base)?;
     let rows: Vec<Toks> = used.iter().map(|&i| toks[i].clone()).collect();
-    let resolved = columns(&rows, at, &pairs)?;
+    let resolved = columns(&rows, at, &pairs, &anchor_words(&rows, at, &pairs))?;
     let mut out = pieces(&rows, at, &resolved, |_, _| true, false);
     renumber(&mut out, &used, texts.len());
     let left_out = (0..texts.len()).filter(|i| !used.contains(i)).collect();
@@ -643,7 +724,7 @@ pub fn live_forks(lanes: &[(&str, bool)]) -> Option<Vec<Piece>> {
     }
     let at = used.iter().position(|u| u.0 == base)?;
     let rows: Vec<Toks> = used.iter().map(|u| u.1.clone()).collect();
-    let Some(resolved) = columns(&rows, at, &pairs) else {
+    let Some(resolved) = columns(&rows, at, &pairs, &anchor_words(&rows, at, &pairs)) else {
         return plain();
     };
     let mut out = pieces(&rows, at, &resolved, |row, from| from < used[row].2, true);
@@ -734,7 +815,7 @@ pub fn choice_layout(texts: &[&str]) -> ChoiceLayout {
         return plain(texts);
     }
     let anchor = consensus_anchor(&toks, &pairs);
-    let Some(resolved) = columns(&toks, anchor, &pairs[anchor]) else { return plain(texts) };
+    let Some(resolved) = columns(&toks, anchor, &pairs[anchor], &[]) else { return plain(texts) };
 
     // Repeated difference: the reading of this column in each row is exactly the same as some earlier column; only the first is kept.
     let mut seen_reads: std::collections::HashSet<Vec<String>> = std::collections::HashSet::new();
@@ -1182,7 +1263,23 @@ mod tests {
         assert_eq!(forks.len(), 4);
         assert_eq!(forks[0].link, forks[3].link);
         assert_ne!(forks[0].link, forks[1].link);
-        assert_eq!(forks[0].readings, vec![("基".to_string(), vec![0, 2]), ("吉".to_string(), vec![1])]);
+        assert_eq!(forks[0].readings, vec![("哈基".to_string(), vec![0, 2]), ("哈吉".to_string(), vec![1])]);
+    }
+
+    #[test]
+    fn the_users_own_words_stay_whole() {
+        let texts = ["让霁岚泽去看一下", "让霁澜泽去看一下"];
+        set_names(&["霁岚泽".to_string()]);
+        let (pieces, _) = choice_forks(&texts, 0).expect("aligned");
+        set_names(&[]);
+        assert_eq!(forks_of(&pieces)[0].readings, vec![("霁岚泽".to_string(), vec![0]), ("霁澜泽".to_string(), vec![1])]);
+    }
+
+    #[test]
+    fn forks_are_whole_words_and_neighbors_stay_apart() {
+        let (pieces, _) = choice_forks(&["明天上午九点开评审会", "明天上午酒点开评审会", "明天上午九点开平审会"], 0).expect("aligned");
+        let readings: Vec<Vec<&str>> = forks_of(&pieces).iter().map(|f| f.readings.iter().map(|r| r.0.as_str()).collect()).collect();
+        assert_eq!(readings, vec![vec!["九点", "酒点"], vec!["评审会", "平审会"]]);
     }
 
     #[test]
@@ -1214,7 +1311,7 @@ mod tests {
         let pieces = live_forks(&[(longest, false), ("明天上午酒点开评", false), ("", false)]).expect("two lanes");
         let forks = forks_of(&pieces);
         assert_eq!(forks.len(), 1);
-        assert_eq!(forks[0].readings, vec![("九".to_string(), vec![0]), ("酒".to_string(), vec![1])]);
+        assert_eq!(forks[0].readings, vec![("九点".to_string(), vec![0]), ("酒点".to_string(), vec![1])]);
         assert_eq!(rebuilt(&pieces, 0), longest);
     }
 
@@ -1223,7 +1320,7 @@ mod tests {
         let pieces = live_forks(&[("周四发布新版本好吗", true), ("周三发布新版本", false), ("周三发布新版", false)]).expect("lanes");
         let forks = forks_of(&pieces);
         assert_eq!(forks.len(), 1);
-        assert_eq!(forks[0].readings, vec![("三".to_string(), vec![1, 2]), ("四".to_string(), vec![0])]);
+        assert_eq!(forks[0].readings, vec![("周三".to_string(), vec![1, 2]), ("周四".to_string(), vec![0])]);
         assert_eq!(forks[0].of, vec![1, 0, 0]);
     }
 

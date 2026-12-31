@@ -259,6 +259,33 @@ fn piece_json<'a>(piece: &diff::Piece, ids: impl Fn(usize) -> &'a [String]) -> V
     }
 }
 
+/// The reading to take at every fork so that the pieces read `sentence`, spaces aside (the view puts them between English words); None when
+/// these forks cannot make it.
+fn picks_of(pieces: &[diff::Piece], sentence: &str) -> Option<Vec<usize>> {
+    fn walk(pieces: &[diff::Piece], rest: &[char], at: usize, seen: &mut std::collections::HashSet<(usize, usize)>, picks: &mut Vec<usize>) -> bool {
+        let Some((first, more)) = pieces.split_first() else { return at == rest.len() };
+        // A place already found to lead nowhere is not tried again, or many forks would take exponential time.
+        if !seen.insert((pieces.len(), at)) {
+            return false;
+        }
+        let after = |text: &str| text.chars().filter(|c| !c.is_whitespace()).try_fold(at, |i, c| (rest.get(i) == Some(&c)).then_some(i + 1));
+        match first {
+            diff::Piece::Same(text) => after(text).is_some_and(|next| walk(more, rest, next, seen, picks)),
+            diff::Piece::Fork(fork) => fork.readings.iter().enumerate().any(|(n, (text, _))| {
+                picks.push(n);
+                let found = after(text).is_some_and(|next| walk(more, rest, next, seen, picks));
+                if !found {
+                    picks.pop();
+                }
+                found
+            }),
+        }
+    }
+    let rest: Vec<char> = sentence.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut picks = Vec::new();
+    walk(pieces, &rest, 0, &mut Default::default(), &mut picks).then_some(picks)
+}
+
 /// The fork view while recognition is still going on (decision 0088): `{forks, highlight, autoIndex}`, the shape of the choice card's, so one QML
 /// component draws both. Empty when fewer than two lanes have something to compare.
 pub fn live_forks_json(lanes: &[VoiceLane]) -> String {
@@ -373,6 +400,8 @@ pub fn choice_json(choice: &VoiceChoice) -> String {
     let highlight_row = usize::try_from(choice.highlight).unwrap_or(auto_row);
     let aligned_forks = diff::choice_forks(&texts, diff::fork_base(&texts, auto_row, highlight_row));
     let left_out = aligned_forks.as_ref().map(|(_, out)| out.clone()).unwrap_or_default();
+    // Where the sentence the frontend would commit stands in these forks, so they show it as picked.
+    let picks = aligned_forks.as_ref().filter(|_| !choice.composed.is_empty()).and_then(|(pieces, _)| picks_of(pieces, &choice.composed));
     let forks = aligned_forks.map(|(pieces, _)| {
         pieces
             .iter()
@@ -385,6 +414,9 @@ pub fn choice_json(choice: &VoiceChoice) -> String {
     json!({
         "rows": rows,
         "forks": forks,
+        "picks": picks,
+        // The last arrow key for the forks and its running number, so each press is applied once.
+        "key": [choice.fork_key_seq, choice.fork_key],
         // Switches offered after the commit button (decision 0090).
         "options": choice.options.iter().filter_map(option_json).collect::<Vec<_>>(),
         // Items that share too little to take part in the forks: highlighting one shows its own text.
@@ -850,5 +882,12 @@ mod multi_tests {
         assert_eq!(v.thumbnails, "\u{1f}/tmp/cat.png");
         let v_bad = View::from_scene(&make(vec!["/tmp/only-one.png".into()]));
         assert!(v_bad.thumbnails.is_empty());
+    }
+
+    #[test]
+    fn a_composed_sentence_is_found_again_in_the_forks() {
+        let (pieces, _) = diff::choice_forks(&["周三发布新版本", "周四发步新版本"], 0).expect("aligned");
+        assert_eq!(picks_of(&pieces, "周四发布新版本"), Some(vec![1, 0]));
+        assert_eq!(picks_of(&pieces, "周五发布新版本"), None);
     }
 }
