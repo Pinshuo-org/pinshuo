@@ -3007,7 +3007,7 @@ Window {
                 Repeater {
                     model: !root.choiceOn ? [] : root.compact
                         ? [ { k: "Enter", t: "确认" }, { k: "↓", t: "看另外 " + (root.choiceData.rows.length - 1) + " 种" } ]
-                        : root.forkOn ? [ { k: "← →", t: "换分歧" }, { k: "↑ ↓", t: "换读法" }, { k: "Tab", t: "换整句" } ]
+                        : root.forkOn ? [ { k: "←→ 1-9", t: "换分歧" }, { k: "↑ ↓", t: "换读法" }, { k: "Tab", t: "换整句" } ]
                         : [ { k: root.keyLabel, t: "选择" }, { k: "↑ ↓", t: "切换" }, { k: "Enter", t: "确认" } ]
                     delegate: Row {
                         required property var modelData

@@ -50,9 +50,9 @@ pub struct VoiceViewContent {
     pub choice: Option<SpeechChoice>,
     /// Switches offered after the commit button of the choice card (decision 0090).
     pub options: Vec<CommitOption>,
-    /// The sentence Enter commits when it is none of the items (decision 0088), and the last arrow key meant for the forks with its running number.
+    /// The sentence Enter commits when it is none of the items (decision 0088), and the last key meant for the forks: (running number, key, column of a digit).
     pub composed: String,
-    pub fork_key: (u32, ForkKey),
+    pub fork_key: (u32, ForkKey, u32),
     /// Selection-rate bar: the number of times each engine was picked in the last 90 days (both the lane view and the choice card carry it); empty means the UI does not draw this bar.
     pub record: Vec<EngineRecord>,
     /// Continuous recording (decision 0078): the state the panel shows; `Unspecified` for hold to speak.
@@ -73,7 +73,7 @@ impl Default for VoiceViewContent {
             choice: None,
             options: Vec::new(),
             composed: String::new(),
-            fork_key: (0, ForkKey::Unspecified),
+            fork_key: (0, ForkKey::Unspecified, 0),
             record: Vec::new(),
             dictation: DictationState::Unspecified,
             idle: None,
@@ -359,6 +359,7 @@ impl Shared {
                 composed: content.composed.clone(),
                 fork_key_seq: content.fork_key.0,
                 fork_key: content.fork_key.1 as i32,
+                fork_column: content.fork_key.2,
             });
         }
         Scene { voice: Some(panel), ..Default::default() }

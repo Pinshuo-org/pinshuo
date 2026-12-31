@@ -163,6 +163,7 @@ message VoiceChoice {
   // The last key meant for the forks (arrow keys). `fork_key_seq` goes up by one per press, so each is applied once; 0 means none yet.
   uint32 fork_key_seq = 9;
   ForkKey fork_key = 10;
+  uint32 fork_column = 11; // with FORK_KEY_COLUMN: the column to go to, from 1
 }
 
 enum ForkKey {
@@ -171,6 +172,7 @@ enum ForkKey {
   FORK_KEY_RIGHT = 2; // to the fork after
   FORK_KEY_UP = 3;    // the reading above the picked one
   FORK_KEY_DOWN = 4;  // the reading below
+  FORK_KEY_COLUMN = 5; // a digit: to column `fork_column`; a number past the last one does nothing
 }
 
 enum CommitOptionKind {

@@ -63,6 +63,7 @@ pub struct SeenChoice {
     pub auto_index: u32,
     pub differences: u32,
     pub fork_key: (u32, i32),
+    pub fork_column: u32,
 }
 
 /// One item of the selection rate bar (`VoicePanel.record`).
@@ -340,6 +341,7 @@ fn seen_scene(scene: &pinshuo_proto::ui::Scene) -> SeenScene {
                 auto_index: choice.auto_index,
                 differences: choice.differences,
                 fork_key: (choice.fork_key_seq, choice.fork_key),
+                fork_column: choice.fork_column,
             };
         }
     }

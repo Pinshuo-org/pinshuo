@@ -82,7 +82,7 @@ if empty (no history, a single engine, or the Gateway turned off recording), thi
 
 ## Forks and arrow keys (decision 0088)
 
-The helper sends `ChoiceForks{scene_seq, shown}` when the choice card starts or stops showing forks. While it shows them, the frontend does not move the highlight on an arrow key: it puts the key in `VoiceChoice.fork_key` and raises `fork_key_seq`, and the helper answers a changed reading with `ChoiceComposed`. A helper that never sends `ChoiceForks` gets the old behavior. `VoiceChoice.composed` is the sentence Enter commits when it is none of the items.
+The helper sends `ChoiceForks{scene_seq, shown}` when the choice card starts or stops showing forks. While it shows them, the frontend does not move the highlight on an arrow key: it puts the key in `VoiceChoice.fork_key` (a digit as `FORK_KEY_COLUMN` with `fork_column`, and never commits an item) and raises `fork_key_seq`, and the helper answers a changed reading with `ChoiceComposed`. A helper that never sends `ChoiceForks` gets the old behavior. `VoiceChoice.composed` is the sentence Enter commits when it is none of the items.
 
 ## Switches after the commit button (decision 0090)
 

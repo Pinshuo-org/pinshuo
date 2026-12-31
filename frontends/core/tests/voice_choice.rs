@@ -472,6 +472,11 @@ fn choice_arrows_go_to_the_forks_once_they_are_shown() {
     assert!(r.pump_until(|| sent() == Some(((1, ForkKey::Down as i32), 0))), "the key reaches the card and the highlight stays: {:?}", sent());
     assert!(r.pump_until(|| choose_calls(&r).len() == 1), "a MOVE stops the countdown");
     assert_eq!(choose_calls(&r)[0].index, 0);
+    // A digit names a column here: it never commits an item.
+    assert!(r.voice.handle_choice_key(key_of(K::Digit, 2)), "the digit is consumed");
+    let column = || ui.helper().scenes().iter().rev().find(|s| s.has_choice).map(|s| (s.choice.fork_key, s.choice.fork_column));
+    assert!(r.pump_until(|| column() == Some(((2, ForkKey::Column as i32), 2))), "the digit reaches the card: {:?}", column());
+    assert!(choose_calls(&r).iter().all(|c| c.action == pb::ChooseAction::Move as i32));
 }
 
 // Mouse: while recognition is still in progress (before the choice card appears), a click on one lane of the comparison panel -> PICK_LANE, carrying that lane's engine id.

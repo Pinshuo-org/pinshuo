@@ -415,8 +415,8 @@ pub fn choice_json(choice: &VoiceChoice) -> String {
         "rows": rows,
         "forks": forks,
         "picks": picks,
-        // The last arrow key for the forks and its running number, so each press is applied once.
-        "key": [choice.fork_key_seq, choice.fork_key],
+        // The last arrow or digit for the forks and its running number, so each press is applied once.
+        "key": [choice.fork_key_seq, choice.fork_key, choice.fork_column],
         // Switches offered after the commit button (decision 0090).
         "options": choice.options.iter().filter_map(option_json).collect::<Vec<_>>(),
         // Items that share too little to take part in the forks: highlighting one shows its own text.

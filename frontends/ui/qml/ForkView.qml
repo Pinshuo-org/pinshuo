@@ -95,9 +95,9 @@ Item {
         for (var i = 0; i < forks.length; ++i) if (!seen[forks[i].link]) { seen[forks[i].link] = true; out.push(i) }
         return out
     }
-    // Columns and their places in the sentence carry the same number, once there is more than one to tell apart
+    // Columns and their places in the sentence carry the same number, from three columns on; a digit key goes to the column
     function numberOf(link) {
-        if (!interactive || columns.length < 2) return ""
+        if (!interactive || columns.length < 3) return ""   // Two are told apart by pointing at them
         for (var c = 0; c < columns.length; ++c) if (forks[columns[c]] && forks[columns[c]].link === link) return String(c + 1)
         return ""
     }
@@ -315,6 +315,14 @@ Item {
         if (!k || k[0] === seenKey) return
         seenKey = k[0]
         if (!interactive || columns.length === 0 || k[0] === 0) return
+        if (k[1] === 5) {                   // A digit: to that column, or nowhere
+            if (k[2] >= 1 && k[2] <= columns.length) {
+                cursor = k[2] - 1
+                var to = columns[cursor]
+                Qt.callLater(function () { view.show(to) })
+            }
+            return
+        }
         var left = k[1] === 1, sideways = left || k[1] === 2
         var fresh = cursor < 0              // The first arrow only shows where the keys are
         cursor = fresh ? 0 : sideways ? Math.max(0, Math.min(columns.length - 1, cursor + (left ? -1 : 1))) : cursor

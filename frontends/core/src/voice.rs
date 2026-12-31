@@ -421,7 +421,7 @@ struct Inner {
     choice_pending: Cell<bool>,
     /// The helper says the choice card shows forks; the last arrow key sent to them.
     forks_shown: Cell<bool>,
-    fork_key: Cell<(u32, ForkKey)>,
+    fork_key: Cell<(u32, ForkKey, u32)>,
     /// PICK_LANE has been sent; waiting for the Gateway to push `SpeechFinal`; during this time the voice key's release is only swallowed, and `SpeechRelease` is no longer sent.
     lane_pending: Cell<bool>,
     last_event_seq: Cell<u64>,
@@ -511,7 +511,7 @@ impl VoiceController {
                 last_choice_id: Cell::new(0),
                 choice_pending: Cell::new(false),
                 forks_shown: Cell::new(false),
-                fork_key: Cell::new((0, ForkKey::Unspecified)),
+                fork_key: Cell::new((0, ForkKey::Unspecified, 0)),
                 lane_pending: Cell::new(false),
                 last_event_seq: Cell::new(0),
                 pressed_at: Cell::new(None),
@@ -1087,7 +1087,7 @@ impl Inner {
     fn clear_choice(&self) {
         if self.choice.borrow_mut().take().is_some() {
             self.forks_shown.set(false);
-            self.fork_key.set((0, ForkKey::Unspecified));
+            self.fork_key.set((0, ForkKey::Unspecified, 0));
             self.host.hold_escape(None);
         }
         self.lanes.borrow_mut().clear();
@@ -1336,7 +1336,10 @@ impl Inner {
         };
         match key.kind {
             ChoiceKeyKind::Digit => {
-                if key.digit >= 1 && key.digit as u32 <= count {
+                // While forks show, the numbers on screen are theirs: a digit must never commit a whole item there.
+                if self.forks_showing() {
+                    self.fork_press(ForkKey::Column, key.digit as u32, highlight);
+                } else if key.digit >= 1 && key.digit as u32 <= count {
                     self.confirm_choice(key.digit as u32 - 1, String::new(), OptionPicks::default());
                 }
             }
@@ -1368,14 +1371,22 @@ impl Inner {
 
     /// An arrow key on the choice card: handed to the forks when the helper is showing them, else the highlight moves to `item`.
     fn arrow(&self, key: ForkKey, item: u32, highlight: u32) {
-        if !(self.forks_shown.get() && self.view.helper_showing()) {
+        if self.forks_showing() {
+            self.fork_press(key, 0, highlight);
+        } else {
             self.move_highlight(item);
-            return;
         }
+    }
+
+    fn forks_showing(&self) -> bool {
+        self.forks_shown.get() && self.view.helper_showing()
+    }
+
+    fn fork_press(&self, key: ForkKey, column: u32, highlight: u32) {
         if self.choice_pending.get() {
             return;
         }
-        self.fork_key.set((self.fork_key.get().0 + 1, key));
+        self.fork_key.set((self.fork_key.get().0 + 1, key, column));
         if self.choice.borrow().as_ref().is_some_and(|choice| choice.countdown_ms > 0) {
             self.stop_countdown(highlight);
         } else {

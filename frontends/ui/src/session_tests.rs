@@ -814,6 +814,7 @@ async fn arrow_keys_pick_readings_on_the_fork_view() {
         // Running on the first Scene, stopped by the first arrow as the frontend does it
         countdown_ms: if seq == 0 { 4000 } else { 0 },
         countdown_total_ms: if seq == 0 { 6000 } else { 0 },
+        fork_column: if key == ForkKey::Column { 2 } else { 0 },
         ..Default::default()
     };
     tx.send(scene_message(voice_scene(1, SpeechPhase::Recognizing, vec![], Some(choice(0, ForkKey::Unspecified))))).await.unwrap();
@@ -832,6 +833,15 @@ async fn arrow_keys_pick_readings_on_the_fork_view() {
     // Picked: 周四 and 发布. Down on the first column takes the reading below 周四.
     assert_eq!(composed.as_deref(), Some("周三发布新版本"));
     wait_for_png(&helper.shots, 3).await;
+    // A digit goes to that column; Up then changes the reading there and nowhere else.
+    tx.send(scene_message(voice_scene(4, SpeechPhase::Recognizing, vec![], Some(choice(3, ForkKey::Column))))).await.unwrap();
+    tx.send(scene_message(voice_scene(5, SpeechPhase::Recognizing, vec![], Some(choice(4, ForkKey::Up))))).await.unwrap();
+    let next = loop {
+        if let helper_message::Message::ChoiceComposed(c) = recv(&mut inbound).await {
+            break c.text;
+        }
+    };
+    assert_eq!(next, "周三发步新版本");
 }
 
 /// Two engines say the same sentence: merged into one item with the names joined; the other item on its own row.
