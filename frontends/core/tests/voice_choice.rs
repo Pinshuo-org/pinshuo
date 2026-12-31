@@ -15,6 +15,7 @@ use std::sync::OnceLock;
 
 use pinshuo_frontend_core::voice::{choice_key_from_keysym, ChoiceKey, ChoiceKeyKind as K};
 use pinshuo_proto::client as pb;
+use pinshuo_proto::ui::{helper_message::Message as HelperBody, ChoiceForks, ForkKey};
 use ui_rig::UiRig;
 use voice_rig::*;
 
@@ -48,8 +49,8 @@ fn choice_keysyms() {
     assert!(k(0x31).kind == K::Digit && k(0x31).digit == 1, "keysym 1 is digit 1");
     assert!(k(0x39).kind == K::Digit && k(0x39).digit == 9, "keysym 9 is digit 9");
     assert!(k(0xffb3).kind == K::Digit && k(0xffb3).digit == 3, "keypad 3 is digit 3");
-    assert!(k(0xff54).kind == K::Next && k(0xff53).kind == K::Next, "Down and Right move to the next item");
-    assert!(k(0xff52).kind == K::Previous && k(0xff51).kind == K::Previous, "Up and Left move to the previous item");
+    assert!(k(0xff54).kind == K::Down && k(0xff53).kind == K::Right, "Down and Right");
+    assert!(k(0xff52).kind == K::Up && k(0xff51).kind == K::Left, "Up and Left");
     assert!(k(0xff09).kind == K::Next && kind_of(0xff09, true, false).kind == K::Previous, "Tab next, Shift+Tab previous");
     assert!(k(0xfe20).kind == K::Previous, "ISO_Left_Tab is previous");
     assert!(k(0xff0d).kind == K::Confirm && k(0xff8d).kind == K::Confirm, "Return and KP_Enter confirm");
@@ -440,6 +441,37 @@ fn a_sentence_put_together_on_the_card_is_committed_by_enter() {
     let calls = choose_calls(&r);
     assert_eq!((calls[0].action, calls[0].index, calls[0].text.as_str()), (pb::ChooseAction::Move as i32, 0, ""));
     assert_eq!((calls[1].action, calls[1].index, calls[1].text.as_str()), (pb::ChooseAction::Confirm as i32, 0, "你浩"));
+}
+
+// Arrow keys move between items until the helper says the card shows forks; from then on they go to the forks, and the countdown stops.
+#[test]
+fn choice_arrows_go_to_the_forks_once_they_are_shown() {
+    isolate_config();
+    let ui = UiRig::new();
+    let r = Rig::with_ui(Some(ui.client().clone()));
+    r.begin_segment();
+    push_choose_ok(&r.gw);
+    push_choose_ok(&r.gw);
+    r.start_choice(7, &two_items(), 0, 3000);
+    let mut choice_seq = 0;
+    assert!(
+        r.pump_until(|| {
+            for s in ui.helper().scenes() {
+                if s.has_choice {
+                    choice_seq = s.seq;
+                }
+            }
+            choice_seq != 0 && r.voice.helper_showing()
+        }),
+        "the helper draws the card"
+    );
+    assert!(ui.helper().push_message(HelperBody::ChoiceForks(ChoiceForks { scene_seq: choice_seq, shown: true })));
+    r.host.pump_for(std::time::Duration::from_millis(200));
+    assert!(r.voice.handle_choice_key(kind(K::Down)), "Down is consumed");
+    let sent = || ui.helper().scenes().iter().rev().find(|s| s.has_choice).map(|s| (s.choice.fork_key, s.choice.highlight));
+    assert!(r.pump_until(|| sent() == Some(((1, ForkKey::Down as i32), 0))), "the key reaches the card and the highlight stays: {:?}", sent());
+    assert!(r.pump_until(|| choose_calls(&r).len() == 1), "a MOVE stops the countdown");
+    assert_eq!(choose_calls(&r)[0].index, 0);
 }
 
 // Mouse: while recognition is still in progress (before the choice card appears), a click on one lane of the comparison panel -> PICK_LANE, carrying that lane's engine id.

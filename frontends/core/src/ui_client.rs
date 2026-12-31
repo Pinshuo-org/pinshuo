@@ -218,6 +218,7 @@ type SceneResultHandler = Box<dyn Fn(u64, DisplayState, DisplayFailure)>;
 type ChoiceHandler = Box<dyn Fn(u64, u32)>;
 type ChoiceTextHandler = Box<dyn Fn(u64, u32, String, OptionPicks)>;
 type ComposedHandler = Box<dyn Fn(u64, String, OptionPicks)>;
+pub type ForksHandler = Box<dyn Fn(u64, bool)>;
 type CandidateHandler = Box<dyn Fn(u64, u32, u64)>;
 type LinkLostHandler = Box<dyn Fn(&str)>;
 
@@ -232,6 +233,8 @@ pub struct UiHandlers {
     pub choice_picked: Option<ChoiceTextHandler>,
     /// `(scene_seq, text)`: the user is putting a sentence together on the choice card, not yet confirmed.
     pub choice_composed: Option<ComposedHandler>,
+    /// `(scene_seq, shown)`: the choice card started or stopped showing forks (decision 0088), so arrow keys mean forks or items.
+    pub choice_forks: Option<ForksHandler>,
     /// `(scene_seq, index)`: while recognition is still in progress, the user mouse-clicked lane `index` of the comparison panel (lane view). `index` has the same order as `VoicePanel.lanes`. Only given to the subscriber that currently owns the panel.
     pub lane_picked: Option<ChoiceHandler>,
     /// `(scene_seq, index_in_page, snapshot)`: the user mouse-clicked a candidate on the candidate card. Only given to the subscriber that currently owns the panel.
@@ -957,6 +960,18 @@ impl Inner {
                             with_handlers(subscription, |h| {
                                 if let Some(choice_composed) = &h.choice_composed {
                                     choice_composed(scene_seq, text, picks);
+                                }
+                            })
+                        }));
+                    }
+                }
+                Some(HelperBody::ChoiceForks(forks)) => {
+                    if let Some((subscription, poster)) = self.owner_target() {
+                        let (scene_seq, shown) = (forks.scene_seq, forks.shown);
+                        poster(Box::new(move || {
+                            with_handlers(subscription, |h| {
+                                if let Some(choice_forks) = &h.choice_forks {
+                                    choice_forks(scene_seq, shown);
                                 }
                             })
                         }));

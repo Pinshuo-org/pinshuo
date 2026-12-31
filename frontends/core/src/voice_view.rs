@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pinshuo_proto::client::{EngineRecord, LaneState, SpeechChoice, SpeechLane, SpeechPhase};
-use pinshuo_proto::ui::{CommitOption, DictationState, DisplayFailure, DisplayState, ExitStyle, Scene, VoiceChoice, VoiceLane, VoiceOutcome, VoicePanel};
+use pinshuo_proto::ui::{CommitOption, DictationState, DisplayFailure, DisplayState, ExitStyle, ForkKey, Scene, VoiceChoice, VoiceLane, VoiceOutcome, VoicePanel};
 
 use crate::host::TimerHandle;
 use crate::ui_client::{OptionPicks, UiClient, UiHandlers, SCENE_RESULT_TIMEOUT};
@@ -50,6 +50,9 @@ pub struct VoiceViewContent {
     pub choice: Option<SpeechChoice>,
     /// Switches offered after the commit button of the choice card (decision 0090).
     pub options: Vec<CommitOption>,
+    /// The sentence Enter commits when it is none of the items (decision 0088), and the last arrow key meant for the forks with its running number.
+    pub composed: String,
+    pub fork_key: (u32, ForkKey),
     /// Selection-rate bar: the number of times each engine was picked in the last 90 days (both the lane view and the choice card carry it); empty means the UI does not draw this bar.
     pub record: Vec<EngineRecord>,
     /// Continuous recording (decision 0078): the state the panel shows; `Unspecified` for hold to speak.
@@ -69,6 +72,8 @@ impl Default for VoiceViewContent {
             lanes: Vec::new(),
             choice: None,
             options: Vec::new(),
+            composed: String::new(),
+            fork_key: (0, ForkKey::Unspecified),
             record: Vec::new(),
             dictation: DictationState::Unspecified,
             idle: None,
@@ -100,6 +105,7 @@ struct Shared {
     cancel_requested: Box<dyn Fn()>,
     choice_input: Box<dyn Fn(Option<u32>, String, OptionPicks)>,
     lane_picked: Box<dyn Fn(u32)>,
+    forks_shown: Box<dyn Fn(bool)>,
     state: RefCell<State>,
 }
 
@@ -119,6 +125,7 @@ impl VoiceView {
         cancel_requested: impl Fn() + 'static,
         choice_input: impl Fn(Option<u32>, String, OptionPicks) + 'static,
         lane_picked: impl Fn(u32) + 'static,
+        forks_shown: impl Fn(bool) + 'static,
     ) -> VoiceView {
         VoiceView {
             shared: Rc::new(Shared {
@@ -127,6 +134,7 @@ impl VoiceView {
                 cancel_requested: Box::new(cancel_requested),
                 choice_input: Box::new(choice_input),
                 lane_picked: Box::new(lane_picked),
+                forks_shown: Box::new(forks_shown),
                 state: RefCell::new(State::default()),
             }),
         }
@@ -268,6 +276,7 @@ impl Shared {
         let on_pick: Weak<Shared> = Rc::downgrade(self);
         let on_compose = on_pick.clone();
         let on_lane: Weak<Shared> = Rc::downgrade(self);
+        let on_forks: Weak<Shared> = Rc::downgrade(self);
         let on_lost: Weak<Shared> = Rc::downgrade(self);
         let handlers = UiHandlers {
             scene_result: Some(Box::new(move |seq, state, failure| {
@@ -288,6 +297,11 @@ impl Shared {
             choice_composed: Some(Box::new(move |scene_seq, text, picks| {
                 if let Some(shared) = on_compose.upgrade() {
                     shared.on_choice_input(scene_seq, None, text, picks);
+                }
+            })),
+            choice_forks: Some(Box::new(move |scene_seq, shown| {
+                if let Some(shared) = on_forks.upgrade() {
+                    shared.on_choice_forks(scene_seq, shown);
                 }
             })),
             lane_picked: Some(Box::new(move |scene_seq, index| {
@@ -342,6 +356,9 @@ impl Shared {
                 auto_index: choice.auto_index,
                 differences: choice.differences,
                 options: content.options.clone(),
+                composed: content.composed.clone(),
+                fork_key_seq: content.fork_key.0,
+                fork_key: content.fork_key.1 as i32,
             });
         }
         Scene { voice: Some(panel), ..Default::default() }
@@ -477,6 +494,12 @@ impl Shared {
             return;
         }
         (self.choice_input)(index, text, picks);
+    }
+
+    fn on_choice_forks(&self, scene_seq: u64, shown: bool) {
+        if scene_seq != 0 && self.state.borrow().choice_scenes.contains(&scene_seq) {
+            (self.forks_shown)(shown);
+        }
     }
 
     fn on_lane_picked(&self, scene_seq: u64, index: u32) {

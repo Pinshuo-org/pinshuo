@@ -209,6 +209,7 @@ impl Shared {
             cancel_requested: None,
             choice_picked: None,
             choice_composed: None,
+            choice_forks: None,
             lane_picked: None,
             candidate_picked: None,
             link_lost: Some(Box::new(move |reason| {

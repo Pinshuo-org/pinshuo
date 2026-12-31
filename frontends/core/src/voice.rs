@@ -30,7 +30,7 @@ use pinshuo_proto::client::{
     Capability, ChooseAction, ClientErrorCode, EngineRecord, InputFieldKind, LaneState, ServiceState, SessionEvent, SpeechChoice, SpeechChoiceItem, SpeechLane,
     SpeechLanes, SpeechPhase,
 };
-use pinshuo_proto::ui::{CommitOption, CommitOptionKind, VoiceOutcome};
+use pinshuo_proto::ui::{CommitOption, CommitOptionKind, ForkKey, VoiceOutcome};
 
 use crate::client::{AudioUpload, SessionEventStream};
 use crate::commit_ledger::{commit_text, CommitKind};
@@ -206,10 +206,16 @@ pub enum ChoiceKeyKind {
     Modifier,
     /// Digits 1 to 9 (including the keypad); `digit` is 1 to 9.
     Digit,
-    /// Down, Right, Tab: highlights the next item.
+    /// Tab: highlights the next item.
     Next,
-    /// Up, Left, Shift+Tab: highlights the previous item.
+    /// Shift+Tab: highlights the previous item.
     Previous,
+    /// The arrow keys: between the forks and their readings while the card shows forks (decision 0088), else Up and Left highlight the previous item
+    /// and Down and Right the next.
+    Left,
+    Right,
+    Up,
+    Down,
     /// Enter, KP_Enter: confirms the highlighted item.
     Confirm,
     /// Esc: cancels voice (`SpeechCancel`).
@@ -263,10 +269,14 @@ pub fn choice_key_from_keysym(sym: u32, shift: bool, chord: bool) -> ChoiceKey {
     } else if (KEY_KP_1..=KEY_KP_9).contains(&sym) {
         key.kind = ChoiceKeyKind::Digit;
         key.digit = (sym - KEY_KP_1) as i32 + 1;
-    } else if sym == KEY_DOWN || sym == KEY_RIGHT {
-        key.kind = ChoiceKeyKind::Next;
-    } else if sym == KEY_UP || sym == KEY_LEFT {
-        key.kind = ChoiceKeyKind::Previous;
+    } else if sym == KEY_LEFT {
+        key.kind = ChoiceKeyKind::Left;
+    } else if sym == KEY_RIGHT {
+        key.kind = ChoiceKeyKind::Right;
+    } else if sym == KEY_UP {
+        key.kind = ChoiceKeyKind::Up;
+    } else if sym == KEY_DOWN {
+        key.kind = ChoiceKeyKind::Down;
     } else if sym == KEY_TAB {
         key.kind = if shift { ChoiceKeyKind::Previous } else { ChoiceKeyKind::Next };
     } else if sym == KEY_ISO_LEFT_TAB {
@@ -409,6 +419,9 @@ struct Inner {
     last_choice_id: Cell<u64>,
     /// CONFIRM has been sent; waiting for the Gateway to push `SpeechFinal`; keys are only swallowed in the meantime.
     choice_pending: Cell<bool>,
+    /// The helper says the choice card shows forks; the last arrow key sent to them.
+    forks_shown: Cell<bool>,
+    fork_key: Cell<(u32, ForkKey)>,
     /// PICK_LANE has been sent; waiting for the Gateway to push `SpeechFinal`; during this time the voice key's release is only swallowed, and `SpeechRelease` is no longer sent.
     lane_pending: Cell<bool>,
     last_event_seq: Cell<u64>,
@@ -445,6 +458,7 @@ impl VoiceController {
             let on_cancel = weak.clone();
             let on_pick = weak.clone();
             let on_lane = weak.clone();
+            let on_forks = weak.clone();
             let view = VoiceView::new(
                 host.clone(),
                 ui,
@@ -464,6 +478,11 @@ impl VoiceController {
                 move |index| {
                     if let Some(inner) = on_lane.upgrade() {
                         inner.pick_lane(index);
+                    }
+                },
+                move |shown| {
+                    if let Some(inner) = on_forks.upgrade() {
+                        inner.forks_shown.set(shown);
                     }
                 },
             );
@@ -491,6 +510,8 @@ impl VoiceController {
                 confirmed_suffix: Cell::new(None),
                 last_choice_id: Cell::new(0),
                 choice_pending: Cell::new(false),
+                forks_shown: Cell::new(false),
+                fork_key: Cell::new((0, ForkKey::Unspecified)),
                 lane_pending: Cell::new(false),
                 last_event_seq: Cell::new(0),
                 pressed_at: Cell::new(None),
@@ -1065,6 +1086,8 @@ impl Inner {
 
     fn clear_choice(&self) {
         if self.choice.borrow_mut().take().is_some() {
+            self.forks_shown.set(false);
+            self.fork_key.set((0, ForkKey::Unspecified));
             self.host.hold_escape(None);
         }
         self.lanes.borrow_mut().clear();
@@ -1231,6 +1254,8 @@ impl Inner {
         // The choice card replaces the lane view: when it is open, only the choice card is given.
         if let Some(choice) = &*self.choice.borrow() {
             content.options = commit_options(choice, self.host.program().as_deref());
+            content.composed = self.composed.borrow().clone();
+            content.fork_key = self.fork_key.get();
             content.choice = Some(choice.clone());
             content.record = self.record.borrow().clone();
         } else if self.multi_lanes() {
@@ -1277,7 +1302,8 @@ impl Inner {
             return;
         }
         if choice.choice_id != self.last_choice_id.get() {
-            self.composed.borrow_mut().clear();
+            // A reopened card brings the sentence that was put together last time, if any.
+            *self.composed.borrow_mut() = choice.composed.clone();
             self.composed_picks.set(OptionPicks::default());
         }
         self.last_choice_id.set(choice.choice_id);
@@ -1314,6 +1340,10 @@ impl Inner {
                     self.confirm_choice(key.digit as u32 - 1, String::new(), OptionPicks::default());
                 }
             }
+            ChoiceKeyKind::Left => self.arrow(ForkKey::Left, (highlight + count - 1) % count, highlight),
+            ChoiceKeyKind::Right => self.arrow(ForkKey::Right, (highlight + 1) % count, highlight),
+            ChoiceKeyKind::Up => self.arrow(ForkKey::Up, (highlight + count - 1) % count, highlight),
+            ChoiceKeyKind::Down => self.arrow(ForkKey::Down, (highlight + 1) % count, highlight),
             ChoiceKeyKind::Next => {
                 if count > 0 {
                     self.move_highlight((highlight + 1) % count);
@@ -1334,6 +1364,23 @@ impl Inner {
             ChoiceKeyKind::Other | ChoiceKeyKind::Modifier => {} // other keys: swallowed, do nothing
         }
         true
+    }
+
+    /// An arrow key on the choice card: handed to the forks when the helper is showing them, else the highlight moves to `item`.
+    fn arrow(&self, key: ForkKey, item: u32, highlight: u32) {
+        if !(self.forks_shown.get() && self.view.helper_showing()) {
+            self.move_highlight(item);
+            return;
+        }
+        if self.choice_pending.get() {
+            return;
+        }
+        self.fork_key.set((self.fork_key.get().0 + 1, key));
+        if self.choice.borrow().as_ref().is_some_and(|choice| choice.countdown_ms > 0) {
+            self.stop_countdown(highlight);
+        } else {
+            self.render_ui(false, true);
+        }
     }
 
     fn pick_choice(&self, index: u32) {

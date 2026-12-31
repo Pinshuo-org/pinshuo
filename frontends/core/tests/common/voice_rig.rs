@@ -552,6 +552,7 @@ pub fn ev_choice(id: u64, items: &[ItemSpec], highlight: u32, countdown_ms: u32,
         differences,
         translate: String::new(),
         can_translate: false,
+        composed: String::new(),
         record: records(record),
     }))
 }

@@ -338,6 +338,7 @@ impl DictationController {
                         inner.pick_lane(index);
                     }
                 },
+                |_| {},
             );
             Inner {
                 id,
