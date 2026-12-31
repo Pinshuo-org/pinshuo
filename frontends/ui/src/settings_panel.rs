@@ -352,6 +352,7 @@ fn lifecycle_metadata() -> Value {
         // The vertical timeline, top to bottom in the order one utterance really passes them (checked against `gateway/src/frontend/speech*.rs` and `frontends/core/src/voice.rs`).
         // `stage` nodes are the stages above; `inline` nodes change the text and sit on the line; `tap` nodes only watch and branch off it; `boundary` is where `SpeechFinal` leaves the Gateway.
         // `toggle` names the setting its switch flips: on means a value other than `off`, and `onFrom` names the setting whose first item is the value to switch on with.
+        // `requires` names a master switch: while it is not on, the node's switch shows off and cannot be flipped.
         "nodes": [
             { "id": "captured", "kind": "stage" },
             { "id": "audio-retention", "kind": "tap", "stage": "captured", "side": "gateway", "name": "音频留存", "sub": "旁路 · 本机", "egress": "本机", "resource": "speech_audio_retain_dir", "toggle": { "key": "tap_audio_retention", "off": "off" },
@@ -368,7 +369,7 @@ fn lifecycle_metadata() -> Value {
             { "id": "finalizing", "kind": "stage" },
             { "id": "postprocess", "kind": "inline", "stage": "finalizing", "side": "gateway", "name": "后处理链", "sub": "Inline · 50 ms/规则", "egress": "本机", "toggle": { "key": "postprocess_enabled", "off": "off" },
               "summary": "定稿的第一步：按 中英文间距、数字规范化、语气词清理 的顺序串行跑，重复到文字不再变化；任何一步超时或出错，就用原文字。" },
-            { "id": "translate", "kind": "inline", "stage": "finalizing", "side": "gateway", "name": "语音翻译", "sub": "Inline · 链尾 · 离机", "egress": "可离机", "toggle": { "key": "translate_direction", "off": "off", "onFrom": "translate_directions" },
+            { "id": "translate", "kind": "inline", "stage": "finalizing", "side": "gateway", "name": "语音翻译", "sub": "Inline · 链尾 · 离机", "egress": "可离机", "toggle": { "key": "translate_direction", "off": "off", "onFrom": "translate_directions", "requires": "translate_enabled" },
               "summary": "后处理链之后、SpeechFinal 之前的最后一步：把文字发给在线翻译服务，失败或超时就上屏原文。关闭时不翻译。" },
             { "id": "boundary", "kind": "boundary", "name": "SpeechFinal 发出", "sub": "之后不可取消" },
             { "id": "committed", "kind": "stage" },
@@ -867,6 +868,16 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
         "语音 提示音 声音 音量 响度 大声 小声 sound volume loud quiet level",
     );
     sound_volume.choices = choices(&VOLUME_LABELS);
+
+    let mut sound_fork = entry(
+        "sound_fork",
+        "分歧点滑动提示音",
+        Control::Choice,
+        "",
+        "在选择卡的分歧视图里，鼠标移到另一个读法上时响一声很短的提示音，默认轻点；可以换音色或关闭。音量跟随提示音音量。点一下就能听到。",
+        "语音 提示音 声音 分歧 分歧点 选择卡 滑动 鼠标 悬停 轻点 静音 关闭 sound fork sweep hover tick",
+    );
+    sound_fork.choices = sound::fork_styles().map(|(name, label)| (name.to_owned(), label.to_owned())).collect();
 
     let mut candidate_ui = entry(
         "candidate_ui",
@@ -1457,12 +1468,12 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
                 hotwords_group,
                 terms_group,
                 node_group("merging", "vocab", "词表文件", vec![vocab_dir]),
-                stage_group("selecting", "选择 · Selecting", vec![selecting_info]),
+                stage_group("selecting", "选择 · Selecting", vec![selecting_info, sound_fork]),
                 node_group("selecting", "decision-log", "决策导出", vec![tap_decision_log]),
                 node_group("selecting", "eval-corpus", "评测语料", vec![tap_eval_corpus]),
                 stage_group("finalizing", "定稿 · Finalizing", vec![finalizing_info]),
                 node_group("finalizing", "postprocess", "定稿后处理链 · Finalizing", vec![postprocess_enabled, postprocess_spacing, postprocess_numbers, postprocess_fillers]),
-                node_group("finalizing", "translate", "语音翻译 · Translation", vec![translate_direction, translate_directions, translate_option, translate_enabled, translate_provider, translate_azure_key, translate_azure_region, translate_azure_endpoint, translate_google_endpoint, translate_status]),
+                node_group("finalizing", "translate", "语音翻译 · Translation", vec![translate_enabled, translate_direction, translate_directions, translate_option, translate_provider, translate_azure_key, translate_azure_region, translate_azure_endpoint, translate_google_endpoint, translate_status]),
                 stage_group("committed", "上屏 · Committed", vec![sound_done, ledger_info]),
                 node_group("committed", "suffix", "上屏小尾巴", vec![suffix_enabled, suffix_text, suffix_blacklist, suffix_option]),
                 node_group("committed", "outcome-stats", "结局统计", vec![tap_outcome_stats]),
@@ -1532,6 +1543,15 @@ pub fn pages_json_with(engines: &[String], pinyin_engines: &[String], gateway_kn
     pages_json_with_themes(engines, pinyin_engines, gateway_known, &theme::builtin_themes())
 }
 
+/// The master switch a row depends on: while it is off the row has no effect, so the page shows it disabled. The tail's switch is not one: it is only the default, the toolbar and the choice card can still turn the tail on.
+fn master_of(key: &str) -> Option<&'static str> {
+    match key {
+        "translate_direction" | "translate_directions" | "translate_option" | "translate_provider" | "translate_azure_key" | "translate_azure_region" | "translate_azure_endpoint" | "translate_google_endpoint" => Some("translate_enabled"),
+        "postprocess_spacing" | "postprocess_numbers" | "postprocess_fillers" => Some("postprocess_enabled"),
+        _ => None,
+    }
+}
+
 fn pages_json_with_themes(engines: &[String], pinyin_engines: &[String], gateway_known: bool, themes: &[theme::CardTheme]) -> Value {
     Value::Array(
         pages_with_themes(engines, pinyin_engines, gateway_known, themes)
@@ -1545,6 +1565,7 @@ fn pages_json_with_themes(engines: &[String], pinyin_engines: &[String], gateway
                         "entries": g.entries.iter().map(|e| json!({
                             "key": e.key, "label": e.label, "control": e.control.name(), "env": e.env, "desc": e.desc,
                             "keywords": e.keywords, "preview": e.preview, "color": e.color,
+                            "requires": master_of(&e.key).map(|m| json!({ "key": m, "label": g.entries.iter().find(|o| o.key == m).map(|o| o.label.as_str()) })),
                             "swatches": if e.control == Control::Themes { crate::theme::with_loader(|l| l.swatches(themes)) } else { Value::Null },
                             "extra": e.extra,
                             "choices": e.choices.iter().map(|(v, l)| json!({"value": v, "label": l})).collect::<Vec<_>>(),
@@ -1677,6 +1698,8 @@ pub enum Effect {
     Toolbar(bool),
     /// Preview with the current timbre and volume.
     Preview,
+    /// One fork tick with the current choice and volume.
+    PreviewFork,
 }
 
 fn display_path(path: &Path) -> String {
@@ -2014,6 +2037,7 @@ impl Model {
                 ((if on { "on" } else { "off" }).to_owned(), env_set)
             }
             "sound_style" => (settings::choice_word(base, "voice-sound-style", &sound::styles().map(|(n, _)| n).collect::<Vec<_>>(), sound::DEFAULT_STYLE), false),
+            "sound_fork" => (settings::choice_word(base, "voice-sound-fork", &sound::fork_styles().map(|(n, _)| n).collect::<Vec<_>>(), sound::DEFAULT_FORK_STYLE), false),
             "sound_volume" => (settings::choice_word(base, "voice-sound-volume", &sound::VOLUMES.map(|(n, _)| n), sound::DEFAULT_VOLUME), false),
             "candidate_ui" => (settings::choice_word(base, settings::CANDIDATE_UI_FILE, &CANDIDATE_UI_CHOICES.map(|(n, _)| n), CANDIDATE_UI_CHOICES[0].0), false),
             "candidate_theme" => (settings::choice_word(base, settings::CARD_THEME_FILE, &theme_ids(self.themes.themes()), theme::THEME_SYSTEM), false),
@@ -2830,6 +2854,10 @@ impl Model {
                 effects.push(Effect::Preview);
                 self.write_file("voice-sound-volume", &format!("{value}\n"))
             }
+            "sound_fork" => {
+                effects.push(Effect::PreviewFork);
+                self.write_file("voice-sound-fork", &format!("{value}\n"))
+            }
             "candidate_ui" => self.write_file(settings::CANDIDATE_UI_FILE, &format!("{value}\n")),
             "candidate_theme" => self.write_file(settings::CARD_THEME_FILE, &format!("{value}\n")),
             "candidate_scheme" => self.write_file(settings::CARD_SCHEME_FILE, &format!("{value}\n")),
@@ -3092,6 +3120,12 @@ impl qobject::SettingsBridge {
                     self.as_mut().set_applied_count(n);
                 }
                 Effect::Toolbar(on) => toolbar::set_enabled(on),
+                Effect::PreviewFork => {
+                    let m = &self.rust().model;
+                    if let Some(preview) = &self.rust().preview {
+                        preview.tick(m.value("sound_fork").unwrap_or(sound::DEFAULT_FORK_STYLE), m.value("sound_volume").unwrap_or(sound::DEFAULT_VOLUME));
+                    }
+                }
                 Effect::Preview => {
                     let m = &self.rust().model;
                     if let Some(preview) = &self.rust().preview {
@@ -3898,6 +3932,7 @@ mod tests {
             ("key_mode", "voice-key-mode"),
             ("idle_timeout", "voice-idle-timeout"),
             ("sound_style", "voice-sound-style"),
+            ("sound_fork", "voice-sound-fork"),
             ("sound_volume", "voice-sound-volume"),
             ("candidate_ui", "candidate-ui"),
             ("candidate_scheme", "candidate-scheme"),
@@ -3928,6 +3963,7 @@ mod tests {
             ("idle_timeout", "voice-idle-timeout"),
             ("stop_keys", "voice-stop-keys"),
             ("sound_style", "voice-sound-style"),
+            ("sound_fork", "voice-sound-fork"),
             ("sound_volume", "voice-sound-volume"),
             ("candidate_ui", "candidate-ui"),
             ("candidate_theme", "candidate-theme"),
@@ -4114,6 +4150,24 @@ mod tests {
         }
     }
 
+    /// Rows under a master switch name it, the master is a switch above them in the same group, and the timeline switch of translation waits for it too.
+    #[test]
+    fn rows_under_a_master_switch_name_it_and_sit_below_it() {
+        let pages = pages_json_with(&[], &[], false);
+        let mut gated = 0;
+        for group in pages.as_array().unwrap()[0]["groups"].as_array().unwrap() {
+            let entries = group["entries"].as_array().unwrap();
+            for (at, entry) in entries.iter().enumerate() {
+                let Some(master) = entry["requires"]["key"].as_str() else { continue };
+                gated += 1;
+                assert!(entries[..at].iter().any(|e| e["key"] == master && e["control"] == "switch" && e["label"] == entry["requires"]["label"]), "{}: below `{master}`", entry["key"]);
+            }
+        }
+        assert_eq!(gated, 11);
+        let translate = lifecycle_metadata()["nodes"].as_array().unwrap().iter().find(|n| n["id"] == "translate").cloned().unwrap();
+        assert_eq!(translate["toggle"]["requires"], "translate_enabled");
+    }
+
     /// Voice translation (decision 0066 step 6): three rows in a group of their own at the finalizing stage, after the post-processing chain (translation is the last step there).
     #[test]
     fn the_translation_rows_sit_after_the_post_processing_chain_at_the_finalizing_stage() {
@@ -4128,10 +4182,10 @@ mod tests {
         assert_eq!(
             rows,
             [
+                ("translate_enabled", "switch"),
                 ("translate_direction", "choice"),
                 ("translate_directions", "choice"),
                 ("translate_option", "switch"),
-                ("translate_enabled", "switch"),
                 ("translate_provider", "choice"),
                 ("translate_azure_key", "text"),
                 ("translate_azure_region", "text"),
@@ -5840,7 +5894,7 @@ mod snapshot_tests {
         own("settings-lifecycle-translate", "translate", &["语音翻译 · Translation"]);
         own("settings-lifecycle-suffix", "suffix", &["上屏小尾巴"]);
         assert_eq!(rows(&state(&out, "settings-lifecycle-suffix")), ["suffix_enabled", "suffix_text", "suffix_blacklist", "suffix_option"]);
-        assert_eq!(rows(&state(&out, "settings-lifecycle-translate")), ["translate_direction", "translate_directions", "translate_option", "translate_enabled", "translate_provider", "translate_azure_key", "translate_azure_region", "translate_azure_endpoint", "translate_google_endpoint", "translate_status"]);
+        assert_eq!(rows(&state(&out, "settings-lifecycle-translate")), ["translate_enabled", "translate_direction", "translate_directions", "translate_option", "translate_provider", "translate_azure_key", "translate_azure_region", "translate_azure_endpoint", "translate_google_endpoint", "translate_status"]);
 
         // The timeline: top to bottom in the order an utterance passes the positions. Translation and the tail are two consecutive positions with the Gateway | frontend boundary between them,
         // and the hooks that can be switched carry their switch on the timeline.

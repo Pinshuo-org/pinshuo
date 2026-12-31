@@ -284,13 +284,16 @@ Window {
         var on = win.stageById(nd.stage);
         return { title: nd.name, line: "在「" + (on ? on.name : "") + "」阶段 · " + (nd.side === "frontend" ? "前端" : "Gateway") + " · " + (nd.kind === "tap" ? "旁路，只旁观，不改文字" : "在主线上，会处理文字"), summary: nd.summary, outcomes: [], skipTo: [] };
     }
+    // A master switch that is not on makes what depends on it void (`requires` names it).
+    function masterOff(key) { return !!key && backend.values[key] !== "on"; }
+    function gated(entry) { return !!entry && !!entry.requires && win.masterOff(entry.requires.key); }
     function toggleOn(t) {
-        if (!t) return false;
+        if (!t || win.masterOff(t.requires)) return false;
         var v = backend.values[t.key];
         return v !== undefined && v !== t.off;
     }
     function toggleFlip(t) {
-        if (!t) return;
+        if (!t || win.masterOff(t.requires)) return;
         if (win.toggleOn(t)) { backend.setValue(t.key, t.off); return; }
         var on = "on";
         if (t.onFrom) on = String(backend.values[t.onFrom] || "").split(",")[0] || "zh-en";   // the direction list's first item
@@ -940,13 +943,15 @@ Window {
                                         // the switch of a hook, where the hook sits on the timeline
                                         Item {
                                             id: tTrack
+                                            readonly property bool voided: !!nd.toggle && win.masterOff(nd.toggle.requires)
                                             visible: !!nd.toggle
                                             x: nd.width - 12 - width
                                             y: nd.centerY - height / 2
                                             width: 36
                                             height: 20
-                                            opacity: nd.resourceMissing && !nd.on ? 0.45 : 1
-                                            activeFocusOnTab: true
+                                            opacity: tTrack.voided || (nd.resourceMissing && !nd.on) ? 0.45 : 1
+                                            enabled: !tTrack.voided
+                                            activeFocusOnTab: !tTrack.voided
                                             Accessible.role: Accessible.CheckBox
                                             Accessible.name: nd.label + "开关" + (nd.resourceMissing ? "（底层未配置）" : "")
                                             Accessible.checked: nd.on
@@ -1239,7 +1244,20 @@ Window {
                                                 height: 1
                                                 color: win.line
                                             }
+                                            // said once, above the first of the rows a switched-off master voids
+                                            Text {
+                                                visible: win.gated(rowBox.modelData) && !(rowBox.index > 0 && win.gated(group.modelData.entries[rowBox.index - 1]))
+                                                x: 18
+                                                width: rowBox.width - 36
+                                                topPadding: 10
+                                                text: visible ? "「" + rowBox.modelData.requires.label + "」已关闭，下面的设置不生效，打开后才能修改。" : ""
+                                                color: win.mute
+                                                font.pixelSize: 12
+                                                wrapMode: Text.Wrap
+                                            }
                                             Loader {
+                                                enabled: !win.gated(rowBox.modelData)
+                                                opacity: enabled ? 1 : 0.45
                                                 property var entryData: rowBox.modelData
                                                 width: rowBox.width
                                                 height: item ? item.implicitHeight : 0
