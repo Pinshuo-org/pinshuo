@@ -101,6 +101,7 @@ When the frontend receives a **double-click** on the record key, it does not rec
 - On success the result is pushed via `SessionEvents` and is still a `SpeechChoice`: `choice_id` is larger than all before, `highlight` is on the item used last time, and `countdown_ms` and `countdown_total_ms` are 0. If there is an ongoing voice segment (started by the first click of the double-click), the Gateway first ends it and pushes `ENDED`, so `ENDED` always comes before this `SpeechChoice`.
 - Afterwards it works like the choice card: `MOVE` and `CONFIRM` in `SpeechChoose` carry the new `choice_id`; `CONFIRM` pushes `SpeechFinal` and then `ENDED`; Esc uses `SpeechCancel`. The frontend only commits the selected text, and **does not delete** text that the previous choice already committed.
 - Not counted in the selection rate record (the first choice of the same voice segment may already have been recorded).
+- When the last confirmation was a sentence put together from several items (decision 0088), `SpeechChoice.composed` carries it; Enter commits it unless the highlight is moved.
 - Errors: `NO_PREVIOUS_CHOICE` (nothing to open; the frontend treats it as a normal press); `PINYIN_COMPOSING`; `INVALID_REQUEST` (no event stream open); `UNKNOWN_SESSION`. On error, the ongoing voice segment is unaffected.
 
 ## Backend status and status watch (`BackendStatus`, `WatchStatus`)
