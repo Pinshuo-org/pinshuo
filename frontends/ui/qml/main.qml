@@ -2524,6 +2524,7 @@ Window {
             family: root.pal.family
             textPx: root.laneTxtPx
             ink: root.ink; paper: root.paper; mute: root.vmute; good: root.good; warn: root.warn
+            onTicked: ui.forkTick()
             onComposed: (text) => ui.choiceCompose(text, forkView.flag("suffix"), forkView.flag("translate"))
             onCommitted: (text) => ui.choicePickText(root.clampHl(root.choiceData.highlight), text, forkView.flag("suffix"), forkView.flag("translate"))
         }
@@ -3001,7 +3002,18 @@ Window {
                 width: cancelRow.implicitWidth + 20
                 height: 28
                 radius: 8
-                color: Qt.rgba(1, 1, 1, 0.05)
+                color: Qt.rgba(1, 1, 1, cancelMa.containsMouse ? 0.14 : 0.05)
+                objectName: "choiceCancel"
+                Accessible.role: Accessible.Button
+                Accessible.name: "都不使用"
+                Accessible.onPressAction: ui.choiceCancel()
+                MouseArea {
+                    id: cancelMa
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: ui.choiceCancel()
+                }
                 Row {
                     id: cancelRow
                     anchors.centerIn: parent
@@ -3018,6 +3030,7 @@ Window {
         }
 
         Rectangle {   // Fork view: commit the sentence as it reads now
+            id: forkCommitBtn
             objectName: "forkCommit"
             visible: root.forkOn
             x: root.cardPad + cancelBtn.x - width - 8
@@ -3033,6 +3046,29 @@ Window {
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 onClicked: ui.choicePickText(root.clampHl(root.choiceData.highlight), forkView.sentence, forkView.flag("suffix"), forkView.flag("translate"))
+            }
+        }
+
+        Rectangle {   // Fork view: commit what most engines read at every fork
+            objectName: "forkRecommend"
+            visible: root.forkOn
+            x: root.cardPad + cancelBtn.x - width - 8 - forkCommitBtn.width - 8
+            y: forkCommitBtn.y
+            width: recommendLbl.implicitWidth + 22; height: 28; radius: 8
+            color: Qt.rgba(1, 1, 1, recommendMa.containsMouse ? 0.14 : 0.05)
+            border.width: 1
+            border.color: root.good
+            Accessible.role: Accessible.Button
+            Accessible.name: "推荐路线上屏"
+            Accessible.onPressAction: recommendMa.commit()
+            Text { id: recommendLbl; anchors.centerIn: parent; text: "推荐路线"; color: root.good; font.family: root.pal.family; font.pixelSize: 12; font.weight: Font.Bold }
+            MouseArea {
+                id: recommendMa
+                function commit() { ui.choicePickText(root.clampHl(root.choiceData.highlight), forkView.recommended, forkView.flag("suffix"), forkView.flag("translate")) }
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: commit()
             }
         }
 

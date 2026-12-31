@@ -13,6 +13,9 @@
 //!   The timbre and volume come from `voice-sound-style` and `voice-sound-volume` (written by the settings panel) and are reread before each playback, so a change takes effect at once.
 //! - Preview (clicking a timbre or volume in the settings panel): `Preview` plays the start tone at the chosen volume, pauses briefly, then plays the done tone; it ignores the switches, and a new preview interrupts the old one.
 //!
+//! - Fork tick: a very short tone each time the pointer moves onto another reading in the fork view. `voice-sound-fork` picks its timbre or `off`
+//!   (default `tick`); it follows the volume level at [`FORK_GAIN`], and `PINSHUO_VOICE_SOUND` set to `off`, `start` or `done` silences it too.
+//!
 //! Why the helper process plays it: the moment a Scene arrives is the moment the sound should play, so the frontend does not need one more message. The cost is that there is no sound when the helper process is unavailable
 //! (the voice panel is not there either). This trade-off is recorded as S8 in `docs/ui-parity-taijie.md`.
 
@@ -113,6 +116,30 @@ const STYLES: [(&str, &str, &[Part], &[Part]); 9] = [
     ),
 ];
 
+/// Fork tick: (name, display name, tone). The order is the order in the settings panel, where `off` follows.
+const FORK_STYLES: [(&str, &str, &[Part]); 5] = [
+    ("tick", "轻点", &[click(2200.0, 0.03, 0.006, 0.5, 5)]),
+    ("woodblock", "木鱼", &[click(900.0, 0.045, 0.010, 0.3, 6)]),
+    ("drop", "水滴", &[tone(1175.0, 0.05, 0.015, SOFT)]),
+    ("marimba", "马林巴", &[tone(988.0, 0.05, 0.020, MARIMBA)]),
+    ("bubble", "气泡", &[sweep(700.0, 1400.0, 0.04, 0.02)]),
+];
+pub const DEFAULT_FORK_STYLE: &str = "tick";
+pub const FORK_OFF: &str = "off";
+/// The tick repeats during a sweep, so it is quieter than the start and done tones.
+const FORK_GAIN: f64 = 0.6;
+/// Ticks closer together than this are dropped, so a fast sweep does not pile up players.
+const FORK_MIN_GAP: std::time::Duration = std::time::Duration::from_millis(45);
+
+/// The values of `voice-sound-fork`: (name, display name), `off` last.
+pub fn fork_styles() -> impl Iterator<Item = (&'static str, &'static str)> {
+    FORK_STYLES.iter().map(|(name, label, _)| (*name, *label)).chain([(FORK_OFF, "关闭")])
+}
+
+fn fork_recipe(style: &str) -> Option<&'static [Part]> {
+    FORK_STYLES.iter().find(|(name, ..)| *name == style).map(|(_, _, parts)| *parts)
+}
+
 /// All timbres: (name, display name).
 pub fn styles() -> impl Iterator<Item = (&'static str, &'static str)> {
     STYLES.iter().map(|(name, label, _, _)| (*name, *label))
@@ -182,7 +209,11 @@ fn part_samples(part: &Part) -> Vec<f64> {
 
 /// 16-bit mono samples, the loudest one equal to `volume` times full scale. If `style` is unrecognized, the default timbre is used.
 pub fn samples(kind: Kind, style: &str, volume: f64) -> Vec<i16> {
-    let parts = recipe(style, kind).or_else(|| recipe(DEFAULT_STYLE, kind)).expect("default timbre must exist");
+    scaled(recipe(style, kind).or_else(|| recipe(DEFAULT_STYLE, kind)).expect("default timbre must exist"), volume)
+}
+
+/// The parts in sequence, scaled so the loudest sample equals `volume` times full scale.
+fn scaled(parts: &[Part], volume: f64) -> Vec<i16> {
     let raw: Vec<f64> = parts.iter().flat_map(part_samples).collect();
     let peak = raw.iter().fold(0.0f64, |m, x| m.max(x.abs()));
     if peak == 0.0 {
@@ -193,8 +224,7 @@ pub fn samples(kind: Kind, style: &str, volume: f64) -> Vec<i16> {
 }
 
 /// Checksum of the recipe (FNV-1a): if the recipe changes, the file name changes, so an old cached file is never used by mistake.
-fn recipe_tag(kind: Kind, style: &str) -> String {
-    let parts = recipe(style, kind).unwrap_or(&[]);
+fn recipe_tag(parts: &[Part]) -> String {
     let mut hash: u32 = 0x811c_9dc5;
     for b in format!("{parts:?}").bytes() {
         hash = (hash ^ b as u32).wrapping_mul(0x0100_0193);
@@ -285,11 +315,15 @@ fn cache_dir_xdg() -> Option<PathBuf> {
 /// The WAV file in the cache: synthesized and written if missing (a temp file first, then renamed). The file name carries the timbre, recipe checksum and volume.
 fn wav_file(dir: &Path, kind: Kind, style: &str, volume: f64) -> std::io::Result<PathBuf> {
     let style = if recipe(style, kind).is_some() { style } else { DEFAULT_STYLE };
-    let path = dir.join(format!("{}-{}-{}-v{}.wav", kind.name(), style, recipe_tag(kind, style), (volume * 100.0).round() as u32));
+    cached_wav(dir, kind.name(), style, recipe(style, kind).unwrap_or(&[]), volume)
+}
+
+fn cached_wav(dir: &Path, name: &str, style: &str, parts: &[Part], volume: f64) -> std::io::Result<PathBuf> {
+    let path = dir.join(format!("{name}-{style}-{}-v{}.wav", recipe_tag(parts), (volume * 100.0).round() as u32));
     if !path.exists() {
         std::fs::create_dir_all(dir)?;
-        let tmp = dir.join(format!("{}.{}.tmp", kind.name(), std::process::id()));
-        std::fs::write(&tmp, wav_bytes(&samples(kind, style, volume)))?;
+        let tmp = dir.join(format!("{name}.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, wav_bytes(&scaled(parts, volume)))?;
         std::fs::rename(&tmp, &path)?;
     }
     Ok(path)
@@ -314,16 +348,18 @@ pub struct Player {
     config: Option<PathBuf>,
     cache: Option<PathBuf>,
     which: Which,
+    /// When the last fork tick was played.
+    ticked: Mutex<Option<std::time::Instant>>,
 }
 
 impl Player {
     pub fn from_env() -> Player {
-        Player { setting: std::env::var("PINSHUO_VOICE_SOUND").ok(), config: crate::settings::config_dir(), cache: cache_dir(), which: Arc::new(find_in_path) }
+        Player { setting: std::env::var("PINSHUO_VOICE_SOUND").ok(), config: crate::settings::config_dir(), cache: cache_dir(), which: Arc::new(find_in_path), ticked: Mutex::new(None) }
     }
 
     #[cfg(test)]
     pub fn with(setting: Option<&str>, cache: PathBuf, which: impl Fn(&str) -> Option<PathBuf> + Send + Sync + 'static) -> Player {
-        Player { setting: setting.map(str::to_owned), config: None, cache: Some(cache), which: Arc::new(which) }
+        Player { setting: setting.map(str::to_owned), config: None, cache: Some(cache), which: Arc::new(which), ticked: Mutex::new(None) }
     }
 
     #[cfg(test)]
@@ -348,7 +384,32 @@ impl Player {
         let (style, volume) = self.style_and_volume();
         let Some(dir) = self.cache.clone() else { return };
         let Ok(wav) = wav_file(&dir, kind, &style, volume) else { return };
-        let Some(argv) = player_argv(&wav, &*self.which) else { return };
+        self.start(&wav);
+    }
+
+    /// The fork tick, unless it is off or the last one was just now.
+    pub fn tick(&self) {
+        if matches!(self.setting.as_deref().map(str::trim), Some("off" | "start" | "done")) {
+            return;
+        }
+        let names: Vec<&str> = fork_styles().map(|(n, _)| n).collect();
+        let style = crate::settings::choice_word(self.config.as_deref(), "voice-sound-fork", &names, DEFAULT_FORK_STYLE);
+        let Some(parts) = fork_recipe(&style) else { return };
+        {
+            let mut last = self.ticked.lock().unwrap_or_else(|e| e.into_inner());
+            if last.is_some_and(|at| at.elapsed() < FORK_MIN_GAP) {
+                return;
+            }
+            *last = Some(std::time::Instant::now());
+        }
+        let (_, volume) = self.style_and_volume();
+        let Some(dir) = self.cache.clone() else { return };
+        let Ok(wav) = cached_wav(&dir, "fork", &style, parts, volume * FORK_GAIN) else { return };
+        self.start(&wav);
+    }
+
+    fn start(&self, wav: &Path) {
+        let Some(argv) = player_argv(wav, &*self.which) else { return };
         if let Some(mut child) = spawn_player(&argv) {
             // Do not wait for it: a separate thread reaps it, so no zombie process is left behind.
             std::thread::spawn(move || {
@@ -372,6 +433,18 @@ pub struct Preview {
 }
 
 impl Preview {
+    /// One fork tick in the given timbre and volume level; silent for `off`.
+    pub fn tick(&self, style: &str, volume: &str) {
+        let (Some(dir), Some(parts)) = (self.cache.clone(), fork_recipe(style)) else { return };
+        let Ok(wav) = cached_wav(&dir, "fork", style, parts, volume_level(volume).unwrap_or(VOLUME) * FORK_GAIN) else { return };
+        let Some(argv) = player_argv(&wav, &*self.which) else { return };
+        if let Some(mut child) = spawn_player(&argv) {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+    }
+
     /// Runs the preview on another thread and returns at once. `style` and `volume` fall back to the defaults if unrecognized.
     pub fn play(&self, style: &str, volume: &str) {
         let Some(dir) = self.cache.clone() else { return };
@@ -445,6 +518,17 @@ mod tests {
             assert!(seen.insert(samples(Kind::Start, name, VOLUME)), "{name}'s start tone matches another timbre");
         }
         assert_eq!(samples(Kind::Done, "no-such-style", VOLUME), samples(Kind::Done, DEFAULT_STYLE, VOLUME));
+    }
+
+    #[test]
+    fn fork_ticks_are_very_short_and_distinct() {
+        let mut seen = std::collections::HashSet::new();
+        for (name, _) in fork_styles().filter(|(n, _)| *n != FORK_OFF) {
+            let s = scaled(fork_recipe(name).expect("every name but off has a tone"), VOLUME);
+            assert!(s.len() as f64 / SAMPLE_RATE as f64 <= 0.06, "{name}");
+            assert!(seen.insert(s), "{name} matches another tick");
+        }
+        assert!(fork_recipe(DEFAULT_FORK_STYLE).is_some() && fork_recipe(FORK_OFF).is_none());
     }
 
     #[test]

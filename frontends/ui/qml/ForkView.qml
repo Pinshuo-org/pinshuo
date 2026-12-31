@@ -31,6 +31,14 @@ Item {
     readonly property bool calm: motion <= 0
     function dur(ms) { return calm ? 0 : Math.round(ms * motion) }
     signal composed(string text)              // The sentence after a pick made with the mouse
+    signal ticked()                           // The pointer moved onto another reading of a fork
+    property string underReading: ""          // The reading last under the pointer, so resting on one ticks once
+    function feel(n) {
+        var key = n ? n.fork + ":" + n.readingIndex : ""
+        if (key === underReading) return
+        underReading = key
+        if (n && interactive) view.ticked()
+    }
     signal committed(string text)             // The button at the end of the chain was clicked, or a sweep was let go on it
     // Switches after the end button (decision 0090): [{ kind, on }]. Each is a column of two, the default on the chain's row. `set` holds what the user chose
     // (null: untouched). Letting go on the first button takes the defaults, and sweeping back past a column forgets what was chosen there.
@@ -128,12 +136,22 @@ Item {
     property var touched: []                  // Whether each fork was picked by the user
     property string seenForks: ""
     property int seenHighlight: -1
-    readonly property string sentence: {
-        if (stray) return stray
+    readonly property string sentence: stray ? stray : sentenceOf(picks)
+    // The recommended route: at every fork the reading most engines give. A tie goes to the one committed by default, else the first listed.
+    readonly property string recommended: {
+        var auto = choice ? choice.autoIndex : -1
+        return sentenceOf(forks.map(function (f) {
+            var best = auto >= 0 && auto < f.of.length ? f.of[auto] : 0
+            for (var i = 0; i < f.r.length; ++i) if (f.r[i].names.length > f.r[best].names.length) best = i
+            return best
+        }))
+    }
+    // The sentence with reading `at[n]` taken at the n-th fork
+    function sentenceOf(at) {
         var p = (choice && choice.forks) || [], out = "", f = 0
         for (var i = 0; i < p.length; ++i) {
             var next = p[i]
-            if (typeof next !== "string") { next = next.r[picks[f] < next.r.length ? picks[f] : 0].t; ++f }
+            if (typeof next !== "string") { next = next.r[at[f] < next.r.length ? at[f] : 0].t; ++f }
             // Two English words must not run together when a reading is put where the base text had nothing.
             if (/[A-Za-z0-9]$/.test(out) && /^[A-Za-z0-9]/.test(next)) out += " "
             out += next
@@ -712,6 +730,7 @@ Item {
         // What a sweep does at (x, y): picks a reading or sets a switch, and forgets the switches it has gone back past
         function touch(x, y, offscreen) {
             var n = view.nodeAt(x, y, offscreen)
+            view.feel(n)
             if (n) view.pick(n.fork, n.readingIndex)
             if (view.options.length === 0) return
             if (onFirst(x, y)) { view.forget(-1); return }
@@ -756,13 +775,14 @@ Item {
             var f = view.forkAt(e.x, e.y)
             if (f >= 0) { view.hold(); view.follow = false; view.show(f); return }
             var n = view.nodeAt(e.x, e.y)
+            view.feel(n)
             sweeping = view.interactive && (n !== null || view.optionAt(e.x, e.y) !== null)
             if (!sweeping) return
             touch(e.x, e.y)
             view.composed(view.sentence)          // At once, so the countdown stops while the sweep goes on
         }
         onEntered: if (!pressed) lastX = mouseX
-        onExited: { view.hoverLink = -1; if (!pressed) lastX = -1 }
+        onExited: { view.hoverLink = -1; if (!pressed) { lastX = -1; view.underReading = "" } }
         onPositionChanged: (e) => {
             var fromX = lastX < 0 ? e.x : lastX, fromY = lastX < 0 ? e.y : lastY, fromCam = view.camX
             lastX = e.x; lastY = e.y
@@ -771,7 +791,7 @@ Item {
             var word = under ? -1 : view.forkAt(e.x, e.y)
             view.hoverLink = under ? view.forks[under.fork].link : word >= 0 ? view.forks[word].link : -1
             if (Math.abs(e.x - pressX) > 12) dragged = true
-            if (!sweeping) return
+            if (!sweeping) { view.feel(under); return }
             // Sample along the movement so a fast sweep cannot jump over a fork
             var dx = e.x + view.camX - fromX - fromCam, dy = e.y - fromY      // Measured on the track, so a column the camera carried past counts too
             var steps = Math.ceil(Math.hypot(dx, dy) / 6)

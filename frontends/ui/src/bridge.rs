@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use cxx_qt::{CxxQtThread, Threading};
 use cxx_qt_lib::QString;
 use pinshuo_proto::ui::ui_service_server::UiServiceServer;
-use pinshuo_proto::ui::{helper_message, Appearance, ChoiceComposed, ChoicePicked, ColorScheme, DisplayFailure, DisplayState, HelperFeatures, HelperMessage, LanePicked, Placement, Scene};
+use pinshuo_proto::ui::{helper_message, Appearance, CancelRequested, ChoiceComposed,ChoicePicked, ColorScheme, DisplayFailure, DisplayState, HelperFeatures, HelperMessage, LanePicked, Placement, Scene};
 
 use crate::locator::{self, Located};
 use crate::overlay;
@@ -123,6 +123,11 @@ pub mod qobject {
         #[cxx_name = "choicePick"]
         fn choice_pick(self: &UiBridge, index: i32);
 
+        /// "None of them" on the choice card: the same as Esc (CancelRequested; the frontend turns it into SpeechCancel).
+        #[qinvokable]
+        #[cxx_name = "choiceCancel"]
+        fn choice_cancel(self: &UiBridge);
+
         /// "Commit" in the fork view: the sentence put together, over item `index` (the highlighted one).
         #[qinvokable]
         #[cxx_name = "choicePickText"]
@@ -132,6 +137,11 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "choiceCompose"]
         fn choice_compose(self: &UiBridge, text: QString, suffix: i32, translate: i32);
+
+        /// The pointer moved onto another reading in the fork view: the tick sound, if it is on.
+        #[qinvokable]
+        #[cxx_name = "forkTick"]
+        fn fork_tick(self: &UiBridge);
 
         /// While recognition is still running, a mouse click on lane `index` in the comparison panel: sent back to the frontend through the interface protocol (LanePicked); the frontend uses that lane's current text right away.
         #[qinvokable]
@@ -278,6 +288,12 @@ impl qobject::UiBridge {
         self.choice_pick_text(index, QString::default(), -1, -1);
     }
 
+    pub fn choice_cancel(&self) {
+        if let Some(outbox) = OUTBOX.get() {
+            outbox.send(HelperMessage { message: Some(helper_message::Message::CancelRequested(CancelRequested {})) });
+        }
+    }
+
     pub fn choice_compose(&self, text: QString, suffix: i32, translate: i32) {
         if let Some(outbox) = OUTBOX.get() {
             outbox.send(HelperMessage {
@@ -293,6 +309,11 @@ impl qobject::UiBridge {
                 message: Some(helper_message::Message::ChoicePicked(ChoicePicked { scene_seq: PICK_SEQ.load(Ordering::SeqCst), index, text: text.to_string(), suffix: switched(suffix), translate: switched(translate) })),
             });
         }
+    }
+
+    pub fn fork_tick(&self) {
+        static TICKER: OnceLock<sound::Player> = OnceLock::new();
+        TICKER.get_or_init(sound::Player::from_env).tick();
     }
 
     pub fn lane_pick(&self, index: i32) {
