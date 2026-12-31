@@ -158,6 +158,19 @@ message VoiceChoice {
   uint32 auto_index = 5;
   uint32 differences = 6;
   repeated CommitOption options = 7; // switches offered after the commit button (decision 0090), in the order shown
+  // The sentence Enter commits when it is none of the items (decision 0088); the fork view shows its readings as picked.
+  string composed = 8;
+  // The last key meant for the forks (arrow keys). `fork_key_seq` goes up by one per press, so each is applied once; 0 means none yet.
+  uint32 fork_key_seq = 9;
+  ForkKey fork_key = 10;
+}
+
+enum ForkKey {
+  FORK_KEY_UNSPECIFIED = 0;
+  FORK_KEY_LEFT = 1;  // to the fork before
+  FORK_KEY_RIGHT = 2; // to the fork after
+  FORK_KEY_UP = 3;    // the reading above the picked one
+  FORK_KEY_DOWN = 4;  // the reading below
 }
 
 enum CommitOptionKind {
@@ -275,6 +288,7 @@ message HelperMessage {
     ChoicePicked choice_picked = 6;    // the mouse picked an item in the choice card
     LanePicked lane_picked = 8;        // while recognition is still running, the mouse picked a lane in the comparison panel
     ChoiceComposed choice_composed = 10; // the user is putting a sentence together on the choice card (not yet confirmed)
+    ChoiceForks choice_forks = 11;       // the choice card started or stopped showing its forks
   }
 }
 
@@ -357,6 +371,12 @@ message ChoicePicked {
   string text = 3; // a sentence put together from several items (decision 0088); empty for "item `index` as it is"
   optional bool suffix = 4;    // the user's choice for a `CommitOption` (decision 0090); absent keeps the default
   optional bool translate = 5;
+}
+
+// Whether the choice card shows forks (decision 0088). While it does, the frontend sends arrow keys as `VoiceChoice.fork_key`; otherwise they move the highlight.
+message ChoiceForks {
+  uint64 scene_seq = 1;
+  bool shown = 2;
 }
 
 // The user picked readings at the forks of the choice card but has not confirmed (decision 0088). The frontend stops the countdown and, if the user then confirms with the

@@ -695,6 +695,8 @@ message SpeechChoice {
   // `can_translate`: the Gateway would translate a confirmed text now, so a card may offer it.
   string translate = 9;
   bool can_translate = 10;
+  // Set on a reopened card (decision 0030) when the last confirmation was a sentence put together from several items (decision 0088): that sentence.
+  string composed = 11;
 }
 
 enum ChooseAction {
