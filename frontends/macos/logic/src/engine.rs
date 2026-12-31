@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use pinshuo_frontend_core::ascii_mode;
 use pinshuo_frontend_core::card_view::CardView;
 use pinshuo_frontend_core::client::Client;
 use pinshuo_frontend_core::host::{MainPoster, TimerHandle, UiHost};
@@ -38,6 +39,8 @@ pub trait Surface {
     fn insert_text(&self, text: &str);
     fn show_candidates(&self, list: &CandidateList);
     fn hide_candidates(&self);
+    /// Tells the user that the Shift tap switched to English (`ascii`) or back to Chinese mode. `timer` hides it again.
+    fn show_mode(&self, _ascii: bool, _timer: &dyn UiHost) {}
     /// Takes the Esc key away from every application (`Some`) or gives it back (`None`); see [`VoiceHost::hold_escape`].
     fn hold_escape(&self, _on_press: Option<Box<dyn Fn()>>) {}
     /// Where the composition is on screen, in global coordinates with the origin at the top left of the primary screen; the UI helper puts the candidate card there.
@@ -251,6 +254,7 @@ impl Engine {
 
     /// `handleEvent:client:` for a key-down. Returns whether it was consumed; `false` hands the key to the application.
     pub fn key_down(&self, key: &MacKey) -> bool {
+        self.pinyin.modifier_tap(0, false, false); // a key typed while Shift is down: not a tap
         // A key typed while the voice key is held makes it an ordinary modifier chord: drop the recording and let the key through.
         if self.talking.replace(false) {
             self.voice.cancel();
@@ -277,6 +281,21 @@ impl Engine {
         match route(key) {
             Route::Pinyin(sym) => self.pinyin.key(sym),
             Route::App => false,
+        }
+    }
+
+    /// A `flagsChanged` event of any modifier: a lone Shift tap switches between Chinese and English mode.
+    pub fn modifiers_changed(&self, key_code: u16, event_flags: u64) {
+        let sym = match key_code {
+            key_code::SHIFT_L => ascii_mode::SHIFT_L,
+            key_code::SHIFT_R => ascii_mode::SHIFT_R,
+            _ => 0,
+        };
+        let other = event_flags & (flags::CONTROL | flags::OPTION | flags::COMMAND) != 0;
+        let was_ascii = ascii_mode::is_ascii();
+        self.pinyin.modifier_tap(sym, event_flags & flags::SHIFT == 0, other);
+        if ascii_mode::is_ascii() != was_ascii {
+            self.host.surface.show_mode(!was_ascii, &*self.host);
         }
     }
 

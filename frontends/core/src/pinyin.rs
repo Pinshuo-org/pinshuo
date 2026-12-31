@@ -16,6 +16,7 @@ use pinshuo_proto::client::pinyin_event::Event as PinyinEventKind;
 use pinshuo_proto::client::{ClientErrorCode, InputFieldKind, PinyinEvent, PinyinOutcome};
 use pinshuo_symbols::{is_symbol_keysym, QuoteState, SymbolMode};
 
+use crate::ascii_mode;
 use crate::client::{candidate_page_view, PinyinEventStream};
 use crate::commit_ledger::{commit_text, records_in, CommitKind, TailCheck};
 use std::time::Duration;
@@ -305,6 +306,19 @@ impl PinyinController {
         self.inner.key(keysym)
     }
 
+    /// The adapter calls this with every key event, presses and releases, before it filters any out. A lone Shift tap switches between Chinese and English mode
+    /// (see [`crate::ascii_mode`]); letters being composed are committed as typed first. Shift itself is never consumed. `other_modifiers`: Ctrl, Alt or Super is held.
+    pub fn modifier_tap(&self, keysym: u32, release: bool, other_modifiers: bool) {
+        if !ascii_mode::tapped(keysym, release, other_modifiers) || self.inner.session.voice_active() {
+            return;
+        }
+        if !ascii_mode::is_ascii() && self.composing() {
+            self.inner.send_key(VK_RETURN);
+        }
+        ascii_mode::toggle();
+        self.inner.host.log_info(if ascii_mode::is_ascii() { "pinshuo: English mode" } else { "pinshuo: Chinese mode" });
+    }
+
     /// Mouse click on row `row` of the candidate window (index within the page); same as pressing the digit key.
     pub fn pick_row(&self, row: i32) {
         self.inner.pick_row(row);
@@ -327,6 +341,7 @@ impl PinyinController {
 
     /// Focus lost, or input method switched: `PinyinReset` (if composing) and release the session, clearing the composition. The next input reopens it.
     pub fn release(&self) {
+        ascii_mode::reset_tap();
         self.inner.release_session();
         self.inner.drop_composition();
     }
@@ -501,6 +516,13 @@ impl Inner {
             self.host.log_info(&format!("pinshuo: utterance lifecycle: Committed -> {outcome:?}"));
         }
         if self.session.voice_active() {
+            return false;
+        }
+        // English mode: nothing is converted or composed.
+        if !self.is_composing() && ascii_mode::is_ascii() {
+            if let Some(card) = &self.card {
+                card.end_run();
+            }
             return false;
         }
         // Picture prefix trigger (ADR 0067): when idle and allowed, send the configured prefix to the Gateway before symbol conversion.

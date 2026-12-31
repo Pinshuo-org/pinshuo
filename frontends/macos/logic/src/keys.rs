@@ -32,6 +32,8 @@ pub mod key_code {
     pub const SPACE: u16 = 0x31;
     pub const DELETE: u16 = 0x33; // Backspace
     pub const ESCAPE: u16 = 0x35;
+    pub const SHIFT_L: u16 = 0x38;
+    pub const SHIFT_R: u16 = 0x3C;
     pub const KEYPAD_ENTER: u16 = 0x4C;
     pub const HOME: u16 = 0x73;
     pub const PAGE_UP: u16 = 0x74;

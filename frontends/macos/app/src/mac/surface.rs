@@ -9,6 +9,7 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::NSScreen;
 use objc2_foundation::{NSArray, NSNotFound, NSRange, NSRect, NSString};
 use objc2_input_method_kit::{kIMKLocateCandidatesBelowHint, IMKCandidates};
+use pinshuo_frontend_core::host::UiHost;
 use pinshuo_frontend_core::types::CaretRect;
 use pinshuo_macos_logic::engine::Surface;
 use pinshuo_macos_logic::marked::CandidateList;
@@ -48,6 +49,16 @@ impl ClientSurface {
         unsafe { Retained::cast_unchecked(array) }
     }
 
+    /// The line the caret is on, in Cocoa screen coordinates.
+    fn caret_line(&self) -> Option<NSRect> {
+        let mut line = NSRect::ZERO;
+        // SAFETY: IMKTextInput's `attributesForCharacterIndex:lineHeightRectangle:` writes the NSRect; the returned dictionary is not used.
+        unsafe {
+            let _: Option<Retained<AnyObject>> = msg_send![&*self.client, attributesForCharacterIndex: 0usize, lineHeightRectangle: &mut line];
+        }
+        (line.size.height > 0.0).then_some(line)
+    }
+
     fn set_marked(&self, text: &str, caret_utf16: usize) {
         let text = NSString::from_str(text);
         // SAFETY: IMKTextInput's `setMarkedText:selectionRange:replacementRange:` takes an NSString or NSAttributedString and two NSRange.
@@ -62,15 +73,12 @@ impl Surface for ClientSurface {
         super::escape::hold(on_press);
     }
 
+    fn show_mode(&self, ascii: bool, timer: &dyn UiHost) {
+        super::mode_badge::show(self.caret_line(), ascii, |delay, hide| timer.start_timer(delay, hide));
+    }
+
     fn caret_rect(&self) -> Option<CaretRect> {
-        let mut line = NSRect::ZERO;
-        // SAFETY: IMKTextInput's `attributesForCharacterIndex:lineHeightRectangle:` writes the NSRect; the returned dictionary is not used.
-        unsafe {
-            let _: Option<Retained<AnyObject>> = msg_send![&*self.client, attributesForCharacterIndex: 0usize, lineHeightRectangle: &mut line];
-        }
-        if line.size.height <= 0.0 {
-            return None;
-        }
+        let line = self.caret_line()?;
         // Cocoa's screen origin is the bottom left of the primary screen; the helper wants the top left.
         let screens = NSScreen::screens(MainThreadMarker::new()?);
         let primary = screens.firstObject()?.frame();

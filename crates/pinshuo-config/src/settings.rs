@@ -618,6 +618,16 @@ pub const SETTINGS: &[Setting] = &[
         summary: "Punctuation style: english (English punctuation) or chinese (Chinese punctuation)",
     },
     Setting {
+        key: "mode-switch-key",
+        env: None,
+        kind: Kind::Choice {
+            choices: &["shift", "off"],
+            default: "shift",
+            ignore_case: true,
+        },
+        summary: "Key that switches between Chinese and English mode when tapped on its own: shift, or off",
+    },
+    Setting {
         key: "candidate-ui",
         env: None,
         kind: Kind::Choice {

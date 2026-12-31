@@ -24,6 +24,7 @@ Generated from `pinshuo config list --json`; consistent with the table in `crate
 | `toolbar` | `on` | one of on, off | — | Floating toolbar (on, off) |
 | `symbol-width` | `half` | one of half, full | — | Width of symbols: half = half-width, full = full-width |
 | `punctuation` | `english` | one of english, chinese | — | Punctuation style: english = English punctuation, chinese = Chinese punctuation |
+| `mode-switch-key` | `shift` | one of shift, off | — | Key that switches between Chinese and English mode when tapped on its own: shift, or off |
 | `candidate-ui` | `custom` | one of custom, system | — | Pinyin candidate window: custom = Pinshuo's own candidate card; system = only the input method framework's own window |
 | `candidate-theme` | `system` | system, a built-in theme (dai, indigo, amber, rouge, moss), or the id of a custom theme file <id>.json in the themes folder of the config directory | — | Colour theme of the candidate card, the toolbar and the settings panel: system follows the OS, or a built-in or custom theme id (custom themes are <id>.json files in the themes folder of the config directory, picked up without a restart; decision 0073) |
 | `candidate-scheme` | `auto` | one of auto, light, dark | — | Light or dark candidate card: auto follows the system |

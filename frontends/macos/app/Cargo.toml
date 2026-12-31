@@ -17,7 +17,7 @@ pinshuo-frontend-core = { path = "../../core" }
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSAttributedString", "NSBundle", "NSDictionary", "NSGeometry", "NSObjCRuntime", "NSRange", "NSString", "NSURL", "NSValue"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSScreen"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "objc2-core-foundation", "NSColor", "NSControl", "NSEvent", "NSFont", "NSGraphics", "NSMenu", "NSMenuItem", "NSPanel", "NSResponder", "NSRunningApplication", "NSScreen", "NSText", "NSTextField", "NSView", "NSWindow"] }
 objc2-input-method-kit = "0.3"
 dispatch2 = "0.3"
 block2 = "0.6"

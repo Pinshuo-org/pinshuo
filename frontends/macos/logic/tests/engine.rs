@@ -257,3 +257,33 @@ fn a_key_typed_with_the_voice_key_held_cancels_the_recording_and_goes_to_the_app
     rig.engine.voice_key(false);
     assert_eq!(rig.gw.state().count("SpeechRelease"), 0);
 }
+
+#[test]
+fn a_shift_tap_switches_to_english_and_back() {
+    let r = rig(90);
+    r.gw.open_session.push(open_ok("s-1"));
+    r.gw.pinyin_key.push(key_ok(result(Out::Composing, "", "n", &N, 0, 1)));
+    r.gw.pinyin_key.push(key_ok(result(Out::Committed, "n", "", &[], 0, 2)));
+    let tap = || {
+        r.engine.modifiers_changed(key_code::SHIFT_L, flags::SHIFT);
+        r.engine.modifiers_changed(key_code::SHIFT_L, 0);
+    };
+
+    assert!(r.engine.key_down(&letter(ANSI_N, 'n')));
+    tap();
+    assert_eq!(*r.surface.inserted.borrow(), vec!["n".to_string()], "the letters are committed as typed");
+    assert!(!r.engine.composing());
+    assert!(!r.engine.key_down(&letter(ANSI_I, 'i')), "English mode: the application gets the key");
+
+    // Shift used to type a capital is not a tap.
+    r.engine.modifiers_changed(key_code::SHIFT_L, flags::SHIFT);
+    assert!(!r.engine.key_down(&MacKey::new(ANSI_N, "N", flags::SHIFT)));
+    r.engine.modifiers_changed(key_code::SHIFT_L, 0);
+    assert!(!r.engine.key_down(&letter(ANSI_I, 'i')));
+
+    r.gw.pinyin_key.push(key_ok(result(Out::Composing, "", "n", &N, 0, 3)));
+    tap();
+    assert!(r.engine.key_down(&letter(ANSI_N, 'n')), "back in Chinese mode");
+    let badges: Vec<String> = r.surface.calls.borrow().iter().filter(|c| c.starts_with("mode_")).cloned().collect();
+    assert_eq!(badges, ["mode_english", "mode_chinese"]);
+}

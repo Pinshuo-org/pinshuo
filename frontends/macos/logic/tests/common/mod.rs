@@ -47,6 +47,9 @@ impl Surface for RecordingSurface {
         *self.candidates.borrow_mut() = None;
         self.calls.borrow_mut().push("hide_candidates".into());
     }
+    fn show_mode(&self, ascii: bool, _timer: &dyn pinshuo_frontend_core::host::UiHost) {
+        self.calls.borrow_mut().push(if ascii { "mode_english" } else { "mode_chinese" }.into());
+    }
 }
 
 type Task = Box<dyn FnOnce() + Send>;

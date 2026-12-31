@@ -244,6 +244,9 @@ mod imp {
         fn process_key_event(&self, keyval: u32, _keycode: u32, state: u32) -> bool {
             let s = self.state();
             let release = state & ffi::IBUS_RELEASE_MASK != 0;
+            if let Some(pinyin) = &s.pinyin {
+                pinyin.modifier_tap(keyval, release, state & CHORD_MASK != 0);
+            }
             let (voice_key, held) = current_voice_key(s.voice.active());
             if s.voice.choice_active() {
                 let key = choice_key_from_keysym(keyval, state & ffi::IBUS_SHIFT_MASK != 0, state & CHORD_MASK != 0);

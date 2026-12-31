@@ -1,6 +1,6 @@
 //! `PinshuoInputController`: the `IMKInputController` subclass IMK creates for each client, holding that client's [`Engine`].
 //!
-//! Keys arrive through `handleEvent:client:`: key-downs for pinyin, and `flagsChanged` for the voice key, a modifier that is held to talk (decision 0085).
+//! Keys arrive through `handleEvent:client:`: key-downs for pinyin, and `flagsChanged` for the voice key, a modifier that is held to talk (decision 0085), and for the Shift tap that switches Chinese / English mode.
 //! Every entry point runs inside [`guard`], so a panic in Pinshuo hands the key back instead of aborting the server.
 
 use std::cell::RefCell;
@@ -82,6 +82,7 @@ define_class!(
                     if key_code == voice_key {
                         engine.voice_key(flags & down_flag != 0);
                     }
+                    engine.modifiers_changed(key_code, flags);
                     return false;
                 }
                 if event.r#type() != NSEventType::KeyDown {

@@ -68,6 +68,7 @@ impl Pinyin {
     /// everything else is routed to the controller. Shift-only symbols (`!`, `?`, `(`) also go to the controller: the full-width/half-width and Chinese punctuation conversion needs to see them.
     pub fn key(&self, sym: u32, raw_states: u32, is_release: bool) -> bool {
         image_paste::note_key(sym, raw_states, is_release);
+        self.controller.modifier_tap(sym, is_release, raw_states & (MOD_CTRL | MOD_ALT | MOD_SUPER) != 0);
         if self.image_trigger(sym, raw_states, is_release) {
             return true;
         }

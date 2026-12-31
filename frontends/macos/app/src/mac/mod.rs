@@ -3,6 +3,7 @@
 mod controller;
 mod escape;
 mod microphone;
+mod mode_badge;
 mod register;
 mod surface;
 

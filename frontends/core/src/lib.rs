@@ -17,9 +17,11 @@
 //! | `voice`、`voice_view` | `voice-controller.*`、`voice-view.*` |
 //! | `translate_direction` | (new, ADR 0066 step 5) the `voice-translate` setting read on every press, and the hint for a translation that did not happen |
 //! | `image_paste` | (new, ADR 0067 step 1) one picture to the system clipboard plus a "press Ctrl+V" notice; off unless `PINSHUO_IMAGE_TEST_FILE` is set |
+//! | `ascii_mode` | (new) Chinese / English mode, switched by a lone Shift tap |
 //! | `commit_ledger` | (new, ADR 0062) in-memory record of what was committed per input context; the commit helper every commit site uses |
 
 pub mod address;
+pub mod ascii_mode;
 pub mod candidate_ui;
 pub mod card_view;
 pub mod client;
