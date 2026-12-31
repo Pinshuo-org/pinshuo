@@ -110,6 +110,23 @@ def kind(readings, sound):
     return "other"
 
 
+def scorable(lanes, final, sound, stats):
+    """The forks worth scoring: (base, [(fork, readings, kind)]); a fork needs two readings and the confirmed one among them."""
+    base, spots = forks(lanes, final)
+    out = []
+    for spot in spots:
+        readings = list(spot["readings"])
+        if len(readings) < 2:
+            continue
+        group = kind(readings, sound)
+        stats["forks_" + group] += 1
+        if spot["truth"] not in spot["readings"]:
+            stats["truth_not_a_reading_" + group] += 1
+            continue
+        out.append((spot, readings, group))
+    return base, out
+
+
 def utterances(events_dirs, audio_dirs):
     """Human-confirmed speech events with differing lanes and audio on disk, oldest first, each once."""
     seen, out, counts = set(), [], collections.Counter()
@@ -274,17 +291,9 @@ def main(argv=None):
     acoustic, text = Acoustic(), TextModel(args.text_model)
     rows, stats = [], collections.Counter()
     for number, u in enumerate(found, 1):
-        base, spots = forks(u["lanes"], u["final"])
+        base, spots = scorable(u["lanes"], u["final"], sound, stats)
         sentences, pending = [], []
-        for spot in spots:
-            readings = list(spot["readings"])
-            if len(readings) < 2:
-                continue
-            group = kind(readings, sound)
-            stats["forks_" + group] += 1
-            if spot["truth"] not in spot["readings"]:
-                stats["truth_not_a_reading_" + group] += 1
-                continue
+        for spot, readings, group in spots:
             a, b = spot["span"]
             pending.append((spot, readings, group, len(sentences)))
             sentences += [join(base[:a] + reading + base[b:]) for reading in readings]

@@ -28,6 +28,8 @@ uv run fork_experiment.py --events-dir ~/.local/share/pinshuo/collector --audio-
 
 Both `--events-dir` and `--audio-dir` can be given more than once. `--limit N` scores only the newest N utterances.
 
+`fork_memory.py` takes the same directory options and runs after it. It tests two memories of earlier choices, each using only older utterances: what you confirmed before among the same readings, and how close the sound at a fork is to the cuts of the recording where you confirmed each reading. It writes `memory.json` in the same directory.
+
 ## Offline English speaking coach prototype
 
 `voice_coach.py` reviews clips you select, without reading the collector or changing what Pinshuo types. It uses local Qwen3-ASR in source-language mode. The report keeps the original-language transcript and replay together. English clips get pace, pauses, rough pitch span when measurable, and two suggestions for the next take. `--work` tailors the wording suggestions to a work setting. Chinese clips, detected Chinese–English mixtures, and unclear results don't get English feedback. Language detection can miss code-switching; check the transcript against the audio. This prototype doesn't grade pronunciation, grammar, professionalism, or proficiency.

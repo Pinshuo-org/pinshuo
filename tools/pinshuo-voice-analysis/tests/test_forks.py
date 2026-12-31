@@ -5,6 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fork_experiment import forks, join, kind, tokens  # noqa: E402
+from fork_memory import WordMemory, relative  # noqa: E402
 
 SOUNDS = {"他": "ta", "她": "ta", "服": "fu", "务": "wu", "物": "wu"}
 
@@ -36,6 +37,18 @@ class Forks(unittest.TestCase):
         self.assertEqual(kind([("3",), ("三",)], sound), "writing")
         self.assertEqual(kind([(), ("用",)], sound), "insert_delete")
         self.assertEqual(kind([("hegic",), ("黑", "客")], sound), "mixed_zh_en")
+
+    def test_word_memory_is_silent_until_it_has_seen_the_readings(self):
+        memory, readings = WordMemory(), [("务",), ("物",)]
+        self.assertEqual(memory.features(readings), [[0, 0], [0, 0]])
+        memory.add(readings, ("物",))
+        first, second = memory.features(readings)
+        self.assertLess(first[0], 0)
+        self.assertGreater(second[0], 0)
+
+    def test_similarity_needs_two_remembered_readings(self):
+        self.assertEqual(relative([0.9, None]), [0.0, 0.0])
+        self.assertEqual(relative([0.5, 0.25, None]), [0.125, -0.125, 0.0])
 
 
 if __name__ == "__main__":
