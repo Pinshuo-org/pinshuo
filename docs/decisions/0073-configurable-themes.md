@@ -42,7 +42,8 @@ Until now the five themes (黛青 `dai`, 靛蓝 `indigo`, 琥珀 `amber`, 胭脂
 - Changing a built-in theme's colours is a JSON edit; adding a built-in theme is a new file plus its id in `BUILTIN_IDS`.
 - When a selected custom theme is deleted, the card falls back to the system colours; the `candidate-theme` file keeps the id, so restoring the file restores the theme.
 - Snapshot tests and the shipped look are unchanged: they only use built-in themes.
-- Not done: themes that set more than three colours per variant, fonts, or the voice panel; importing Rime or other skins.
+- Not done: themes that set more than three colours per variant, or fonts; importing Rime or other skins.
+- Added 2026-12-31: the voice panel follows the same theme. It takes the surface, text, muted and accent colours; on a light variant it darkens the status and engine colours until they read on the surface (`legible` in `frontends/ui/qml/main.qml`).
 
 ## Tests
 

@@ -417,13 +417,16 @@ Window {
         for (var i = 0; i < 20 && s / (luminance(c) + 0.05) < 4.5; ++i) c = Qt.darker(c, 1.1)
         return c
     }
-    // JSON from the bridge, with the engine colors made legible
-    function parseThemed(s) {
-        return JSON.parse(s, function (key, v) {
-            if (key === "color") return "" + root.legible(v)
-            if (key === "colors") return v.map(function (c) { return "" + root.legible(c) })
-            return v
-        })
+    // JSON from the bridge, with the engine colors made legible (Qt's JSON.parse ignores a reviver, so walk the result)
+    function parseThemed(s) { return themed(JSON.parse(s)) }
+    function themed(v) {
+        if (v === null || typeof v !== "object") return v
+        for (var key in v) {
+            if (key === "color") v[key] = "" + legible(v[key])
+            else if (key === "colors") v[key] = v[key].map(function (c) { return "" + legible(c) })
+            else themed(v[key])
+        }
+        return v
     }
 
     property bool voiceShown: false
