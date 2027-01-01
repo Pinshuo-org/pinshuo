@@ -36,4 +36,5 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/overlay.cpp");
     println!("cargo:rerun-if-changed=cpp/overlay.h");
     println!("cargo:rerun-if-changed=cpp/application.h");
+    println!("cargo:rerun-if-changed=cpp/mac_hover.h");
 }

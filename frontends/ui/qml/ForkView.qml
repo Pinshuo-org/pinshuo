@@ -1,7 +1,7 @@
 // Fork view of the voice choice card (decision 0088): the places where the texts differ are gathered at the top, one column of readings each on a single
 // track that never wraps and is looked at through a window as wide as the card (the camera: `camX`), the one
 // committed by default on a common middle row and the others above and below it; the whole sentence runs underneath as ordinary text. Pointing at a
-// column lights its place in the sentence; pressing on a reading and sweeping across picks one in each column and chains them. Keys are handled by the
+// column (anywhere in its lane) lights its place in the sentence; pressing on a reading and sweeping across picks one in each column and chains them. Keys are handled by the
 // frontend; a moved highlight arrives as a new `choice` and shows that item's readings.
 import QtQuick
 
@@ -116,8 +116,8 @@ Item {
         var mark = numberOf(f.link)          // The chip stands where the column's number is, so it carries it
         return { fork: at.fork, text: (mark ? mark + "  " : "") + f.r[at.readingIndex].names.join(" · ") }
     }
-    property int hoverLink: -1                // The column the pointer is on; its places in the sentence light up
-    // The lane under the pointer, framed with a glow: { x, width } in view coordinates, or null. A lane takes half of the gap
+    property int hoverLink: -1                // The reading or sentence word the pointer is on; that column's places in the sentence light up
+    // The lane under the pointer, framed with a glow: { x, width, link } in view coordinates, or null (link -1: a switch). A lane takes half of the gap
     // to each neighbour, so there is no dead spot between two of them; the switches after the chain are lanes too.
     readonly property var lane: {
         if (!(area.containsMouse || area.pressed) || area.mouseX < 0 || area.mouseX > width || area.mouseY < 0 || area.mouseY >= lineH) return null
@@ -125,14 +125,15 @@ Item {
         var laid = cols.width                 // Read so the binding follows the layout
         for (var c = 0; laid >= 0 && c < cellRep.count; ++c) {
             var it = cellRep.itemAt(c)
-            if (it && x >= pad + it.x - half && x < pad + it.x + it.width + half) return { x: pad + it.x - half - camX, width: it.width + half * 2 }
+            if (it && x >= pad + it.x - half && x < pad + it.x + it.width + half) return { x: pad + it.x - half - camX, width: it.width + half * 2, link: it.fork ? it.fork.link : -1 }
         }
         for (var o = 0; chained && o < options.length; ++o) {
             var left = optionX(o) - optionGap / 2
-            if (x >= left && x < left + optionW + optionGap) return { x: left - camX, width: optionW + optionGap }
+            if (x >= left && x < left + optionW + optionGap) return { x: left - camX, width: optionW + optionGap, link: -1 }
         }
         return null
     }
+    readonly property int laneLink: lane ? lane.link : -1     // The framed lane's places in the sentence light up with it
     readonly property int cursorLink: cursor >= 0 && cursor < columns.length && forks[columns[cursor]] ? forks[columns[cursor]].link : -1
     function esc(t) { return t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") }
     property var landing: ({})                // Forks whose new word is still flying to the sentence
@@ -152,7 +153,7 @@ Item {
         for (var i = 0; i < p.length; ++i) {
             if (typeof p[i] === "string") { out += esc(p[i].replace(/\n/g, " ")); continue }
             var r = p[i].r[drawn[f] < p[i].r.length ? drawn[f] : 0].t
-            var lit = p[i].link === hoverLink || p[i].link === cursorLink
+            var lit = p[i].link === hoverLink || p[i].link === laneLink || p[i].link === cursorLink
             var changes = previewing && recommendedPicks[f] !== picks[f]     // What the recommended route would alter
             out += '<span style="color:' + (landing[f] ? "transparent" : lit || changes ? ink : touched[f] ? good : warn) + (changes ? ';background-color:' + good : lit ? ';background-color:' + warn : '') + '"><u>' + esc(r || "·") + '</u></span>'
             var mark = numberOf(p[i].link)

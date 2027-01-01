@@ -30,6 +30,7 @@
 #ifdef Q_OS_MACOS
 #include <objc/message.h>
 #include <objc/runtime.h>
+#include "mac_hover.h"
 #endif
 
 namespace {
@@ -145,6 +146,7 @@ extern "C" void pinshuo_overlay_attach() {
         const id app = send(reinterpret_cast<id>(objc_getClass("NSApplication")), sel_registerName("sharedApplication"));
         reinterpret_cast<bool (*)(id, SEL, long)>(objc_msgSend)(app, sel_registerName("setActivationPolicy:"), 1);
         qApp->installEventFilter(new KeepClientActive(qApp));
+        new HoverWhileInactive(qApp);
     }
     keepShownWhenInactive(g_window);
 #endif
