@@ -11,6 +11,7 @@ use std::sync::atomic::Ordering;
 use pinshuo_tsf_ipc::{RenderState, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_SUPER};
 use windows::core::{implement, Interface, IUnknownImpl, Ref, Result, BOOL, GUID};
 use windows::Win32::Foundation::*;
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::TextServices::*;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
@@ -23,6 +24,11 @@ use crate::window::CandidateWindow;
 
 /// Interval for polling frames the proxy pushes unprompted during composition. Background merging updates are not latency-sensitive; 80 ms is enough and does not use much CPU.
 const PUSH_POLL_MS: u32 = 80;
+
+/// Keysyms of the two Shift keys, and how long one may be held and still count as a tap (same as `frontends/core/src/ascii_mode.rs`).
+const SHIFT_L: u32 = 0xffe1;
+const SHIFT_R: u32 = 0xffe2;
+const TAP_MAX_HOLD: std::time::Duration = std::time::Duration::from_millis(500);
 
 thread_local! {
     /// Timer id → text service. The timer procedure is a bare function with no closure to carry state, so Core can only be found by id. STA: only used on the thread that created it.
@@ -129,6 +135,8 @@ struct Core {
     polling: Cell<bool>,
     /// Key swallowed on press; also swallowed on release, so the application does not see half a keypress.
     eaten_keys: RefCell<HashSet<usize>>,
+    /// A Shift pressed with no other key since: its virtual key scan code as a keysym, and when. Released soon after, it is a lone tap.
+    shift_armed: Cell<Option<(u32, std::time::Instant)>>,
     /// Last caret rectangle sent to the proxy (screen physical pixels: left, top, width, height); not resent if unchanged.
     last_caret: Cell<Option<(i32, i32, i32, i32)>>,
 }
@@ -150,6 +158,7 @@ impl Core {
             push_timer: Cell::new(0),
             polling: Cell::new(false),
             eaten_keys: RefCell::new(HashSet::new()),
+            shift_armed: Cell::new(None),
             last_caret: Cell::new(None),
         })
     }
@@ -318,6 +327,12 @@ impl Core {
     fn process_key(self: &Rc<Self>, context: &ITfContext, wp: usize, lp: isize, probe: bool) -> bool {
         let mods = current_mods();
         let keysym = keysym_from_key_with_shift(wp as u32, lp, mods & MOD_SHIFT != 0);
+        self.arm_shift(keysym, mods);
+        // A password field gets every key untouched: no composition, no candidates, nothing sent to the proxy or learned.
+        if self.is_password(context) {
+            self.drop_for_password();
+            return false;
+        }
         if keysym == 0 || is_modifier_keysym(keysym) {
             return false; // Unknown keys and standalone modifier keys (voice key to be decided once voice is wired up)
         }
@@ -339,6 +354,61 @@ impl Core {
             self.apply_effects(context, reply.effects, true);
         }
         reply.eaten
+    }
+
+    /// Every key press passes through here: a Shift alone arms the tap, any other key disarms it. Auto-repeat keeps the first press time.
+    fn arm_shift(&self, keysym: u32, mods: u32) {
+        let armed = self.shift_armed.take();
+        if matches!(keysym, SHIFT_L | SHIFT_R) && mods & (MOD_CTRL | MOD_ALT | MOD_SUPER) == 0 {
+            match armed {
+                None => self.shift_armed.set(Some((keysym, std::time::Instant::now()))),
+                Some(a) if a.0 == keysym => self.shift_armed.set(Some(a)),
+                Some(_) => {} // Both Shift keys together are not a tap
+            }
+        }
+    }
+
+    /// A key release: if it completes a lone Shift tap, tells the proxy (which switches Chinese / English).
+    fn shift_released(self: &Rc<Self>, context: &ITfContext, wp: usize, lp: isize) {
+        if wp != VK_SHIFT.0 as usize {
+            return;
+        }
+        let Some((armed, since)) = self.shift_armed.take() else { return };
+        if armed != keysym_from_key_with_shift(wp as u32, lp, false) || since.elapsed() > TAP_MAX_HOLD || self.is_password(context) {
+            return;
+        }
+        let reply = self.proxy.borrow_mut().key(armed, 0, true, false);
+        if let Some(reply) = reply {
+            if !reply.effects.is_empty() {
+                self.apply_effects(context, reply.effects, true);
+            }
+        }
+    }
+
+    /// Whether the input box declares itself a password or PIN field (TSF input scope). If it cannot be asked, it is not one.
+    fn is_password(&self, context: &ITfContext) -> bool {
+        // Chromium gives a password field a keyboard-disabled context rather than an input scope.
+        if unsafe { keyboard_disabled(context) } {
+            return true;
+        }
+        let found = Rc::new(Cell::new(false));
+        let (out, ctx) = (found.clone(), context.clone());
+        let session = EditSession::new(move |ec| {
+            out.set(unsafe { password_scope(ec, &ctx) }.unwrap_or(false));
+            Ok(())
+        });
+        let _ = unsafe { context.RequestEditSession(self.client_id.get(), &session, TF_ES_READ | TF_ES_SYNC) };
+        found.get()
+    }
+
+    /// Focus moved into a password field while something was still composing in this document: throw it away.
+    fn drop_for_password(self: &Rc<Self>) {
+        if self.composition.borrow().is_none() && self.composition_ctx.borrow().is_none() {
+            return;
+        }
+        self.cancel_composition();
+        self.hide_window();
+        let _ = self.proxy.borrow_mut().reset();
     }
 
     fn pick_row(self: &Rc<Self>, row: u32) {
@@ -541,6 +611,34 @@ impl Core {
     }
 }
 
+/// Whether the host asks input methods to stay out of this context.
+unsafe fn keyboard_disabled(context: &ITfContext) -> bool {
+    let Ok(manager) = context.cast::<ITfCompartmentMgr>() else { return false };
+    [GUID_COMPARTMENT_KEYBOARD_DISABLED, GUID_COMPARTMENT_EMPTYCONTEXT].iter().any(|guid| {
+        manager.GetCompartment(guid).and_then(|c| c.GetValue()).ok().and_then(|v| i32::try_from(&v).ok()).is_some_and(|v| v != 0)
+    })
+}
+
+unsafe fn password_scope(ec: u32, context: &ITfContext) -> Result<bool> {
+    let property = context.GetAppProperty(&GUID_PROP_INPUTSCOPE)?;
+    let mut selection = [TF_SELECTION::default()];
+    let mut fetched = 0u32;
+    context.GetSelection(ec, TF_DEFAULT_SELECTION, &mut selection, &mut fetched)?;
+    let Some(range) = std::mem::ManuallyDrop::into_inner(std::mem::take(&mut selection[0].range)) else { return Ok(false) };
+    let value = property.GetValue(ec, &range)?;
+    let scope: ITfInputScope = windows::core::IUnknown::try_from(&value)?.cast()?;
+    let mut scopes = std::ptr::null_mut::<InputScope>();
+    let mut count = 0u32;
+    scope.GetInputScopes(&mut scopes, &mut count)?;
+    if scopes.is_null() {
+        return Ok(false);
+    }
+    let secret = [IS_PASSWORD, IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN, IS_ALPHANUMERIC_PIN, IS_ALPHANUMERIC_PIN_SET];
+    let found = std::slice::from_raw_parts(scopes, count as usize).iter().any(|s| secret.contains(s));
+    CoTaskMemFree(Some(scopes as *const _));
+    Ok(found)
+}
+
 unsafe fn set_caret(ec: u32, context: &ITfContext, range: &ITfRange) {
     let sel = TF_SELECTION {
         range: std::mem::ManuallyDrop::new(Some(range.clone())),
@@ -648,10 +746,21 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         .or(Ok(BOOL(0)))
     }
     // Release: the key swallowed on press is also swallowed on release, so the application does not see half a keypress.
-    fn OnTestKeyUp(&self, _pic: Ref<ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
+    fn OnTestKeyUp(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
+        guard((), || {
+            if let Some(ctx) = pic.as_ref() {
+                self.core.shift_released(ctx, wparam.0, lparam.0);
+            }
+        });
         Ok(BOOL(guard(false, || self.core.eaten_keys.borrow().contains(&wparam.0)) as i32))
     }
-    fn OnKeyUp(&self, _pic: Ref<ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
+    // Some hosts (Edge among them) call OnKeyUp without OnTestKeyUp, so the tap is checked in both; the first one takes it.
+    fn OnKeyUp(&self, pic: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> Result<BOOL> {
+        guard((), || {
+            if let Some(ctx) = pic.as_ref() {
+                self.core.shift_released(ctx, wparam.0, lparam.0);
+            }
+        });
         Ok(BOOL(guard(false, || self.core.eaten_keys.borrow_mut().remove(&wparam.0)) as i32))
     }
     fn OnPreservedKey(&self, _pic: Ref<ITfContext>, _rguid: *const GUID) -> Result<BOOL> {

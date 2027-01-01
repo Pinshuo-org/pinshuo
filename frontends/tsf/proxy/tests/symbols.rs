@@ -80,3 +80,18 @@ fn punctuation_while_composing_still_belongs_to_the_backend() {
     // During composition, the probe's judgment is still that keys in composition are all consumed, and it does not change because of symbol conversion
     assert!(dll.key(',' as u32, 0, false, true).unwrap().eaten);
 }
+
+// The mode is per thread in `ascii_mode`, and the proxy handles every connection on one thread: one test covers both directions.
+#[test]
+fn a_shift_tap_leaves_letters_and_symbols_to_the_application_until_the_next_tap() {
+    let (env, _) = env_with(full());
+    let mut dll = env.client();
+    let shift = 0xffe1;
+    assert!(!dll.key(shift, 0, true, false).unwrap().eaten, "Shift is never consumed");
+    for sym in ['a', ','] {
+        assert!(!dll.key(sym as u32, 0, false, true).unwrap().eaten, "probe {sym}");
+        assert!(!dll.key(sym as u32, 0, false, false).unwrap().eaten, "key {sym}");
+    }
+    dll.key(shift, 0, true, false).unwrap();
+    assert!(dll.key(',' as u32, 0, false, false).unwrap().eaten, "back in Chinese mode");
+}

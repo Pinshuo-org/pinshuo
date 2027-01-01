@@ -55,7 +55,7 @@ pub fn is_ascii() -> bool {
     ASCII.get() && enabled()
 }
 
-pub(crate) fn set(ascii: bool) {
+pub fn set(ascii: bool) {
     ASCII.set(ascii);
 }
 
@@ -69,7 +69,7 @@ pub(crate) fn input_mode() -> InputMode {
 }
 
 /// Feeds one key event, presses and releases of every key. Returns true when it completes a tap that should switch the mode. A Shift that is the voice key never does.
-pub(crate) fn tapped(sym: u32, release: bool, other_modifiers: bool) -> bool {
+pub fn tapped(sym: u32, release: bool, other_modifiers: bool) -> bool {
     if !TAP.with_borrow_mut(|tap| tap.key(sym, release, other_modifiers, Instant::now())) || !enabled() {
         return false;
     }

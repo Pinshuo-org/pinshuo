@@ -12,6 +12,7 @@ use pinshuo_frontend_core::host::UiHost;
 use pinshuo_frontend_core::types::{CaretRect, PinyinView as CoreView};
 use pinshuo_frontend_core::ui_client::UiClient;
 
+use pinshuo_frontend_core::ascii_mode::{self, SHIFT_L, SHIFT_R};
 use pinshuo_tsf_ipc::{encode_render, FromProxy, Msg, Reader, RenderState, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_SUPER, PROTOCOL_VERSION};
 
 use pinshuo_symbols::is_symbol_keysym;
@@ -356,6 +357,9 @@ impl Connection {
 
     fn would_eat(&self, keysym: u32) -> bool {
         let composing = self.pinyin.as_ref().is_some_and(|p| p.composing());
+        if !composing && ascii_mode::is_ascii() {
+            return false;
+        }
         // With no composition, symbol keys are converted according to the settings (works without a virtual key too: `!` and `?` need Shift).
         if !composing && self.pinyin.as_ref().is_some_and(|p| p.would_convert_symbol(keysym)) {
             return true;
@@ -372,6 +376,10 @@ impl Connection {
 
     fn on_key(&mut self, keysym: u32, mods: u32, release: bool, probe: bool) -> bool {
         if release {
+            // The only release the DLL sends is a completed lone Shift tap.
+            if let (Some(p), false, SHIFT_L | SHIFT_R) = (self.pinyin.as_mut(), probe, keysym) {
+                p.shift_tap(keysym);
+            }
             return false;
         }
         // Keys with Ctrl, Alt or Super are handed back to the application; keys with Shift are too, unless they are symbols (`!`, `?`, `(`: full-width/half-width and Chinese punctuation conversion must see them).

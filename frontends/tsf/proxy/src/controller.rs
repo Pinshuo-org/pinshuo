@@ -11,6 +11,7 @@
 
 use std::sync::Arc;
 
+use pinshuo_frontend_core::ascii_mode;
 use pinshuo_symbols::{is_symbol_keysym, QuoteState, SymbolMode, PUNCTUATION_FILE, SYMBOL_WIDTH_FILE};
 
 use crate::addr::config_directory;
@@ -262,6 +263,10 @@ impl<H: PinyinHost> PinyinController<H> {
     /// - Composing, digits 1 to 5: PinyinSelect(index within the page, snapshot). If the page has no nth item, the digit is swallowed and the composition is unchanged.
     /// - Composing, other keys with a virtual key: PinyinKey. The Gateway decides the result; on UNHANDLED it is handed back to the application.
     pub fn key(&mut self, keysym: u32) -> bool {
+        // English mode (Shift tap): nothing is converted or composed.
+        if !self.view.composing && ascii_mode::is_ascii() {
+            return false;
+        }
         // Symbol keys with no composition: converted by our side according to the full-width/half-width and Chinese/English punctuation settings and committed here. Punctuation during a composition is handled by the backend.
         if !self.view.composing {
             if let Some(text) = self.convert_symbol(keysym) {
@@ -290,6 +295,20 @@ impl<H: PinyinHost> PinyinController<H> {
             return self.select_row(row);
         }
         self.send_key(vk)
+    }
+
+    /// A lone Shift tap (recognised by the DLL): switches between Chinese and English mode, unless the `mode-switch-key` setting is `off` or that Shift is the voice key.
+    /// Letters being composed are committed as typed first.
+    pub fn shift_tap(&mut self, keysym: u32) {
+        ascii_mode::tapped(keysym, false, false);
+        if !ascii_mode::tapped(keysym, true, false) {
+            return;
+        }
+        let ascii = !ascii_mode::is_ascii();
+        if ascii && self.view.composing {
+            self.send_key(VK_RETURN);
+        }
+        ascii_mode::set(ascii);
     }
 
     /// A mouse click on row `row` of the candidate window (index within the page); the same as pressing the digit key.
