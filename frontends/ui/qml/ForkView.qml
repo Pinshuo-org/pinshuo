@@ -931,10 +931,15 @@ Item {
         anchors.fill: parent
         hoverEnabled: true              // Pointing works during recognition too; only picking waits for the choice card
         preventStealing: true
-        cursorShape: (view.interactive && (overCommit || view.nodeAt(mouseX, mouseY) || view.optionAt(mouseX, mouseY))) || (view.maxCam > 0 && view.forkAt(mouseX, mouseY) >= 0) ? Qt.PointingHandCursor : Qt.ArrowCursor
+        cursorShape: panning ? Qt.ClosedHandCursor
+            : (view.interactive && (overCommit || view.nodeAt(mouseX, mouseY) || view.optionAt(mouseX, mouseY))) || (view.maxCam > 0 && view.forkAt(mouseX, mouseY) >= 0) ? Qt.PointingHandCursor
+            : view.maxCam > 0 && mouseY >= 0 && mouseY < view.lineH ? Qt.OpenHandCursor : Qt.ArrowCursor
         readonly property real edgeW: 48         // A sweep held this close to a side moves the camera
         property real pressX: 0
         property bool dragged: false             // The press has moved, so a press near a side does not scroll by itself
+        // A press on the blank part of the track grabs it: dragging moves the columns with the pointer, left or right
+        property bool panning: false
+        property real panCam: 0                  // camX when the grab started
         onWheel: (e) => {
             if (view.maxCam <= 0) { e.accepted = false; return }
             var px = e.pixelDelta.x !== 0 || e.pixelDelta.y !== 0
@@ -966,7 +971,11 @@ Item {
             var n = view.nodeAt(e.x, e.y)
             view.feel(n)
             sweeping = view.interactive && (n !== null || view.optionAt(e.x, e.y) !== null)
-            if (!sweeping) return
+            if (!sweeping) {
+                panning = view.maxCam > 0 && e.y < view.lineH
+                panCam = view.camX
+                return
+            }
             touch(e.x, e.y)
             view.composed(view.sentence)          // At once, so the countdown stops while the sweep goes on
         }
@@ -975,11 +984,18 @@ Item {
         onPositionChanged: (e) => {
             var fromX = lastX < 0 ? e.x : lastX, fromY = lastX < 0 ? e.y : lastY, fromCam = view.camX
             lastX = e.x; lastY = e.y
-            if (!arming && e.y < view.lineH) view.drag(e.x, e.x - fromX)
+            if (pressed && Math.abs(e.x - pressX) > 12) dragged = true
+            if (panning) {
+                if (dragged || Math.abs(e.x - pressX) > 4) view.look(panCam - (e.x - pressX), false)
+                view.feel(null)
+                view.hoverLink = -1
+                return
+            }
+            // A press that has not moved yet is a click: the columns hold still under it
+            if (!arming && (!pressed || dragged) && e.y < view.lineH) view.drag(e.x, e.x - fromX)
             var under = view.nodeAt(e.x, e.y)
             var word = under ? -1 : view.forkAt(e.x, e.y)
             view.hoverLink = under ? view.forks[under.fork].link : word >= 0 ? view.forks[word].link : -1
-            if (Math.abs(e.x - pressX) > 12) dragged = true
             if (!sweeping) { view.feel(under); return }
             // Sample along the movement so a fast sweep cannot jump over a fork
             var dx = e.x + view.camX - fromX - fromCam, dy = e.y - fromY      // Measured on the track, so a column the camera carried past counts too
@@ -990,17 +1006,19 @@ Item {
         }
         onReleased: (e) => {
             var commit = (arming || sweeping) && onCommit(e.x, e.y), first = onFirst(e.x, e.y), swept = sweeping
-            arming = false; sweeping = false
+            arming = false; panning = false
             if (commit && first) view.commitDefaults()
             else if (commit) view.committed(view.sentence)
             else if (swept) {
                 var n = dragged ? null : view.nodeAt(e.x, e.y)     // A plain click, not a sweep
                 if (n) view.pickHomophones(n.fork, n.readingIndex)
                 view.composed(view.sentence)
-                if (view.chained) view.moveCam(view.maxCam, true)
+                // Only a sweep carries the camera on to the end button; after a click the columns stay where they are
+                if (view.chained && dragged) view.moveCam(view.maxCam, true)
             }
+            sweeping = false                     // Last, so a click that completes the chain does not glide it away either
         }
-        onCanceled: { arming = false; sweeping = false }
+        onCanceled: { arming = false; sweeping = false; panning = false }
     }
 
     component Edge: Item {   // Columns out of view on one side: a fade, their number, and a click to page over to them
