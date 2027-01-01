@@ -38,7 +38,7 @@ fn what_was_switched_on_the_card_applies_to_that_sentence_only() {
         }
         choice_seq != 0
     }));
-    let picked = ChoicePicked { scene_seq: choice_seq, index: 0, text: "你好".to_string(), suffix: Some(false), translate: Some(true) };
+    let picked = ChoicePicked { scene_seq: choice_seq, index: 0, text: "你好".to_string(), suffix: Some(false), translate: Some(true), forks: Vec::new() };
     assert!(ui.helper().push_message(Message::ChoicePicked(picked)));
     assert!(r.pump_until(|| r.calls_named("SpeechChoose").len() == 1));
     // Translation was off for the utterance: switching it on asks for the first listed direction.

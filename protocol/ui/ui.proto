@@ -388,6 +388,14 @@ message ChoicePicked {
   string text = 3; // a sentence put together from several items (decision 0088); empty for "item `index` as it is"
   optional bool suffix = 4;    // the user's choice for a `CommitOption` (decision 0090); absent keeps the default
   optional bool translate = 5;
+  repeated ForkMark forks = 6; // decision 0091; empty unless the card showed forks
+}
+
+// One place where the results on the choice card differed, as it stands in the confirmed sentence (decision 0091). `start` and `len` count Unicode characters of that sentence.
+message ForkMark {
+  uint32 start = 1;
+  uint32 len = 2;
+  bool by_hand = 3; // the person picked the reading here; false means it was left as it was offered
 }
 
 // Whether the choice card shows forks (decision 0088). While it does, the frontend sends arrow keys as `VoiceChoice.fork_key`; otherwise they move the highlight.
@@ -403,4 +411,5 @@ message ChoiceComposed {
   string text = 2;
   optional bool suffix = 3;    // same as in ChoicePicked
   optional bool translate = 4;
+  repeated ForkMark forks = 5; // decision 0091
 }

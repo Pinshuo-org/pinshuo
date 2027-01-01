@@ -341,6 +341,7 @@ async fn choose(
             engine_id: String::new(),
             text: String::new(),
             translate: None,
+            forks: Vec::new(),
         }),
     )
     .await
@@ -396,6 +397,7 @@ async fn pick_lane(
             engine_id: engine_id.to_string(),
             text: String::new(),
             translate: None,
+            forks: Vec::new(),
         }),
     )
     .await
@@ -1415,6 +1417,7 @@ async fn a_sentence_put_together_from_two_items_credits_each_engine_where_it_was
         engine_id: String::new(),
         text: "今天天气很坏".to_string(),
         translate: None,
+        forks: Vec::new(),
     };
     let response = rig.client.speech_choose(request).await.expect("transport should succeed").into_inner();
     assert_eq!(response.outcome, Some(speech_choose_response::Outcome::Result(())));
@@ -2900,13 +2903,29 @@ mod export_rpc {
         let choice = events.choice().await;
         assert_eq!(choice.items[0].text, "用Pinshuo很好", "the card keeps the raw text");
         tokio::time::sleep(Duration::from_millis(60)).await;
-        choose(&mut rig.client, &session, choice.choice_id, ChooseAction::Confirm, 0).await.expect("confirm should succeed");
+        // A sentence equal to an item, with where its one fork stands (decision 0091).
+        let response = rig
+            .client
+            .speech_choose(SpeechChooseRequest {
+                session_id: session.to_string(),
+                choice_id: choice.choice_id,
+                action: ChooseAction::Confirm as i32,
+                index: 0,
+                engine_id: String::new(),
+                text: choice.items[0].text.clone(),
+                translate: None,
+                forks: vec![pb::ForkMark { start: 9, len: 1, by_hand: true }],
+            })
+            .await
+            .expect("confirm should be answered");
+        assert!(!matches!(response.into_inner().outcome, Some(pb::speech_choose_response::Outcome::Error(_))));
         assert_eq!(events.final_text().await, "用 Pinshuo 很好", "the committed text is processed");
 
         let decisions = speech_events(&mut export, 1).await;
         assert_eq!(decisions.len(), 1, "{decisions:?}");
         let d = &decisions[0];
         assert_eq!(d.text, "用Pinshuo很好", "the decision records the text before the rules");
+        assert_eq!(d.forks.iter().map(|f| (f.start, f.len, f.by_hand)).collect::<Vec<_>>(), [(9, 1, true)]);
         assert_eq!(lane_pairs(d), [("a", "用Pinshuo很好"), ("b", "用Pinshuo很坏")]);
         rig.finish().await;
     }
@@ -3377,6 +3396,7 @@ async fn a_confirm_can_switch_translation_off_and_on_for_that_sentence() {
             engine_id: String::new(),
             text: String::new(),
             translate: Some(sent.to_string()),
+            forks: Vec::new(),
         };
         bounded("SpeechChoose", rig.client.speech_choose(request)).await.expect("confirm");
         events.final_text().await;

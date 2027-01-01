@@ -210,14 +210,21 @@ pub struct OptionPicks {
     pub translate: Option<bool>,
 }
 
+/// A sentence put together on the choice card, with where its forks stand (decisions 0088 and 0091). Empty for "the item as it is".
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Composed {
+    pub text: String,
+    pub forks: Vec<pinshuo_proto::ui::ForkMark>,
+}
+
 // ---------------------------------------------------------------------------
 // Subscriber callbacks
 // ---------------------------------------------------------------------------
 
 type SceneResultHandler = Box<dyn Fn(u64, DisplayState, DisplayFailure)>;
 type ChoiceHandler = Box<dyn Fn(u64, u32)>;
-type ChoiceTextHandler = Box<dyn Fn(u64, u32, String, OptionPicks)>;
-type ComposedHandler = Box<dyn Fn(u64, String, OptionPicks)>;
+type ChoiceTextHandler = Box<dyn Fn(u64, u32, Composed, OptionPicks)>;
+type ComposedHandler = Box<dyn Fn(u64, Composed, OptionPicks)>;
 pub type ForksHandler = Box<dyn Fn(u64, bool)>;
 type CandidateHandler = Box<dyn Fn(u64, u32, u64)>;
 type LinkLostHandler = Box<dyn Fn(&str)>;
@@ -974,7 +981,7 @@ impl Inner {
                 Some(HelperBody::ChoiceComposed(composed)) => {
                     if let Some((subscription, poster)) = self.owner_target() {
                         let picks = OptionPicks { suffix: composed.suffix, translate: composed.translate };
-                        let (scene_seq, text) = (composed.scene_seq, composed.text);
+                        let (scene_seq, text) = (composed.scene_seq, Composed { text: composed.text, forks: composed.forks });
                         poster(Box::new(move || {
                             with_handlers(subscription, |h| {
                                 if let Some(choice_composed) = &h.choice_composed {
@@ -999,7 +1006,7 @@ impl Inner {
                 Some(HelperBody::ChoicePicked(picked)) => {
                     if let Some((subscription, poster)) = self.owner_target() {
                         let picks = OptionPicks { suffix: picked.suffix, translate: picked.translate };
-                        let (scene_seq, index, text) = (picked.scene_seq, picked.index, picked.text);
+                        let (scene_seq, index, text) = (picked.scene_seq, picked.index, Composed { text: picked.text, forks: picked.forks });
                         poster(Box::new(move || {
                             with_handlers(subscription, |h| {
                                 if let Some(choice_picked) = &h.choice_picked {

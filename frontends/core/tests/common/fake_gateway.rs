@@ -105,6 +105,8 @@ pub struct Call {
     pub index: u32,
     /// Sentence of a SpeechChoose(CONFIRM) put together from several items.
     pub text: String,
+    /// `SpeechChoose`: where the forks of that sentence stand (decision 0091).
+    pub forks: Vec<pb::ForkMark>,
     /// `SpeechChoose`: the translation override (decision 0090).
     pub translate_override: Option<String>,
     /// Channel engine identifier of SpeechChoose(PICK_LANE).
@@ -525,6 +527,7 @@ impl ClientService for Service {
             action: request.action,
             index: request.index,
             text: request.text,
+            forks: request.forks,
             translate_override: request.translate,
             engine_id: request.engine_id,
             ..Default::default()

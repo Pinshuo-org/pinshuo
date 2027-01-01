@@ -25,7 +25,7 @@ use pinshuo_proto::client::{EngineRecord, LaneState, SpeechChoice, SpeechLane, S
 use pinshuo_proto::ui::{CommitOption, DictationState, DisplayFailure, DisplayState, ExitStyle, ForkKey, Scene, VoiceChoice, VoiceLane, VoiceOutcome, VoicePanel};
 
 use crate::host::TimerHandle;
-use crate::ui_client::{OptionPicks, UiClient, UiHandlers, SCENE_RESULT_TIMEOUT};
+use crate::ui_client::{Composed, OptionPicks, UiClient, UiHandlers, SCENE_RESULT_TIMEOUT};
 use crate::voice::VoiceHost;
 
 /// The silence countdown of continuous recording (decision 0079). The panel is told what is left when it is drawn and counts down by itself.
@@ -103,7 +103,7 @@ struct Shared {
     host: Rc<dyn VoiceHost>,
     ui: Option<Arc<UiClient>>,
     cancel_requested: Box<dyn Fn()>,
-    choice_input: Box<dyn Fn(Option<u32>, String, OptionPicks)>,
+    choice_input: Box<dyn Fn(Option<u32>, Composed, OptionPicks)>,
     lane_picked: Box<dyn Fn(u32)>,
     forks_shown: Box<dyn Fn(bool)>,
     state: RefCell<State>,
@@ -123,7 +123,7 @@ impl VoiceView {
         host: Rc<dyn VoiceHost>,
         ui: Option<Arc<UiClient>>,
         cancel_requested: impl Fn() + 'static,
-        choice_input: impl Fn(Option<u32>, String, OptionPicks) + 'static,
+        choice_input: impl Fn(Option<u32>, Composed, OptionPicks) + 'static,
         lane_picked: impl Fn(u32) + 'static,
         forks_shown: impl Fn(bool) + 'static,
     ) -> VoiceView {
@@ -490,7 +490,7 @@ impl Shared {
         self.fall_back();
     }
 
-    fn on_choice_input(&self, scene_seq: u64, index: Option<u32>, text: String, picks: OptionPicks) {
+    fn on_choice_input(&self, scene_seq: u64, index: Option<u32>, text: Composed, picks: OptionPicks) {
         if scene_seq == 0 || !self.state.borrow().choice_scenes.contains(&scene_seq) {
             return;
         }

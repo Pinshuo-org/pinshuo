@@ -720,6 +720,15 @@ message SpeechChooseRequest {
   string text = 6;
   // Used only for CONFIRM (decision 0090): the translation direction for this confirmation, empty for none. Absent keeps the utterance's own.
   optional string translate = 7;
+  // Used only for CONFIRM (decision 0091): where the readings of the confirmed sentence stand. Only recorded; it never changes what is committed.
+  repeated ForkMark forks = 8;
+}
+
+// One place where the results on the choice card differed, as it stands in the confirmed sentence (decision 0091). `start` and `len` count Unicode characters of that sentence.
+message ForkMark {
+  uint32 start = 1;
+  uint32 len = 2;
+  bool by_hand = 3; // the person picked the reading here; false means it was left as it was offered
 }
 
 message SpeechChooseResponse {

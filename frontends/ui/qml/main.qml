@@ -397,12 +397,34 @@ Window {
     }
 
     // ---- Voice capsule ----
-    readonly property color ink: "#17191d"
-    readonly property color paper: "#f2f0ea"
-    readonly property color vmute: "#a9a79f"
-    readonly property color live: "#ffffff"
-    readonly property color good: "#6ee0a0"
-    readonly property color warn: "#ffc266"       // Draft characters replaced during verification
+    // The voice panel follows the theme like the candidate card: `ink` is its surface, `paper` its text.
+    readonly property color ink: pal.surface
+    readonly property color paper: pal.text
+    readonly property color vmute: pal.mute
+    readonly property color live: pal.fresh         // The accent, pushed to read on the surface: recording dot and halo
+    readonly property color good: legible("#6ee0a0")
+    readonly property color warn: legible("#ffc266")       // Draft characters replaced during verification
+    function wash(a) { return Qt.rgba(paper.r, paper.g, paper.b, a) }      // Faint layer over the surface, light or dark
+    function luminance(c) {
+        function lin(v) { return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4) }
+        return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+    }
+    // Status and engine colors are picked for a dark surface; on a light one they are darkened until they read (4.5 : 1).
+    function legible(color) {
+        var c = Qt.color(color)
+        if (pal.dark) return c
+        var s = luminance(ink) + 0.05
+        for (var i = 0; i < 20 && s / (luminance(c) + 0.05) < 4.5; ++i) c = Qt.darker(c, 1.1)
+        return c
+    }
+    // JSON from the bridge, with the engine colors made legible
+    function parseThemed(s) {
+        return JSON.parse(s, function (key, v) {
+            if (key === "color") return "" + root.legible(v)
+            if (key === "colors") return v.map(function (c) { return "" + root.legible(c) })
+            return v
+        })
+    }
 
     property bool voiceShown: false
     property string vPhase: "idle"              // idle | listen | release | verify | done | fail
@@ -1240,6 +1262,7 @@ Window {
         height: root.capH
         radius: Math.min(height / 2, root.big ? 28 : 26)
         color: root.ink
+        border.color: Qt.alpha(root.pal.mute, 0.28)
         // Upper-middle: sits against the top edge inside the window (below the shadow margin), grows downward; middle: centered; lower-middle: sits against the bottom edge, grows upward.
         x: (root.width - width) / 2 + Math.sin(root.shake * 28) * 7 * root.shake
         y: root.voicePlace === 2 ? (root.voiceBoxH + 2 * root.vpad - height) / 2
@@ -1492,12 +1515,12 @@ Window {
     // Layout, size, colors and animation are ported from Taijie's taijie-voice-hud two-engine cards (the HUD's dualCol, RECORD_STRIP, CHOICE_QML).
     // Data comes from ui.voiceLanes (channels, JSON array), ui.voiceChoice (choice card, JSON object) and ui.voiceRecord (selection rate strip, JSON array),
     // computed on the Rust side from the Scene (view.rs). With a single engine all three are empty: this section does not appear and the capsule stays as it is. The choice card replaces the channel view.
-    function parseList(s) { if (s === "") return []; try { return JSON.parse(s) } catch (e) { return [] } }
+    function parseList(s) { if (s === "") return []; try { return parseThemed(s) } catch (e) { return [] } }
     readonly property var laneList: parseList(ui.voiceLanes)
     readonly property var recordList: parseList(ui.voiceRecord)
     readonly property var choiceData: {
         if (ui.voiceChoice === "") return null
-        try { return JSON.parse(ui.voiceChoice) } catch (e) { return null }
+        try { return parseThemed(ui.voiceChoice) } catch (e) { return null }
     }
     readonly property bool choiceOn: choiceData !== null
     readonly property var litIds: (choiceOn && choiceData.rows.length > 0) ? choiceData.rows[clampHl(choiceData.highlight)].ids : []
@@ -1505,7 +1528,7 @@ Window {
     // Fork view while recognition is still going on (decision 0088): what the lanes have so far, spliced; "看逐行" shows the lanes (and lets one be picked early)
     readonly property var liveData: {
         if (!laneOn || ui.voiceLiveForks === "") return null
-        try { return JSON.parse(ui.voiceLiveForks) } catch (e) { return null }
+        try { return parseThemed(ui.voiceLiveForks) } catch (e) { return null }
     }
     // Never falls back to the lanes by itself: before any text there is a start screen, and a tall view shows its newest end
     readonly property bool liveForkOn: laneOn && !listView
@@ -1540,7 +1563,7 @@ Window {
     function holdCountdown() {
         if (!counting) return
         if (forkOn) forkView.hold()
-        else ui.choiceCompose("", -1, -1)
+        else ui.choiceCompose("", -1, -1, "")
     }
     readonly property bool compact: choiceOn && !forkOn && choiceData.majority === true && !engaged && choiceData.highlight === choiceData.autoIndex
     readonly property real compactBarH: compact ? 26 : 0
@@ -1574,7 +1597,7 @@ Window {
     property var cellKinds: []                  // Per row and column: whether the changed cell is the majority (0), tied (1) or an outlier (2) among the lanes
     property var cellHues: []                   // Per row and column: the color of the changed cell's reading; lanes that read a column the same way share it
     // Reading colors, assigned per column: the reading most engines gave is amber, the next ones follow this order
-    readonly property var readingHues: ["#ffc266", "#74c7ff", "#d5a6ff", "#ff8fb1", "#d8e36b", "#ff8a65"]
+    readonly property var readingHues: ["#ffc266", "#74c7ff", "#d5a6ff", "#ff8fb1", "#d8e36b", "#ff8a65"].map(function (c) { return "" + legible(c) })
     function chromeW(folded) { return 2 * cardPad + 24 + laneLeftW + 12 + (folded ? 48 : 0) }
     // Pick the first folding level that fits: each lane stays on one line and the changes line up vertically. Only if none fits is level 0 used, and then the rows fall back to wrapped full text.
     readonly property int foldLevel: {
@@ -1961,7 +1984,7 @@ Window {
                     radius: cell.radius
                     color: Qt.rgba(cell.hue.r, cell.hue.g, cell.hue.b, 0.1)
                     border.width: 2
-                    border.color: Qt.lighter(cell.hue, 1.25)
+                    border.color: root.pal.dark ? Qt.lighter(cell.hue, 1.25) : cell.hue
                     opacity: root.calm ? 1 : 0.55 + 0.45 * Math.cos(root.t * 7)
                 }
 
@@ -2003,7 +2026,7 @@ Window {
                     width: Math.max(12, cell.inner - cellPct.implicitWidth - 8)
                     height: 3
                     radius: 1.5
-                    color: Qt.rgba(1, 1, 1, 0.12)
+                    color: root.wash(0.12)
                     Rectangle {
                         objectName: "recordFill"
                         visible: cell.has && modelData.pct > 0
@@ -2043,6 +2066,7 @@ Window {
         Behavior on height { enabled: root.multiShown && !root.calm && root.mAppear > 0.99; NumberAnimation { duration: root.dur(300); easing.type: Easing.OutQuint } }
         radius: Math.min(height / 2, root.sizeIdx > 0 ? 28 : 26)
         color: root.ink
+        border.color: Qt.alpha(root.pal.mute, 0.28)
         opacity: Math.min(1, root.mAppear * 1.8)
         scale: 0.7 + 0.3 * Math.min(root.mAppear, 1.04)
         transformOrigin: root.voicePlace === 2 ? Item.Center : (root.voicePlace === 3 ? Item.Bottom : Item.Top)
@@ -2184,9 +2208,9 @@ Window {
                 width: viewLabel.implicitWidth + 16
                 height: 24
                 radius: 8
-                color: Qt.rgba(1, 1, 1, viewMa.containsMouse ? 0.09 : 0.05)
+                color: root.wash(viewMa.containsMouse ? 0.09 : 0.05)
                 border.width: 1
-                border.color: Qt.rgba(1, 1, 1, 0.1)
+                border.color: root.wash(0.1)
                 anchors.verticalCenter: parent.verticalCenter
                 Accessible.role: Accessible.Button
                 Accessible.name: viewLabel.text
@@ -2202,7 +2226,7 @@ Window {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: { root.listView = !root.listView; if (root.listView) ui.choiceCompose("", -1, -1) }
+                    onClicked: { root.listView = !root.listView; if (root.listView) ui.choiceCompose("", -1, -1, "") }
                 }
             }
             Rectangle {   // Which text the rows show: a two-state switch; both states are written out, and the current one is lit
@@ -2211,9 +2235,9 @@ Window {
                 width: segFocus.implicitWidth + segFull.implicitWidth + 2 * 14 + 6
                 height: 24
                 radius: 8
-                color: Qt.rgba(1, 1, 1, focusToggleMa.containsMouse ? 0.09 : 0.05)
+                color: root.wash(focusToggleMa.containsMouse ? 0.09 : 0.05)
                 border.width: 1
-                border.color: Qt.rgba(1, 1, 1, 0.1)
+                border.color: root.wash(0.1)
                 anchors.verticalCenter: parent.verticalCenter
                 Behavior on color { ColorAnimation { duration: root.dur(120) } }
                 Accessible.role: Accessible.Button
@@ -2224,7 +2248,7 @@ Window {
                     width: (root.focusDiffs ? segFocus.implicitWidth : segFull.implicitWidth) + 14
                     height: parent.height - 6
                     radius: 6
-                    color: root.focusDiffs ? Qt.rgba(root.warn.r, root.warn.g, root.warn.b, 0.2) : Qt.rgba(1, 1, 1, 0.16)
+                    color: root.focusDiffs ? Qt.rgba(root.warn.r, root.warn.g, root.warn.b, 0.2) : root.wash(0.16)
                     Behavior on x { enabled: root.multiShown && !root.calm; NumberAnimation { duration: root.dur(150); easing.type: Easing.OutCubic } }
                     Behavior on width { enabled: root.multiShown && !root.calm; NumberAnimation { duration: root.dur(150); easing.type: Easing.OutCubic } }
                     Behavior on color { ColorAnimation { duration: root.dur(150) } }
@@ -2385,14 +2409,14 @@ Window {
                     color: surfaceTone
                     border.width: 1
                     border.color: ready ? Qt.rgba(root.good.r, root.good.g, root.good.b, 0.55)
-                                        : (dormant ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(laneColor.r, laneColor.g, laneColor.b, Math.min(0.5, 0.26 + 0.2 * en)))
+                                        : (dormant ? root.wash(0.08) : Qt.rgba(laneColor.r, laneColor.g, laneColor.b, Math.min(0.5, 0.26 + 0.2 * en)))
                     Behavior on color { ColorAnimation { duration: root.dur(220) } }
                     Behavior on border.color { ColorAnimation { duration: root.dur(120) } }
                     Behavior on height { enabled: root.multiShown && !root.calm; NumberAnimation { duration: root.dur(200); easing.type: Easing.OutCubic } }
                     EdgeLight {
                         anchors.fill: parent
                         radius: parent.radius
-                        hue: Qt.lighter(lane.laneColor, 1.25)
+                        hue: root.pal.dark ? Qt.lighter(lane.laneColor, 1.25) : lane.laneColor
                         pos: lane.sweep
                         halfW: 0.24 + 0.16 * lane.en
                         peak: root.calm || lane.dormant ? 0 : (lane.st === "listen" ? 0.7 + 0.3 * lane.en : (lane.st === "recognizing" ? 0.9 : (lane.settle < 1 ? 0.9 : 0)))
@@ -2406,7 +2430,7 @@ Window {
                     Rectangle {
                         anchors.fill: parent
                         radius: parent.radius
-                        color: Qt.rgba(1, 1, 1, 0.07)
+                        color: root.wash(0.07)
                         visible: lane.pickable && laneMa.containsMouse
                     }
                     MouseArea {
@@ -2559,8 +2583,8 @@ Window {
             textPx: root.laneTxtPx
             ink: root.ink; paper: root.paper; mute: root.vmute; good: root.good; warn: root.warn
             onTicked: ui.forkTick()
-            onComposed: (text) => ui.choiceCompose(text, forkView.flag("suffix"), forkView.flag("translate"))
-            onCommitted: (text) => ui.choicePickText(root.clampHl(root.choiceData.highlight), text, forkView.flag("suffix"), forkView.flag("translate"))
+            onComposed: (text) => ui.choiceCompose(text, forkView.flag("suffix"), forkView.flag("translate"), text === "" ? "" : forkView.marksOf(forkView.picks))
+            onCommitted: (text) => ui.choicePickText(root.clampHl(root.choiceData.highlight), text, forkView.flag("suffix"), forkView.flag("translate"), forkView.marksOf(forkView.picks))
         }
 
         // ---------- Choice card: one row per text ----------
@@ -2702,7 +2726,7 @@ Window {
                             spacing: 6
                             Rectangle {
                                 width: 20; height: 16; radius: 5
-                                color: crow.selected ? root.good : Qt.rgba(1, 1, 1, 0.12)
+                                color: crow.selected ? root.good : root.wash(0.12)
                                 Behavior on color { ColorAnimation { duration: root.dur(140) } }
                                 Text {
                                     anchors.centerIn: parent
@@ -2863,7 +2887,7 @@ Window {
                         width: cellToggleLbl.implicitWidth + 12
                         height: 18
                         radius: 6
-                        color: cellToggleMa.containsMouse ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.08)
+                        color: cellToggleMa.containsMouse ? root.wash(0.16) : root.wash(0.08)
                         Behavior on color { ColorAnimation { duration: root.dur(120) } }
                         Text {
                             id: cellToggleLbl
@@ -3035,7 +3059,7 @@ Window {
                         spacing: 6
                         Rectangle {
                             width: keyLbl.implicitWidth + 12; height: 18; radius: 5
-                            color: Qt.rgba(1, 1, 1, 0.1)
+                            color: root.wash(0.1)
                             anchors.verticalCenter: parent.verticalCenter
                             Text { id: keyLbl; anchors.centerIn: parent; text: modelData.k; color: root.paper; font.family: root.pal.family; font.pixelSize: 11; font.weight: Font.Medium }
                         }
@@ -3050,7 +3074,7 @@ Window {
                 width: cancelRow.implicitWidth + 20
                 height: 28
                 radius: 8
-                color: Qt.rgba(1, 1, 1, cancelMa.containsMouse ? 0.14 : 0.05)
+                color: root.wash(cancelMa.containsMouse ? 0.14 : 0.05)
                 objectName: "choiceCancel"
                 Accessible.role: Accessible.Button
                 Accessible.name: "都不使用"
@@ -3069,7 +3093,7 @@ Window {
                     Text { text: "都不使用"; color: root.paper; font.family: root.pal.family; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
                     Rectangle {
                         width: escLbl.implicitWidth + 10; height: 16; radius: 4
-                        color: Qt.rgba(1, 1, 1, 0.1)
+                        color: root.wash(0.1)
                         anchors.verticalCenter: parent.verticalCenter
                         Text { id: escLbl; anchors.centerIn: parent; text: "Esc"; color: root.vmute; font.family: root.pal.family; font.pixelSize: 10; font.weight: Font.Medium }
                     }
@@ -3093,7 +3117,7 @@ Window {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: ui.choicePickText(root.clampHl(root.choiceData.highlight), forkView.sentence, forkView.flag("suffix"), forkView.flag("translate"))
+                onClicked: ui.choicePickText(root.clampHl(root.choiceData.highlight), forkView.sentence, forkView.flag("suffix"), forkView.flag("translate"), forkView.marksOf(forkView.picks))
             }
         }
 
@@ -3103,7 +3127,7 @@ Window {
             x: root.cardPad + cancelBtn.x - width - 8 - forkCommitBtn.width - 8
             y: forkCommitBtn.y
             width: recommendLbl.implicitWidth + 22; height: 28; radius: 8
-            color: Qt.rgba(1, 1, 1, recommendMa.containsMouse ? 0.14 : 0.05)
+            color: root.wash(recommendMa.containsMouse ? 0.14 : 0.05)
             border.width: 1
             border.color: root.good
             Accessible.role: Accessible.Button
@@ -3112,7 +3136,7 @@ Window {
             Text { id: recommendLbl; anchors.centerIn: parent; text: "推荐路线"; color: root.good; font.family: root.pal.family; font.pixelSize: 12; font.weight: Font.Bold }
             MouseArea {
                 id: recommendMa
-                function commit() { ui.choicePickText(root.clampHl(root.choiceData.highlight), forkView.recommended, forkView.flag("suffix"), forkView.flag("translate")) }
+                function commit() { ui.choicePickText(root.clampHl(root.choiceData.highlight), forkView.recommended, forkView.flag("suffix"), forkView.flag("translate"), forkView.marksOf(forkView.recommendedPicks)) }
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor

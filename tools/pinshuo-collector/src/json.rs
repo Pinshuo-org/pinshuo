@@ -88,6 +88,10 @@ pub fn event_to_json(boot_id: &str, event: &DecisionEvent) -> Value {
             if !s.utterance_id.is_empty() {
                 object.insert("utterance_id".into(), s.utterance_id.clone().into());
             }
+            if !s.forks.is_empty() {
+                let forks: Vec<Value> = s.forks.iter().map(|f| json!({"start": f.start, "len": f.len, "by_hand": f.by_hand})).collect();
+                object.insert("forks".into(), forks.into());
+            }
             object.insert(
                 "lanes".into(),
                 s.lanes
@@ -185,7 +189,7 @@ mod tests {
 
     #[test]
     fn speech_event_carries_the_timing_of_the_key_and_of_each_engine() {
-        use pinshuo_proto::ingest::{SpeechDecision, SpeechLane};
+        use pinshuo_proto::ingest::{ForkMark, SpeechDecision, SpeechLane};
         let event = DecisionEvent {
             seq: 12,
             time_unix_ms: 3,
@@ -198,11 +202,13 @@ mod tests {
                 hold_ms: 2100,
                 wait_ms: 640,
                 utterance_id: "20261219T114900Z-0a1b2c3d".into(),
+                forks: vec![ForkMark { start: 1, len: 2, by_hand: true }],
             })),
         };
         let line = event_to_json("b", &event);
         assert_eq!((line["hold_ms"].as_u64(), line["wait_ms"].as_u64()), (Some(2100), Some(640)));
         assert_eq!(line["utterance_id"].as_str(), Some("20261219T114900Z-0a1b2c3d"));
+        assert_eq!(line["forks"], json!([{"start": 1, "len": 2, "by_hand": true}]));
         // Without retained audio the key is absent, not an empty string.
         let Some(Payload::Speech(speech)) = &event.payload else { panic!() };
         let bare = DecisionEvent {

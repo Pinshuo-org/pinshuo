@@ -52,6 +52,7 @@ fn event(seq: u64, time_unix_ms: u64, text: &str) -> DecisionEvent {
         seq,
         time_unix_ms,
         payload: Some(Payload::Speech(SpeechDecision {
+            forks: Vec::new(),
             text: text.to_string(),
             selection: SpeechSelection::HumanConfirm as i32,
             ..Default::default()

@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use futures_util::future::join_all;
 use pinshuo_proto::client::{self as pb, session_event, ChooseAction, LaneState, SpeechPhase};
-use pinshuo_proto::ingest::{EngineMissReason, SpeechMissKind, SpeechSelection};
+use pinshuo_proto::ingest::{EngineMissReason, ForkMark, SpeechMissKind, SpeechSelection};
 use pinshuo_proto::engine::{
     self as eng, speech_ack_response, speech_level_response, speech_poll_response,
     speech_poll_result, speech_press_response, speech_release_response, ErrorCode,
@@ -144,6 +144,29 @@ pub(crate) struct LastChoice {
     pub decision_seq: Option<u64>,
     /// The translation direction of that utterance (decision 0066), empty for none. A reopened card translates the confirmed text the way that utterance was asked to be, not the way the toolbar says now.
     pub translate: String,
+    /// Where the forks of the sentence confirmed last stand (decision 0091); empty when it did not come from the fork view.
+    pub forks: Vec<ForkMark>,
+}
+
+/// More marks than any sentence has; a request with more is not believed.
+const MAX_FORK_MARKS: usize = 256;
+
+/// The marks of a CONFIRM (decision 0091) for the export. They are only recorded, so ones that do not fit the sentence are dropped, not refused.
+fn fork_marks(request: &pb::SpeechChooseRequest) -> Vec<ForkMark> {
+    let chars = request.text.chars().count() as u64;
+    let fits = request.forks.len() <= MAX_FORK_MARKS && request.forks.iter().all(|mark| u64::from(mark.start) + u64::from(mark.len) <= chars);
+    if !fits {
+        return Vec::new();
+    }
+    request.forks.iter().map(|mark| ForkMark { start: mark.start, len: mark.len, by_hand: mark.by_hand }).collect()
+}
+
+/// Keeps the audio of a confirmed utterance for its own, longer time (decision 0091), off the session lock.
+fn keep_confirmed_audio(core: &Core, utterance_id: &str) {
+    if let Some(config) = crate::retain::RetainConfig::from_gateway(&core.gateway.config().gateway) {
+        let id = utterance_id.to_string();
+        std::mem::drop(tokio::task::spawn_blocking(move || crate::retain::pin(&config, &id)));
+    }
 }
 
 /// How long the most recent utterance took (decision 0054), kept with the saved choice; empty when there is none.
@@ -929,6 +952,7 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
                 timing: timing.clone(),
                 decision_seq: None,
                 translate: st.speech.as_ref().map(|seg| seg.translate.clone()).unwrap_or_default(),
+                forks: Vec::new(),
             })
         } else {
             None
@@ -1128,7 +1152,11 @@ pub(crate) async fn choose(
                 picked.engine_ids.clear();
             }
             // Export (decision 0049): the person confirmed; this is a trusted label.
+            if let Some(last) = core.last_choice().as_mut() {
+                last.forks = fork_marks(request);
+            }
             let timing = last_choice_timing(core);
+            keep_confirmed_audio(core, &timing.utterance_id);
             let lanes = || last_choice_lanes(core);
             let decision_seq = taps::emit_selected(
                 core,
@@ -1397,6 +1425,7 @@ fn choose_reopened(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSta
                     None => (None, String::new()),
                 }
             };
+            keep_confirmed_audio(core, &last_choice_timing(core).utterance_id);
             // Export (decision 0049): after reopening, a changed choice (or a re-confirmation) records a correction pointing back to this speech's original decision.
             taps::emit(core, &Edge::Rechosen { target, text: &text, engines: &engines });
             let translate = request.translate.as_deref().map(super::speech::direction_code).unwrap_or(translate);

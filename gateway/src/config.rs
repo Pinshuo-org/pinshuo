@@ -170,6 +170,10 @@ pub struct GatewaySection {
     /// Upper limit of the retained audio's total size in MiB (decision 0056); the oldest files are deleted first when over it. Default 256, range 1 to 1048576.
     #[serde(default = "default_speech_audio_retain_max_mb")]
     pub speech_audio_retain_max_mb: u32,
+    /// Days to keep the audio of utterances a person confirmed on the choice card (decision 0091); not written, they are kept like the rest. Range 1 to 3650.
+    /// The size limit above still holds, and takes unconfirmed audio first.
+    #[serde(default)]
+    pub speech_audio_retain_confirmed_days: Option<u32>,
     /// Evaluation corpus file (decision 0032), **off by default**: not written, an empty string or `"off"` all record nothing. Only when a path is written are the segments confirmed by the user on the choice card recorded,
     /// each engine's own recognized text and the final committed text, one line per time, written only to this local file (permission 0600), not to logs, not sent out.
     /// This is the exception to "records have no recognized text" (decision 0007, item 8), used to replay the merge and voting algorithms offline;
@@ -1134,6 +1138,12 @@ impl GatewayConfig {
                     "must be between 1 and {MAX_SPEECH_AUDIO_RETAIN_MAX_MB}, got {}",
                     self.gateway.speech_audio_retain_max_mb
                 ),
+            ));
+        }
+        if let Some(days) = self.gateway.speech_audio_retain_confirmed_days.filter(|days| !(1..=MAX_SPEECH_AUDIO_RETAIN_DAYS).contains(days)) {
+            return Err(invalid(
+                "gateway.speech_audio_retain_confirmed_days".to_string(),
+                format!("must be between 1 and {MAX_SPEECH_AUDIO_RETAIN_DAYS}, got {days}"),
             ));
         }
         let retain = &self.gateway.speech_audio_retain_command;

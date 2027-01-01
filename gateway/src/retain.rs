@@ -45,6 +45,8 @@ pub(crate) struct RetainConfig {
     pub command: Vec<String>,
     pub max_age: Duration,
     pub max_bytes: u64,
+    /// Age limit for the audio of utterances a person confirmed (decision 0091); `None` treats them like the rest.
+    pub confirmed_max_age: Option<Duration>,
 }
 
 impl RetainConfig {
@@ -59,6 +61,7 @@ impl RetainConfig {
             command: section.speech_audio_retain_command.clone(),
             max_age: Duration::from_secs(u64::from(section.speech_audio_retain_days) * 86_400),
             max_bytes: u64::from(section.speech_audio_retain_max_mb) * 1024 * 1024,
+            confirmed_max_age: section.speech_audio_retain_confirmed_days.map(|days| Duration::from_secs(u64::from(days) * 86_400)),
         })
     }
 }
@@ -123,6 +126,22 @@ impl Drop for Marker {
     }
 }
 
+/// Marks a confirmed utterance with an empty `<dir>/<yyyy-mm-dd>/<id>.confirmed`, 0600 (decision 0091), so pruning keeps its audio for `confirmed_max_age`.
+/// The audio may still be in the encoder; the marker does not wait for it. Does nothing without that setting, or for an id this Gateway did not make.
+pub(crate) fn pin(config: &RetainConfig, id: &str) {
+    use std::os::unix::fs::OpenOptionsExt;
+    if config.confirmed_max_age.is_none() || !id.is_ascii() || id.len() < 8 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return;
+    }
+    let day_dir = config.dir.join(format!("{}-{}-{}", &id[..4], &id[4..6], &id[6..8]));
+    let made = private_dir(&config.dir)
+        .and_then(|()| private_dir(&day_dir))
+        .and_then(|()| fs::OpenOptions::new().write(true).create(true).mode(0o600).open(day_dir.join(format!("{id}.confirmed"))));
+    if let Err(e) = made {
+        eprintln!("pinshuo-gateway: a confirmed recording could not be marked: {}", e.kind());
+    }
+}
+
 /// Days since 1970-01-01 to (year, month, day) in the proleptic Gregorian calendar (Howard Hinnant's algorithm).
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
@@ -163,8 +182,8 @@ fn submit_limited(
         match result {
             Ok(()) => {
                 let dir = config.dir.clone();
-                let (max_age, max_bytes) = (config.max_age, config.max_bytes);
-                let _ = tokio::task::spawn_blocking(move || prune(&dir, max_age, max_bytes, SystemTime::now())).await;
+                let (max_age, max_bytes, confirmed) = (config.max_age, config.max_bytes, config.confirmed_max_age);
+                let _ = tokio::task::spawn_blocking(move || prune(&dir, max_age, confirmed, max_bytes, SystemTime::now())).await;
             }
             // Only the category: never the audio, never what was said.
             Err(reason) => eprintln!("pinshuo-gateway: audio retention failed: {reason}"),
@@ -241,10 +260,12 @@ fn is_day_dir(name: &str) -> bool {
 
 /// Deletes retained audio older than `max_age`, then the oldest files until the total is at most `max_bytes`. Leftover `.part` and `.recording` files and empty day directories go too.
 /// It only looks at `<dir>/<yyyy-mm-dd>/*.opus[.part]` and `*.recording`, so a mistaken directory setting cannot make it delete other files.
-pub(crate) fn prune(dir: &Path, max_age: Duration, max_bytes: u64, now: SystemTime) {
+pub(crate) fn prune(dir: &Path, max_age: Duration, confirmed_max_age: Option<Duration>, max_bytes: u64, now: SystemTime) {
     let Ok(days) = fs::read_dir(dir) else { return };
-    let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
+    // Confirmed last, so the size limit takes the others first.
+    let mut files: Vec<(bool, SystemTime, u64, PathBuf)> = Vec::new();
     let mut day_dirs = Vec::new();
+    let mut markers = Vec::new();
     for day in days.flatten() {
         let path = day.path();
         if !is_day_dir(&day.file_name().to_string_lossy()) || !path.is_dir() {
@@ -256,6 +277,10 @@ pub(crate) fn prune(dir: &Path, max_age: Duration, max_bytes: u64, now: SystemTi
             let name = entry.file_name().to_string_lossy().into_owned();
             // Unfinished: an encoder's output, or a recording marker. Never counted, removed only when a crash left it behind.
             let unfinished = name.ends_with(".opus.part") || name.ends_with(".recording");
+            if name.ends_with(".confirmed") {
+                markers.push(entry.path());
+                continue;
+            }
             if !unfinished && !name.ends_with(".opus") {
                 continue;
             }
@@ -265,21 +290,29 @@ pub(crate) fn prune(dir: &Path, max_age: Duration, max_bytes: u64, now: SystemTi
             }
             let modified = meta.modified().unwrap_or(UNIX_EPOCH);
             let age = now.duration_since(modified).unwrap_or_default();
-            if (unfinished && age > STALE_PART) || (!unfinished && age > max_age) {
+            let confirmed = confirmed_max_age.filter(|_| name.strip_suffix(".opus").is_some_and(|id| path.join(format!("{id}.confirmed")).exists()));
+            if (unfinished && age > STALE_PART) || (!unfinished && age > confirmed.unwrap_or(max_age)) {
                 let _ = fs::remove_file(entry.path());
             } else if !unfinished {
-                files.push((modified, meta.len(), entry.path()));
+                files.push((confirmed.is_some(), modified, meta.len(), entry.path()));
             }
         }
     }
-    let mut total: u64 = files.iter().map(|(_, len, _)| len).sum();
+    let mut total: u64 = files.iter().map(|(_, _, len, _)| len).sum();
     files.sort();
-    for (_, len, path) in files {
+    for (_, _, len, path) in files {
         if total <= max_bytes {
             break;
         }
         if fs::remove_file(&path).is_ok() {
             total -= len;
+        }
+    }
+    // A marker goes once its audio is gone (after a grace time: the audio may still be in the encoder).
+    for marker in markers {
+        let age = fs::metadata(&marker).ok().and_then(|m| m.modified().ok()).and_then(|t| now.duration_since(t).ok()).unwrap_or_default();
+        if age > STALE_PART && !marker.with_extension("opus").exists() {
+            let _ = fs::remove_file(marker);
         }
     }
     for day in day_dirs {
@@ -299,6 +332,7 @@ mod tests {
             command: command.iter().map(|s| s.to_string()).collect(),
             max_age: Duration::from_secs(30 * 86_400),
             max_bytes: 1 << 20,
+            confirmed_max_age: None,
         }
     }
 
@@ -454,7 +488,7 @@ mod tests {
         touch(&dir.path().join("2026-12-10/a.opus"), 100, day(9), now);
         touch(&dir.path().join("2026-12-15/b.opus"), 100, day(4), now);
         touch(&dir.path().join("2026-12-18/c.opus"), 100, day(1), now);
-        prune(dir.path(), day(30), 250, now);
+        prune(dir.path(), day(30), None, 250, now);
         // The 60-day-old file goes by age; of the remaining 300 bytes the oldest goes to get under 250.
         assert!(!dir.path().join("2026-10-01").exists(), "an emptied day directory is removed");
         assert!(!dir.path().join("2026-12-10/a.opus").exists());
@@ -473,7 +507,7 @@ mod tests {
         touch(&dir.path().join("2026-12-18/writing.opus.part"), 10, Duration::from_secs(5), now);
         touch(&dir.path().join("2026-12-18/crashed.recording"), 0, Duration::from_secs(7200), now);
         touch(&dir.path().join("2026-12-18/speaking.recording"), 0, Duration::from_secs(5), now);
-        prune(dir.path(), Duration::from_secs(86_400), 0, now);
+        prune(dir.path(), Duration::from_secs(86_400), None, 0, now);
         assert!(dir.path().join("notes/readme.opus").exists(), "not a day directory");
         assert!(dir.path().join("2026-12-18/readme.txt").exists(), "not an audio file");
         assert!(!dir.path().join("2026-12-18/crashed.opus.part").exists());
@@ -497,6 +531,32 @@ mod tests {
 
     #[test]
     fn pruning_a_missing_directory_is_a_no_op() {
-        prune(Path::new("/nonexistent/pinshuo-audio"), Duration::from_secs(1), 0, SystemTime::now());
+        prune(Path::new("/nonexistent/pinshuo-audio"), Duration::from_secs(1), None, 0, SystemTime::now());
+    }
+
+    #[test]
+    fn a_confirmed_utterance_is_kept_longer_and_goes_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config(dir.path(), CAT);
+        config.confirmed_max_age = Some(Duration::from_secs(365 * 86_400));
+        let day = dir.path().join("2026-12-19");
+        fs::create_dir_all(&day).unwrap();
+        let confirmed = day.join("20261219T114900Z-0a1b2c3d.opus");
+        let other = day.join("20261219T115000Z-0a1b2c3e.opus");
+        fs::write(&confirmed, [0u8; 100]).unwrap();
+        fs::write(&other, [0u8; 100]).unwrap();
+        pin(&config, "20261219T114900Z-0a1b2c3d");
+        assert_eq!(fs::metadata(day.join("20261219T114900Z-0a1b2c3d.confirmed")).unwrap().permissions().mode() & 0o777, 0o600);
+
+        // Over the size limit: the unconfirmed one goes although it is newer.
+        prune(dir.path(), config.max_age, config.confirmed_max_age, 150, SystemTime::now());
+        assert!(confirmed.exists() && !other.exists());
+        // Past the common age, within its own.
+        let later = SystemTime::now() + Duration::from_secs(60 * 86_400);
+        prune(dir.path(), config.max_age, config.confirmed_max_age, 1 << 20, later);
+        assert!(confirmed.exists());
+        // Past its own too; the marker follows.
+        prune(dir.path(), config.max_age, config.confirmed_max_age, 1 << 20, SystemTime::now() + Duration::from_secs(400 * 86_400));
+        assert!(!day.exists());
     }
 }

@@ -38,7 +38,7 @@ use crate::commit_watch::SETTLE_WINDOW;
 use crate::host::{TimerHandle, UiHost};
 use crate::session::{GatewaySession, SessionLease};
 use crate::speech_engines::read_speech_engine_preference;
-use crate::ui_client::OptionPicks;
+use crate::ui_client::{Composed, OptionPicks};
 use crate::translate_direction::{first_translate_direction, read_translate_direction, untranslated_hint};
 use crate::types::{CallKind, CallResult};
 use crate::ui_client::UiClient;
@@ -411,7 +411,7 @@ struct Inner {
     /// The open choice card (highlight and countdown updated by pushes from the Gateway).
     choice: RefCell<Option<SpeechChoice>>,
     /// The sentence the user put together on the choice card (decision 0088); empty when none. Confirming the highlighted item commits it instead.
-    composed: RefCell<String>,
+    composed: RefCell<Composed>,
     /// Switches set on the choice card and not yet confirmed (for Enter), and the suffix switch of the confirmed sentence, until its final result (decision 0090).
     composed_picks: Cell<OptionPicks>,
     confirmed_suffix: Cell<Option<bool>>,
@@ -505,7 +505,7 @@ impl VoiceController {
                 lanes: RefCell::new(Vec::new()),
                 record: RefCell::new(Vec::new()),
                 choice: RefCell::new(None),
-                composed: RefCell::new(String::new()),
+                composed: RefCell::new(Composed::default()),
                 composed_picks: Cell::new(OptionPicks::default()),
                 confirmed_suffix: Cell::new(None),
                 last_choice_id: Cell::new(0),
@@ -1254,7 +1254,7 @@ impl Inner {
         // The choice card replaces the lane view: when it is open, only the choice card is given.
         if let Some(choice) = &*self.choice.borrow() {
             content.options = commit_options(choice, self.host.program().as_deref());
-            content.composed = self.composed.borrow().clone();
+            content.composed = self.composed.borrow().text.clone();
             content.fork_key = self.fork_key.get();
             content.choice = Some(choice.clone());
             content.record = self.record.borrow().clone();
@@ -1303,7 +1303,7 @@ impl Inner {
         }
         if choice.choice_id != self.last_choice_id.get() {
             // A reopened card brings the sentence that was put together last time, if any.
-            *self.composed.borrow_mut() = choice.composed.clone();
+            *self.composed.borrow_mut() = Composed { text: choice.composed.clone(), forks: Vec::new() };
             self.composed_picks.set(OptionPicks::default());
         }
         self.last_choice_id.set(choice.choice_id);
@@ -1340,7 +1340,7 @@ impl Inner {
                 if self.forks_showing() {
                     self.fork_press(ForkKey::Column, key.digit as u32, highlight);
                 } else if key.digit >= 1 && key.digit as u32 <= count {
-                    self.confirm_choice(key.digit as u32 - 1, String::new(), OptionPicks::default());
+                    self.confirm_choice(key.digit as u32 - 1, Composed::default(), OptionPicks::default());
                 }
             }
             ChoiceKeyKind::Left => self.arrow(ForkKey::Left, (highlight + count - 1) % count, highlight),
@@ -1398,11 +1398,11 @@ impl Inner {
         if self.choice.borrow().is_none() || self.choice_pending.get() {
             return;
         }
-        self.confirm_choice(index, String::new(), OptionPicks::default());
+        self.confirm_choice(index, Composed::default(), OptionPicks::default());
     }
 
     /// Mouse input on a choice card with forks (decision 0088): `Some(index)` confirms, `None` only remembers the sentence and stops the countdown.
-    fn choice_input(&self, index: Option<u32>, text: String, picks: OptionPicks) {
+    fn choice_input(&self, index: Option<u32>, text: Composed, picks: OptionPicks) {
         if let Some(index) = index {
             self.confirm_choice(index, text, picks);
             return;
@@ -1453,7 +1453,7 @@ impl Inner {
             _ => return,
         }
         // Another item was asked for, so the sentence put together on the earlier one no longer applies.
-        self.composed.borrow_mut().clear();
+        *self.composed.borrow_mut() = Composed::default();
         self.composed_picks.set(OptionPicks::default());
         self.stop_countdown(index);
     }
@@ -1470,7 +1470,7 @@ impl Inner {
         }
     }
 
-    fn confirm_choice(&self, index: u32, text: String, picks: OptionPicks) {
+    fn confirm_choice(&self, index: u32, text: Composed, picks: OptionPicks) {
         match self.choice_len() {
             Some(len) if !self.choice_pending.get() && index < len => {}
             _ => return,
@@ -1484,10 +1484,10 @@ impl Inner {
             _ => None,
         };
         self.confirmed_suffix.set(picks.suffix);
-        let sent = if text.is_empty() && translate.is_none() {
+        let sent = if text.text.is_empty() && translate.is_none() {
             self.send_choose(ChooseAction::Confirm, index)
         } else {
-            self.send(|choice_id| self.session.client().speech_confirm_text(&self.session.id(), choice_id, index, text, translate))
+            self.send(|choice_id| self.session.client().speech_confirm_text(&self.session.id(), choice_id, index, text.text, text.forks, translate))
         };
         if sent {
             return; // the Gateway will push SpeechFinal afterwards, which ends it

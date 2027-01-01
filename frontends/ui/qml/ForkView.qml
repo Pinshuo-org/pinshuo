@@ -16,6 +16,7 @@ Item {
     property color mute
     property color good
     property color warn
+    function wash(a) { return Qt.rgba(paper.r, paper.g, paper.b, a) }
     property bool interactive: true           // false while recognition is still going on: the readings only show, nothing is picked yet
     property string frameStyle: "blink"       // Settings `voice-fork-frame`: blink, slow, fast, steady or off
     property string frameColor: "yellow"      // Settings `voice-fork-frame-color`; yellow and green are the theme's
@@ -197,16 +198,20 @@ Item {
     }
     readonly property string recommended: sentenceOf(recommendedPicks)
     // The sentence with reading `at[n]` taken at the n-th fork
-    function sentenceOf(at) {
-        var p = (choice && choice.forks) || [], out = "", f = 0
+    function sentenceOf(at) { return walk(at).text }
+    // Decision 0091: "start,length,byHand;…" for every fork of that sentence, counted in Unicode characters
+    function marksOf(at) { return stray ? "" : walk(at).marks.join(";") }
+    function walk(at) {
+        var p = (choice && choice.forks) || [], out = "", f = 0, marks = []
         for (var i = 0; i < p.length; ++i) {
-            var next = p[i]
-            if (typeof next !== "string") { next = next.r[at[f] < next.r.length ? at[f] : 0].t; ++f }
+            var next = p[i], fork = typeof next !== "string"
+            if (fork) next = next.r[at[f] < next.r.length ? at[f] : 0].t
             // Two English words must not run together when a reading is put where the base text had nothing.
             if (/[A-Za-z0-9]$/.test(out) && /^[A-Za-z0-9]/.test(next)) out += " "
+            if (fork) { marks.push(Array.from(out).length + "," + Array.from(next).length + "," + (handPicked[f] === true ? 1 : 0)); ++f }
             out += next
         }
-        return out
+        return { text: out, marks: marks }
     }
 
     implicitHeight: (view.columns.length || view.reserve ? view.lineH + 6 : 0) + line.implicitHeight
@@ -569,7 +574,7 @@ Item {
                     x: -6; y: view.lead - 4
                     width: cell.width + 12; height: cell.height - view.lead + 2
                     radius: 12
-                    color: Qt.rgba(1, 1, 1, 0.1)
+                    color: view.wash(0.1)
                 }
                 Behavior on width { enabled: cell.settled; NumberAnimation { duration: view.dur(200); easing.type: Easing.OutQuint } }
 
@@ -594,9 +599,9 @@ Item {
                         Behavior on color { ColorAnimation { duration: view.dur(160) } }
                         width: cell.width; height: view.nodeH
                         radius: 10
-                        color: taken ? Qt.tint(view.ink, Qt.rgba(view.good.r, view.good.g, view.good.b, 0.2)) : Qt.tint(view.ink, Qt.rgba(1, 1, 1, 0.07))
+                        color: taken ? Qt.tint(view.ink, Qt.rgba(view.good.r, view.good.g, view.good.b, 0.2)) : Qt.tint(view.ink, view.wash(0.07))
                         border.width: 1
-                        border.color: Qt.rgba(1, 1, 1, 0.1)
+                        border.color: view.wash(0.1)
                         Accessible.role: Accessible.RadioButton
                         Accessible.name: reading ? (reading.t || "不要这段") + "，" + reading.names.join("、") : ""
                         Accessible.checked: on
@@ -638,7 +643,7 @@ Item {
                             x: parent.width - width + 4; y: -6
                             width: tag.implicitWidth + 6; height: 12; radius: 4
                             color: view.ink
-                            border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.16)
+                            border.width: 1; border.color: view.wash(0.16)
                             Text { id: tag; anchors.centerIn: parent; text: "×" + cell.places; color: view.mute; font.family: view.family; font.pixelSize: 9 }
                         }
                     }
@@ -771,9 +776,9 @@ Item {
                     readonly property bool framed: taken || (index === 0 && view.set[column.index] !== !column.option.on)
                     y: view.yOf(index)
                     width: view.optionW; height: view.nodeH; radius: 10
-                    color: taken ? Qt.tint(view.ink, Qt.rgba(view.good.r, view.good.g, view.good.b, 0.2)) : Qt.tint(view.ink, Qt.rgba(1, 1, 1, 0.07))
+                    color: taken ? Qt.tint(view.ink, Qt.rgba(view.good.r, view.good.g, view.good.b, 0.2)) : Qt.tint(view.ink, view.wash(0.07))
                     border.width: framed ? 1.5 : 1
-                    border.color: taken ? view.good : framed ? view.paper : Qt.rgba(1, 1, 1, 0.1)
+                    border.color: taken ? view.good : framed ? view.paper : view.wash(0.1)
                     Accessible.role: Accessible.RadioButton
                     Accessible.name: view.labelOf(column.option.kind, value)
                     Accessible.checked: framed
@@ -889,7 +894,7 @@ Item {
         y: 0; z: 4
         width: chipText.implicitWidth + 12; height: 16; radius: 5
         color: view.ink
-        border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.24)
+        border.width: 1; border.color: view.wash(0.24)
         Text { id: chipText; anchors.centerIn: parent; text: view.named ? view.named.text : ""; color: view.paper; font.family: view.family; font.pixelSize: 10 }
     }
 
@@ -1043,7 +1048,7 @@ Item {
             width: more.implicitWidth + 16
             height: 24
             radius: 12
-            color: Qt.tint(view.ink, Qt.rgba(1, 1, 1, pageArea.containsMouse ? 0.2 : 0.12))
+            color: Qt.tint(view.ink, view.wash(pageArea.containsMouse ? 0.2 : 0.12))
             Accessible.role: Accessible.Button
             Accessible.name: (edge.before ? "左边" : "右边") + more.text
             Accessible.onPressAction: pageArea.page()

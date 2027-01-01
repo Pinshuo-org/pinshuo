@@ -148,6 +148,8 @@ impl AudioStore {
         let mut removed = Removed::default();
         for entry in self.list(filter)? {
             fs::remove_file(&entry.path).map_err(|e| io(&entry.path, e))?;
+            // The Gateway's "a person confirmed this" marker (decision 0091); there may be none.
+            let _ = fs::remove_file(entry.path.with_extension("confirmed"));
             removed.files += 1;
             removed.bytes += entry.bytes;
         }

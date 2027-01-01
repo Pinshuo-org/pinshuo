@@ -204,6 +204,11 @@ pub(super) fn speech(
     timing: &SpeechTiming,
     lanes: impl FnOnce() -> Vec<(String, String)>,
 ) -> Option<u64> {
+    // Decision 0091: only a person's confirmation has marks (read before recording: the saved choice has its own lock).
+    let forks = match (selection, core.last_choice().as_ref()) {
+        (SpeechSelection::HumanConfirm, Some(last)) => last.forks.clone(),
+        _ => Vec::new(),
+    };
     let seq = core.record_decision(|| {
         Payload::Speech(SpeechDecision {
             lanes: lanes()
@@ -220,6 +225,7 @@ pub(super) fn speech(
             hold_ms: millis(timing.hold),
             wait_ms: millis(timing.wait),
             utterance_id: timing.utterance_id.clone(),
+            forks,
         })
     });
     // Recorded on the latest choice; when the choice card is reopened and a different item is picked, the correction event uses it to point back at this decision.

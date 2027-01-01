@@ -422,12 +422,13 @@ impl Client {
             engine_id: String::new(),
             text: String::new(),
             translate: None,
+            forks: Vec::new(),
         })
     }
 
     /// CONFIRM with a sentence put together from several items (decision 0088); an empty `text` is the plain CONFIRM of `index`.
     /// `translate` overrides the utterance's translation direction (decision 0090; `Some("")` for none, `None` keeps it).
-    pub fn speech_confirm_text(&self, session_id: &str, choice_id: u64, index: u32, text: String, translate: Option<String>) -> Result<(), CallResult> {
+    pub fn speech_confirm_text(&self, session_id: &str, choice_id: u64, index: u32, text: String, forks: Vec<pinshuo_proto::ui::ForkMark>, translate: Option<String>) -> Result<(), CallResult> {
         self.speech_choose_request(pb::SpeechChooseRequest {
             session_id: session_id.to_string(),
             choice_id,
@@ -436,6 +437,7 @@ impl Client {
             engine_id: String::new(),
             text,
             translate,
+            forks: forks.into_iter().map(|mark| pb::ForkMark { start: mark.start, len: mark.len, by_hand: mark.by_hand }).collect(),
         })
     }
 
@@ -449,6 +451,7 @@ impl Client {
             engine_id: engine_id.to_string(),
             text: String::new(),
             translate: None,
+            forks: Vec::new(),
         })
     }
 
