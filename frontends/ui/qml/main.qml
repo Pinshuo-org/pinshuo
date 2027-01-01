@@ -1894,6 +1894,8 @@ Window {
     // Selection rate strip: between the title row and the channels, one cell per engine, showing the share of its text you picked over the last 90 days (the number and a 0 to 100% bar) and the count.
     // An engine without records reads "无记录" (no records), not 0%. On the choice card, the engine of the highlighted row reads brightest with the selected green, and the others step back,
     // and engines without text on the card are dimmed: moving the highlight shows whose record it is.
+    // While recognition goes on, the cell of every engine that has not finished blinks its frame; it stops when that engine is done,
+    // so at the last moment you see which ones are still being waited for (steady with reduced motion).
     component RecordStrip: Item {
         id: strip
         property var lit: null            // Choice card: the list of engine ids for the highlighted row; null in the channel view
@@ -1935,6 +1937,7 @@ Window {
                 }
                 readonly property bool isLit: strip.lit === null || strip.lit.indexOf(modelData.id) >= 0
                 readonly property bool marked: strip.lit !== null && isLit && onCard
+                readonly property bool working: root.laneOn && root.laneList.some(function (l) { return l.id === modelData.id && (l.state === "listen" || l.state === "recognizing") })
                 readonly property real inner: width - 16
                 x: strip.cellsX + index * (strip.cellW + strip.cellGap)
                 width: strip.cellW
@@ -1950,6 +1953,17 @@ Window {
                 property real shown: strip.fillAnim && !root.calm ? 0 : 1
                 Component.onCompleted: shown = 1
                 Behavior on shown { enabled: strip.fillAnim && !root.calm; NumberAnimation { duration: root.dur(420); easing.type: Easing.OutCubic } }
+
+                Rectangle {   // Still working: the frame blinks. All cells follow one clock, so they blink together.
+                    objectName: "recordWorking"
+                    anchors.fill: parent
+                    visible: cell.working
+                    radius: cell.radius
+                    color: Qt.rgba(cell.hue.r, cell.hue.g, cell.hue.b, 0.1)
+                    border.width: 2
+                    border.color: Qt.lighter(cell.hue, 1.25)
+                    opacity: root.calm ? 1 : 0.55 + 0.45 * Math.cos(root.t * 7)
+                }
 
                 Text {
                     id: cellName
