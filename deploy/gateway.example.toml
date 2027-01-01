@@ -110,6 +110,8 @@ speech_final_timeout_ms = 10000
 # speech_audio_retain_command = ["opusenc", "--quiet", "--speech", "--bitrate", "8", "--framesize", "60", "--raw", "--raw-rate", "16000", "--raw-chan", "1", "--raw-bits", "16", "-", "{output}"]
 # Retained audio older than this many days is deleted (default 30, range 1 to 3650); when the total passes the size limit in MiB (default 256, range 1 to 1048576) the oldest is deleted first.
 # speech_audio_retain_days = 30
+# Days to keep the audio of utterances you confirmed on the choice card (decision 0091); unset keeps them like the rest. The size limit still holds and takes the others first.
+# speech_audio_retain_confirmed_days = 365
 # speech_audio_retain_max_mb = 256
 # Evaluation corpus (decision 0032), off by default. Recording happens only when a path is written: the segments a person confirmed on the selection card, each engine's own recognized text and the committed text,
 # written only to this local file (mode 0600), not into logs and not sent out. To clear it, delete the file. Replay: pinshuo-gateway --eval-corpus <file>

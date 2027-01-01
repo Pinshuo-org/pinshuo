@@ -59,6 +59,8 @@ export_listen = "unix:/run/pinshuo/export.sock"
 # (host ~/.local/share/pinshuo/history/audio, mode 0700), for later speech quality evaluation and spoken-language coaching. Uncommenting it is consent to keep your own voice on this machine, in the clear. To clear it, delete that directory.
 # Needs the Gateway image rebuilt (it now has opusenc) and a restart. Old files are deleted after 30 days or when the total passes 256 MiB (speech_audio_retain_days, speech_audio_retain_max_mb).
 speech_audio_retain_dir = "/var/lib/pinshuo/history/audio"
+# Audio of utterances confirmed on the choice card is kept for a year (decision 0091).
+speech_audio_retain_confirmed_days = 365
 
 # How much of one recording the Gateway keeps, for resending and for the retained file (default 60 seconds; a longer recording loses its beginning). 600 is the maximum, about 19 MB in memory.
 # The speech backends still recognise at most the first 120 seconds (MAX_AUDIO_S), so only the retained audio covers the whole recording.
