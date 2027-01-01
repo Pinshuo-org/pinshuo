@@ -17,7 +17,7 @@ pub enum FrontendError {
     #[error("listen address {address} is already in use")]
     AddressInUse { address: String },
 
-    /// The Unix socket path already exists. The Gateway does not overwrite or delete existing files; the operator must handle it.
+    /// The Unix socket path already exists and is not a leftover socket. The Gateway does not overwrite or delete it; the operator must handle it.
     #[error("unix socket path already exists, not overwriting: {}", path.display())]
     SocketPathExists { path: PathBuf },
 

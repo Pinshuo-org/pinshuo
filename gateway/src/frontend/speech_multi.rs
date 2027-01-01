@@ -533,6 +533,7 @@ pub(crate) async fn release(
             match result {
                 Ok(()) => multi.lanes[*index].state = LaneState::Recognizing,
                 Err(failure) => {
+                    eprintln!("multi-engine speech: engine {} failed at release", multi.lanes[*index].id);
                     last_failure = failure;
                     multi.lanes[*index].state = LaneState::Failed;
                 }
@@ -687,7 +688,10 @@ async fn lane_task(
                 }
                 Some(speech_poll_result::State::NoSpeech(_))
                 | Some(speech_poll_result::State::Pending(_)) => {}
-                None => lane.state = LaneState::Failed,
+                None => {
+                    log_failed_lane(&id);
+                    lane.state = LaneState::Failed;
+                }
             }
         }
         emit_lanes(&mut st);
@@ -763,10 +767,16 @@ async fn fail_lane(core: &Arc<Core>, session: &Arc<Session>, gen: u64, index: us
         return;
     }
     if let Some(multi) = st.speech.as_mut().and_then(|seg| seg.multi.as_mut()) {
+        log_failed_lane(&multi.lanes[index].id);
         multi.lanes[index].state = LaneState::Failed;
     }
     emit_lanes(&mut st);
     try_finish(core, session, &mut st, gen).await;
+}
+
+/// Engine id only: nothing the engine said is logged.
+fn log_failed_lane(id: &str) {
+    eprintln!("multi-engine speech: engine {id} failed while recognizing");
 }
 
 /// Acknowledge one engine's final result. It also counts as success if the engine no longer has this session.
@@ -801,8 +811,10 @@ async fn timeout_task(core: Arc<Core>, session: Arc<Session>, gen: u64, deadline
     if !st.speech.as_ref().is_some_and(Segment::is_recognizing) {
         return;
     }
+    let waited = st.speech.as_ref().and_then(Segment::timing).map_or(0, |(_, wait)| wait.as_millis());
     if let Some(multi) = st.speech.as_mut().and_then(|seg| seg.multi.as_mut()) {
         for lane in multi.lanes.iter_mut().filter(|lane| !lane.terminal()) {
+            eprintln!("multi-engine speech: engine {} timed out, no answer {waited} ms after release", lane.id);
             lane.state = LaneState::Failed;
             lane.timed_out = true;
         }

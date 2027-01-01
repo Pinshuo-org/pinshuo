@@ -2,13 +2,14 @@
 //!
 //! - The connection number (`ConnId`) is put into each request's extensions via tonic's `Connected` mechanism; OpenSession uses it to record which connection a session belongs to.
 //! - When a connection closes (`TrackedIo` is dropped), all sessions opened on it are released (`session::connection_closed`).
-//! - The Unix socket file's permissions are set to 0600 so only this user can connect; an existing path is not overwritten.
+//! - The Unix socket file's permissions are set to 0600 so only this user can connect. A leftover socket with no listener (a process that was killed
+//!   before deleting it) is removed and bound again; a socket somebody listens on, or any other file, is never overwritten.
 //! - Shutting down the service: first release all sessions (pinyin compositions are reset on the backend), then stop accepting connections;
 //!   there is a grace period for in-flight requests, after which they are aborted. The socket file is deleted at shutdown.
 
 use std::io;
 use std::net::SocketAddr;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -56,7 +57,8 @@ enum Listener {
 }
 
 impl FrontendListener {
-    /// Binds per the config. If the address is in use, the path already exists, or the parent directory is missing, returns an error directly, without picking another address or deleting existing files.
+    /// Binds per the config. If the address is in use, the path already exists, or the parent directory is missing, returns an error directly, without picking another address.
+    /// The only existing file it deletes is a Unix socket nobody is listening on.
     pub async fn bind(address: &ListenAddress) -> Result<Self, FrontendError> {
         Ok(Self {
             listener: bind_listener(address).await?,
@@ -181,6 +183,14 @@ async fn bind_listener(address: &ListenAddress) -> Result<Listener, FrontendErro
 }
 
 async fn bind_unix(path: &Path) -> Result<Listener, FrontendError> {
+    // The socket directory outlives a reboot when it is a bind mount, so a socket left by a killed process would otherwise stop every later start.
+    if is_stale_socket(path) {
+        eprintln!("removing stale socket with no listener {}", path.display());
+        std::fs::remove_file(path).map_err(|source| FrontendError::Bind {
+            address: path.display().to_string(),
+            source,
+        })?;
+    }
     // symlink_metadata also finds dangling symbolic links; they likewise count as "already exists".
     if std::fs::symlink_metadata(path).is_ok() {
         return Err(FrontendError::SocketPathExists {
@@ -210,6 +220,15 @@ async fn bind_unix(path: &Path) -> Result<Listener, FrontendError> {
         listener,
         path: path.to_path_buf(),
     })
+}
+
+/// A socket file that refuses connections. False when somebody listens on it, when it is not a socket (a symbolic link included), or when it cannot be inspected.
+fn is_stale_socket(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_socket())
+        && matches!(
+            std::os::unix::net::UnixStream::connect(path),
+            Err(err) if err.kind() == io::ErrorKind::ConnectionRefused
+        )
 }
 
 async fn bind_tcp(addr: SocketAddr) -> Result<Listener, FrontendError> {

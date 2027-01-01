@@ -2020,6 +2020,23 @@ async fn listen_errors_are_reported_without_changing_the_address() {
     );
     assert_eq!(std::fs::read(&existing).expect("original file still exists"), b"keep");
 
+    // A socket somebody listens on is left alone; once nobody does (the process was killed before deleting it), it is replaced.
+    let socket = dir.path().join("left.sock");
+    let live = std::os::unix::net::UnixListener::bind(&socket).expect("live socket");
+    let err = FrontendListener::bind(&ListenAddress::Unix(socket.clone()))
+        .await
+        .err()
+        .expect("binding a live socket should fail");
+    assert!(
+        matches!(err, FrontendError::SocketPathExists { .. }),
+        "got {err:?}"
+    );
+    drop(live);
+    assert!(socket.exists(), "dropping a std listener leaves the file behind");
+    FrontendListener::bind(&ListenAddress::Unix(socket))
+        .await
+        .expect("a leftover socket is replaced");
+
     // Parent directory does not exist.
     let missing = dir.path().join("no-such-dir").join("gw.sock");
     let err = FrontendListener::bind(&ListenAddress::Unix(missing))
