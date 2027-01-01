@@ -335,6 +335,36 @@ fn config_home() -> PathBuf {
     }
 }
 
+/// macOS has no kdeglobals: light or dark comes from the global preference `AppleInterfaceStyle`, which is set (to "Dark") only in dark mode.
+/// Asked through CoreFoundation, which is cheap enough to do each time a card appears and sees a switch made while the helper runs.
+#[cfg(target_os = "macos")]
+fn macos_is_dark() -> bool {
+    use std::ffi::{c_char, c_void};
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        static kCFPreferencesCurrentApplication: *const c_void;
+        fn CFStringCreateWithCString(alloc: *const c_void, text: *const c_char, encoding: u32) -> *const c_void;
+        fn CFPreferencesAppSynchronize(application: *const c_void) -> u8;
+        fn CFPreferencesCopyAppValue(key: *const c_void, application: *const c_void) -> *const c_void;
+        fn CFRelease(object: *const c_void);
+    }
+    const UTF8: u32 = 0x0800_0100;
+    // SAFETY: the key is a NUL-terminated literal, the application id is the system's constant, and both objects we own (Create, Copy) are released.
+    unsafe {
+        let key = CFStringCreateWithCString(std::ptr::null(), c"AppleInterfaceStyle".as_ptr(), UTF8);
+        if key.is_null() {
+            return true;
+        }
+        CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
+        let value = CFPreferencesCopyAppValue(key, kCFPreferencesCurrentApplication);
+        CFRelease(key);
+        if !value.is_null() {
+            CFRelease(value);
+        }
+        !value.is_null()
+    }
+}
+
 struct Source {
     path: PathBuf,
     stamp: Option<(SystemTime, u64)>,
@@ -394,6 +424,11 @@ impl Loader {
             let (colors, factor) = text.as_deref().map(parse_kdeglobals).unwrap_or((None, None));
             self.system.colors = colors;
             self.system.factor = factor;
+        }
+        // A missing kdeglobals counts as changed every time, so this is asked again on each call.
+        #[cfg(target_os = "macos")]
+        if self.system.colors.is_none() {
+            self.system.colors = Some(if macos_is_dark() { BREEZE_DARK } else { BREEZE_LIGHT });
         }
         if let Some(text) = self.classicui.changed() {
             self.system.font = text.as_deref().and_then(parse_classicui_font);
