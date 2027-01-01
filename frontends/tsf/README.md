@@ -4,6 +4,10 @@ The pinyin input method's frontend on Windows: a thin TSF DLL plus a proxy proce
 
 The first version contains only pinyin; voice is not here. The candidate card, floating toolbar and tray are drawn by the UI helper process `pinshuo-ui.exe` (`frontends/ui`, Rust + Qt Quick). The proxy talks to it over gRPC on a named pipe (`UiService.Session`), with the same protocol as on Linux. When the helper process is unavailable, it falls back to the GDI candidate window (see "UI helper process" below).
 
+## Keys
+
+Tapping Shift on its own switches between Chinese and English, as on Linux (`frontends/core/src/ascii_mode.rs`; `mode-switch-key` set to `off` disables it). The floating toolbar does not show the mode on Windows yet. In a password or PIN field every key goes to the application.
+
 ## Layout
 
 A standalone Cargo workspace (like `frontends/ui`, it is not part of the root workspace: these crates only make sense on Windows, and the root workspace's `cargo build --workspace` must pass on Linux).
@@ -111,6 +115,27 @@ The last two rows are interoperability checks done with the C++ version before i
 
 Cross-compilation: the DLL, proxy and test programs for x86_64, i686 and ARM64 all compile and link.
 
+## Video acceptance record
+
+2027-01-01, on win01, with a real Gateway and Wanxiang (`pinshuo-install.ps1 install`, Docker Desktop). Keys were sent with `SendInput`, the screen was recorded, and the text was read back. Notepad and an Edge InPrivate window were used.
+
+The released `0.21.0` was **not accepted**: in Edge's password field it composed, showed candidates and then showed the committed text in the card in clear. It also had no Chinese/English toggle. A local build with both fixed was recorded again the same day and passed; it is not released yet.
+
+| Case | Result with the fixed build |
+| --- | --- |
+| Commit with space or digit, long sentence, Backspace during composition, PageDown, Enter (commits letters), Esc (cancels) | Passed in both applications |
+| `,` and `.` after Chinese text | English marks, which is the default of the `punctuation` setting |
+| Shift tap, also during composition (commits the letters); Shift+letter does not switch | Passed in both applications |
+| Password field (Edge, a native Win32 edit box in a WinForms window, Electron 33): keys reach the field untouched, no candidates, no card; typing in the text box afterwards composes again | Passed in all three |
+
+Password fields are recognised in two ways: the context is keyboard-disabled or empty (what Chromium does), or its input scope is a password or PIN. Only the first has been seen working; no host with such an input scope was tried. Edge InPrivate reports `IS_PRIVATE` for every field, which is not treated as a password.
+
+Edge calls `OnKeyDown` and `OnKeyUp` without the `OnTest` calls before them, so anything done only in `OnTestKeyUp` does not run there. An application keeps the DLL it has loaded until its processes exit; Edge keeps processes after its last window closes.
+
+Also seen: for about a second after a commit the card keeps the height of the candidate list and is empty below the committed text, then shrinks to one line.
+
+Installing from an SSH session works, but `pinshuo-install.ps1 install` fails there at `docker pull` (the Docker credential helper needs a desktop session).
+
 ## Size and code amount
 
 | | Old C++ | Rust |
@@ -134,9 +159,9 @@ The counts are not exactly comparable: the Rust counts include embedded unit tes
 
 - Picking a candidate by clicking the candidate window (the window message path of `pick_row`): the old C++ desktop test did not cover it either, so it is not tested.
 - i686 and ARM64 were only verified to compile and link, not loaded and run on those architectures.
-- Composition was only tested in one test window. It was not verified one by one in real applications such as Notepad, browsers, Electron or Store apps (AppContainer). The DLL's DACL has an AppContainer entry, but it has not been connected from a real AppContainer process.
+- In real applications only Notepad, Edge, a WinForms window and a bare Electron app were tried (see the video acceptance record). Store apps (AppContainer) were not. The DLL's DACL has an AppContainer entry, but it has not been connected from a real AppContainer process.
 - The pipe DACL was checked by reading it back; a refusal was not actually tried from another user or from a process at another integrity level.
-- Joint testing with a real Gateway was not done; only the fake Gateway was used. Latency was later measured once with `tools/pinshuo-latency` (real Gateway, see its README): the transport round trip is under 1 ms, and per-key latency is decided by the slowest pinyin backend. The latency item in decision 0002 is still open.
+- The automated desktop test uses only the fake Gateway; a real Gateway was used in the video acceptance only. Latency was later measured once with `tools/pinshuo-latency` (real Gateway, see its README): the transport round trip is under 1 ms, and per-key latency is decided by the slowest pinyin backend. The latency item in decision 0002 is still open.
 - Only punctuation translation on a US keyboard was tested. Full-width/half-width and Chinese punctuation (`crates/pinshuo-symbols`) also translate Shift symbols using the US layout (`shifted_symbol_keysym` in `dll/src/keys.rs`). On Windows there is no floating toolbar, so to switch you edit the two config files `symbol-width` (`half`/`full`) and `punctuation` (`english`/`chinese`) directly; the proxy reads them on every symbol key. When the setting is on, every symbol key adds one pipe round trip when there is no composition. This path has only the proxy-side Linux test (`proxy/tests/symbols.rs`) and a compile check for the Windows target, and it has not been tried in real applications.
 - No stress or long-running tests, and no memory leak check. The DLL's recovery after the proxy process is killed was not tested either. There is a reference cycle between `Core` and the composition sink in the DLL; it is broken in `Deactivate`, so if the host exits without calling `Deactivate`, it only leaks until the process ends.
 - No voice, UI helper, composition underline, non-US keyboards, installation packages or signing.
