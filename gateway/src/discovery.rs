@@ -91,6 +91,8 @@ fn own_sockets(config: &GatewayConfig) -> Vec<PathBuf> {
             crate::config::ListenAddress::Unix(path) => Some(path.clone()),
             crate::config::ListenAddress::Tcp(_) => None,
         })
+        // The voiceprint service (decision 0092) listens there too and does not speak the engine protocol.
+        .chain(config.gateway.speech_voiceprint_socket.clone())
         .collect()
 }
 
