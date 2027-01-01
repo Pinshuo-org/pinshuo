@@ -119,7 +119,7 @@ Cross-compilation: the DLL, proxy and test programs for x86_64, i686 and ARM64 a
 
 2027-01-01, on win01, with a real Gateway and Wanxiang (`pinshuo-install.ps1 install`, Docker Desktop). Keys were sent with `SendInput`, the screen was recorded, and the text was read back. Notepad and an Edge InPrivate window were used.
 
-The released `0.21.0` was **not accepted**: in Edge's password field it composed, showed candidates and then showed the committed text in the card in clear. It also had no Chinese/English toggle. A local build with both fixed was recorded again the same day and passed; it is not released yet.
+The released `0.21.0` was **not accepted**: in Edge's password field it composed, showed candidates and then showed the committed text in the card in clear. It also had no Chinese/English toggle. A local build with both fixed was recorded again the same day and passed; the fixes ship after `0.22.0`.
 
 | Case | Result with the fixed build |
 | --- | --- |
