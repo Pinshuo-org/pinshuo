@@ -91,3 +91,4 @@ Each record contains: context, decision, and consequences (including what was gi
 | [0088](0088-voice-choice-fork-view.md) | The voice choice card shows the shared sentence with its forks, and a sentence picked fork by fork can be committed (Proposed) |
 | [0089](0089-no-pinyin-fork-view.md) | Pinyin gets no fork view: composing across engines rescued 1% to 2% of test sentences beyond the candidate list (Accepted) |
 | [0090](0090-commit-options-after-button.md) | Suffix and translation can be switched for one sentence after the commit button of the fork view (Proposed) |
+| [0091](0091-fork-marks-and-confirmed-audio.md) | A confirmed sentence records where the results differed and what was picked by hand, and its audio can be kept longer (Proposed) |

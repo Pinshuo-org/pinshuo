@@ -21,6 +21,7 @@ The contract by which the collection service pulls "decision events" from the Ga
 | `export_buffer_bytes` | 16 MiB | Maximum number of bytes in the buffer (counted by encoded event length), 1 MiB to 1 GiB |
 
 - **Decision 0056 addition** (field only added): `SpeechDecision.utterance_id` (8) and `SpeechMiss.utterance_id` (5), the id of the retained audio file `<yyyy-mm-dd>/<id>.opus` in the Gateway's audio store. Empty when audio retention is off or the Gateway did not capture the utterance; non-empty means retention was attempted, not that the file still exists. Audio itself is still never in an event.
+- **Decision 0091 addition** (field only added): `SpeechDecision.forks` (9), for a person's confirmation from the fork view: where the results differed in `text`, and whether each reading was picked by hand. Positions only, no text.
 
 ## Status panel
 

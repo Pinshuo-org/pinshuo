@@ -30,6 +30,8 @@ Both `--events-dir` and `--audio-dir` can be given more than once. `--limit N` s
 
 `fork_memory.py` takes the same directory options and runs after it. It tests two memories of earlier choices, each using only older utterances: what you confirmed before among the same readings, and how close the sound at a fork is to the cuts of the recording where you confirmed each reading. It writes `memory.json` in the same directory.
 
+`fork_gate.py` takes the same directory options and needs no earlier run. It asks whether a learnt replacement (what your confirmations changed in an engine's text) should be applied only when the audio agrees. It compares replacing every time, replacing while you corrected that text more often than you kept it, and both behind an audio gate, and counts right text made wrong. The gate's threshold is chosen on the older 60% of the decisions; the numbers are from the rest. It writes counts to `gate.json` in the same directory.
+
 ## Offline English speaking coach prototype
 
 `voice_coach.py` reviews clips you select, without reading the collector or changing what Pinshuo types. It uses local Qwen3-ASR in source-language mode. The report keeps the original-language transcript and replay together. English clips get pace, pauses, rough pitch span when measurable, and two suggestions for the next take. `--work` tailors the wording suggestions to a work setting. Chinese clips, detected Chinese–English mixtures, and unclear results don't get English feedback. Language detection can miss code-switching; check the transcript against the audio. This prototype doesn't grade pronunciation, grammar, professionalism, or proficiency.

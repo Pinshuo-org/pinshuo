@@ -131,3 +131,7 @@ This is only a scope description; the contract body will be filled in once the `
 ## Translation switched on the choice card (decision 0090)
 
 `SpeechChoice.translate` is the direction the utterance will be committed with and `can_translate` whether a confirmed text can be translated at all. `SpeechChooseRequest.translate` overrides the direction for one CONFIRM (empty for none).
+
+## Where the confirmed sentence differed (decision 0091)
+
+`SpeechChooseRequest.forks` (field 8) goes with a CONFIRM that carries `text`: for each place the results differed, `start` and `len` in Unicode characters of `text`, and `by_hand`. The Gateway only records it (`SpeechDecision.forks`), and drops the whole list when a mark does not fit.
