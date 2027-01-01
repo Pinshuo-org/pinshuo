@@ -626,9 +626,11 @@ jobs:
           owner=${GITHUB_REPOSITORY_OWNER,,}
           echo "image=ghcr.io/${owner}/${{ matrix.image }}" >> "$GITHUB_OUTPUT"
 
-      # docker buildx reads .dockerignore; the repository keeps the same list in .containerignore (podman).
       - name: Use the repository ignore file for docker
-        run: cp .containerignore .dockerignore
+        # Materialize the tracked symlink for Buildx without copying onto its target.
+        run: |
+          rm -f .dockerignore
+          cp .containerignore .dockerignore
 
       - uses: docker/setup-buildx-action@v3
 
