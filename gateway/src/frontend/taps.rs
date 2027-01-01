@@ -195,8 +195,28 @@ impl Tap<Core> for OutcomeStatsTap {
     }
 }
 
+/// The voiceprint service learns from what a person confirms (decision 0092): it is told the words, and remembers how they sounded.
+struct VoiceprintTap;
+
+impl Tap<Core> for VoiceprintTap {
+    fn name(&self) -> &'static str {
+        "voiceprint"
+    }
+
+    fn on_edge(&self, core: &Core, edge: &Edge<'_>) {
+        let Edge::Selected { selection: SpeechSelection::HumanConfirm, text, timing, lanes, .. } = edge else {
+            return;
+        };
+        let Some(socket) = core.gateway.config().gateway.speech_voiceprint_socket.clone().filter(|_| !timing.voiceprint.key.is_empty()) else {
+            return;
+        };
+        let (key, lanes, text) = (timing.voiceprint.key.clone(), lanes(), text.to_string());
+        std::mem::drop(tokio::spawn(async move { crate::voiceprint::learn(&socket, &key, &lanes, &text).await }));
+    }
+}
+
 /// The registered taps, in the order they run. A new tap is one line here.
-static TAPS: &[&dyn Tap<Core>] = &[&DecisionLogTap, &RetentionTap, &CorpusTap, &OutcomeStatsTap];
+static TAPS: &[&dyn Tap<Core>] = &[&DecisionLogTap, &RetentionTap, &CorpusTap, &VoiceprintTap, &OutcomeStatsTap];
 
 /// Hands an edge to every registered tap.
 pub(super) fn emit(core: &Core, edge: &Edge<'_>) {
@@ -303,6 +323,6 @@ mod tests {
     #[test]
     fn the_registered_taps_are_named_once() {
         let names: Vec<_> = TAPS.iter().map(|tap| tap.name()).collect();
-        assert_eq!(names, ["decision-log", "audio-retention", "eval-corpus", "outcome-stats"]);
+        assert_eq!(names, ["decision-log", "audio-retention", "eval-corpus", "voiceprint", "outcome-stats"]);
     }
 }

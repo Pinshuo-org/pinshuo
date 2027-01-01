@@ -55,22 +55,17 @@ def relative(similarities):
 
 def cuts(acoustic, path, base, spans):
     """One unit vector per span (token positions of `base`), or None where it cannot be aligned."""
+    return cut(acoustic, acoustic.encode(acoustic.read(path)), base, spans)
+
+
+def cut(acoustic, encoded, base, spans):
+    """`cuts` for a recording that is already encoded."""
     import torch
     import torchaudio.functional as AF
 
-    model, seen = acoustic.model, {}
-    original = model.ctc.log_softmax
-
-    def keep(x):
-        seen["frames"], seen["logp"] = x, original(x)
-        return seen["logp"]
-
-    model.ctc.log_softmax = keep
-    try:
-        acoustic.score(path, [join(base)])
-    finally:
-        model.ctc.log_softmax = original
-    frames, logp = seen["frames"][0, 4:], seen["logp"][:, 4:]
+    model = acoustic.model
+    with torch.no_grad():
+        frames, logp = encoded[0, 4:], model.ctc.log_softmax(encoded)[:, 4:]
     frames = frames - frames.mean(0)  # takes out most of what the whole recording shares: room, microphone
     encode = lambda words: acoustic.tokenizer.encode(join(words).lower()) if words else []
     targets = encode(base)

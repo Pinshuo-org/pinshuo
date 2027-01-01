@@ -172,7 +172,7 @@ pub(super) fn undone_voice(core: &Core, target: Option<u64>) {
 
 /// How long one utterance took (decision 0054): the record key held, the wait from release to the moment the Gateway could go on, and when each engine answered.
 /// Plain durations, no text. `Default` is "not known" and is exported as 0.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct SpeechTiming {
     /// Press accepted to release.
     pub hold: Duration,
@@ -182,6 +182,20 @@ pub(crate) struct SpeechTiming {
     pub answered: Vec<(String, Duration)>,
     /// Decision 0056: the id of the retained audio of this utterance; empty when audio retention is off or no audio was captured.
     pub utterance_id: String,
+    /// The voiceprint vote of the card (decision 0092).
+    pub voiceprint: Voiceprint,
+}
+
+/// What became of the voiceprint vote of one utterance.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Voiceprint {
+    /// Names the utterance's audio to the service; empty when it was not handed over.
+    pub key: String,
+    /// From the card appearing to the answer, or to giving up; zero while neither happened.
+    pub took: Duration,
+    pub timed_out: bool,
+    /// What the service measured at each fork, when its answer came before the decision.
+    pub forks: Vec<pinshuo_proto::ingest::VoiceFork>,
 }
 
 impl SpeechTiming {
@@ -226,6 +240,9 @@ pub(super) fn speech(
             wait_ms: millis(timing.wait),
             utterance_id: timing.utterance_id.clone(),
             forks,
+            voiceprint_ms: millis(timing.voiceprint.took),
+            voiceprint_timeout: timing.voiceprint.timed_out,
+            voiceprint_forks: timing.voiceprint.forks.clone(),
         })
     });
     // Recorded on the latest choice; when the choice card is reopened and a different item is picked, the correction event uses it to point back at this decision.

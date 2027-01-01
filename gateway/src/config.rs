@@ -180,6 +180,10 @@ pub struct GatewaySection {
     /// replay: `pinshuo-gateway --eval-corpus <file>`. To clear it, delete the file.
     #[serde(default)]
     pub speech_corpus: Option<String>,
+    /// Unix socket of the voiceprint service (decision 0092, `backends/voiceprint`). Not written: off. When set, the audio of each multi-engine
+    /// utterance the Gateway holds is handed to that local service, and what it says about the forks joins the choice card as one more opinion.
+    #[serde(default)]
+    pub speech_voiceprint_socket: Option<std::path::PathBuf>,
     /// Vocabulary directory (decision 0008): inside it, `voice-terms/*.txt` (`correct spelling | misrecognized spelling`) and `hotwords/*.txt` (`word pinyin`).
     /// If not written: `$XDG_DATA_HOME/pinshuo/vocabulary`; if that does not exist but the Taijie input method's `…/taijie-ime/vocabulary` does, that one is read;
     /// write `"off"` to turn the vocabulary off (no replacement, nothing sent). Edits take effect on the next voice segment without a restart.

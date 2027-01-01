@@ -116,7 +116,7 @@ impl View {
             }
             // Multiple engines: the choice card replaces the lane view; with one lane it is not multi-engine, so the original panel is drawn.
             if let Some(choice) = &voice.choice {
-                v.choice = choice_json(choice);
+                v.choice = choice_json(choice, &voice.record);
             } else if voice.lanes.len() >= 2 {
                 v.lanes = lanes_json(&voice.lanes);
                 v.live_forks = live_forks_json(&voice.lanes);
@@ -244,22 +244,82 @@ fn sounds(text: &str) -> Vec<String> {
     text.chars().map(|c| c.to_pinyin().map_or_else(|| c.to_lowercase().to_string(), |p| p.plain().to_owned())).collect()
 }
 
-/// One piece of the fork view: a string read the same by all, or `{r: [{t, s, names, colors}], of, link}`. `ids` gives the engines of a row.
-fn piece_json<'a>(piece: &diff::Piece, ids: impl Fn(usize) -> &'a [String]) -> Value {
+/// How the voiceprint vote shows among the engines of a reading (decision 0092).
+const VOICEPRINT: (&str, &str) = ("声纹", "#c08a2e");
+
+/// What one engine counts for on the recommended route (decision 0092): the square of its share of picked places, smoothed so that an
+/// engine with no record counts like one picked half the time. With equal records this is counting engines.
+fn weight_of(record: &[pinshuo_proto::client::EngineRecord], id: &str) -> f64 {
+    let (won, places) = record.iter().find(|r| r.engine_id == id).map_or((0, 0), |r| (r.won.min(r.places), r.places));
+    let rate = (f64::from(won) + 5.0) / (f64::from(places) + 10.0);
+    rate * rate
+}
+
+/// The reading the voiceprint votes for at each fork of `pieces`, in order. A vote names a stretch of one item's text in letters and
+/// digits; it goes to the fork that holds the stretch in that item's reading. Votes that fall in one fork and disagree cancel out, and
+/// linked forks (one column in the view) take the same vote.
+fn voiced(pieces: &[diff::Piece], votes: &[pinshuo_proto::client::VoiceVote]) -> Vec<Option<usize>> {
+    let forks: Vec<_> = pieces.iter().filter_map(|p| match p { diff::Piece::Fork(fork) => Some(fork), diff::Piece::Same(_) => None }).collect();
+    let letters = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).count();
+    let mut found: Vec<Option<Option<usize>>> = vec![None; forks.len()]; // None: no vote yet; Some(None): they disagree
+    for vote in votes {
+        let row = vote.item as usize;
+        let (start, end) = (vote.start as usize, (vote.start + vote.len) as usize);
+        let (mut at, mut fork) = (0, 0);
+        for piece in pieces {
+            match piece {
+                diff::Piece::Same(text) => at += letters(text),
+                diff::Piece::Fork(f) => {
+                    let Some(&reading) = f.of.get(row) else { break };
+                    let next = at + f.readings.get(reading).map_or(0, |(text, _)| letters(text));
+                    let inside = if start == end { at <= start && start <= next } else { at <= start && end <= next };
+                    if inside && f.readings.get(reading).is_some_and(|(_, rows)| rows.contains(&row)) {
+                        for (g, other) in forks.iter().enumerate() {
+                            if other.link == forks[fork].link {
+                                found[g] = Some(match found[g] {
+                                    Some(before) if before != Some(reading) => None,
+                                    _ => Some(reading),
+                                });
+                            }
+                        }
+                        break;
+                    }
+                    at = next;
+                    fork += 1;
+                }
+            }
+        }
+    }
+    found.into_iter().map(Option::flatten).collect()
+}
+
+/// One piece of the fork view: a string read the same by all, or `{r: [{t, s, names, colors, w}], of, link}`. `ids` gives the engines of a
+/// row; `w` is the weight of the reading on the recommended route; `vote` is the reading the voiceprint votes for.
+fn piece_json<'a>(
+    piece: &diff::Piece,
+    ids: impl Fn(usize) -> &'a [String],
+    record: &[pinshuo_proto::client::EngineRecord],
+    vote: Option<usize>,
+) -> Value {
     match piece {
         diff::Piece::Same(text) => json!(text),
         diff::Piece::Fork(fork) => {
             let readings: Vec<Value> = fork
                 .readings
                 .iter()
-                .map(|(text, rows)| {
+                .enumerate()
+                .map(|(n, (text, rows))| {
                     let ids: Vec<&String> = rows.iter().flat_map(|&r| ids(r).iter()).collect();
-                    json!({
-                        "t": text,
-                        "s": sounds(text),
-                        "names": ids.iter().map(|id| engines::describe(id).0).collect::<Vec<_>>(),
-                        "colors": ids.iter().map(|id| engines::describe(id).1).collect::<Vec<_>>(),
-                    })
+                    let mut names: Vec<String> = ids.iter().map(|id| engines::describe(id).0.into()).collect();
+                    let mut colors: Vec<String> = ids.iter().map(|id| engines::describe(id).1.into()).collect();
+                    let mut weight: f64 = ids.iter().map(|id| weight_of(record, id)).sum();
+                    if vote == Some(n) {
+                        // As much as an engine nothing is known about: more made the recommended route worse offline (decision 0092).
+                        weight += weight_of(&[], "");
+                        names.push(VOICEPRINT.0.into());
+                        colors.push(VOICEPRINT.1.into());
+                    }
+                    json!({"t": text, "s": sounds(text), "names": names, "colors": colors, "w": weight})
                 })
                 .collect();
             json!({"r": readings, "of": fork.of, "link": fork.link})
@@ -302,7 +362,7 @@ pub fn live_forks_json(lanes: &[VoiceLane]) -> String {
         .map(|l| (l.text.as_str(), !matches!(LaneState::try_from(l.state), Ok(LaneState::Listening | LaneState::Recognizing))))
         .collect();
     let Some(pieces) = diff::live_forks(&texts) else { return String::new() };
-    let forks: Vec<Value> = pieces.iter().map(|p| piece_json(p, |row| std::slice::from_ref(&lanes[row].engine_id))).collect();
+    let forks: Vec<Value> = pieces.iter().map(|p| piece_json(p, |row| std::slice::from_ref(&lanes[row].engine_id), &[], None)).collect();
     json!({"forks": forks, "highlight": 0, "autoIndex": 0}).to_string()
 }
 
@@ -373,7 +433,7 @@ fn option_json(option: &CommitOption) -> Option<Value> {
     Some(json!({ "kind": kind, "on": option.on }))
 }
 
-pub fn choice_json(choice: &VoiceChoice) -> String {
+pub fn choice_json(choice: &VoiceChoice, record: &[pinshuo_proto::client::EngineRecord]) -> String {
     let texts: Vec<&str> = choice.items.iter().map(|i| i.text.as_str()).collect();
     let layout = diff::choice_layout(&texts);
     let n = choice.items.len();
@@ -411,9 +471,20 @@ pub fn choice_json(choice: &VoiceChoice) -> String {
     // Where the sentence the frontend would commit stands in these forks, so they show it as picked.
     let picks = aligned_forks.as_ref().filter(|_| !choice.composed.is_empty()).and_then(|(pieces, _)| picks_of(pieces, &choice.composed));
     let forks = aligned_forks.map(|(pieces, _)| {
+        let voted = voiced(&pieces, &choice.voice_votes);
+        let mut fork = 0;
         pieces
             .iter()
-            .map(|piece| piece_json(piece, |row| &choice.items[row].engine_ids))
+            .map(|piece| {
+                let vote = match piece {
+                    diff::Piece::Fork(_) => {
+                        fork += 1;
+                        voted[fork - 1]
+                    }
+                    diff::Piece::Same(_) => None,
+                };
+                piece_json(piece, |row| &choice.items[row].engine_ids, record, vote)
+            })
             .collect::<Vec<_>>()
     });
     let highlight = if n == 0 { 0 } else { (choice.highlight as usize).min(n - 1) };
@@ -800,7 +871,7 @@ mod multi_tests {
                 .collect(),
             ..Default::default()
         };
-        let read = |sizes: &[usize]| -> Value { serde_json::from_str(&choice_json(&make(sizes))).unwrap() };
+        let read = |sizes: &[usize]| -> Value { serde_json::from_str(&choice_json(&make(sizes), &[])).unwrap() };
         let c = read(&[6, 3, 1]);
         assert_eq!((c["votes"].as_u64(), c["total"].as_u64(), c["majority"].as_bool()), (Some(6), Some(10), Some(true)));
         assert_eq!(read(&[3, 2])["majority"], true, "3/5 is exactly 60%");
@@ -813,10 +884,10 @@ mod multi_tests {
     #[test]
     fn highlight_past_the_end_is_clamped_and_empty_choice_is_harmless() {
         let choice = VoiceChoice { items: vec![item(&["doubao"], "你好"), item(&["xunfei"], "拟好")], highlight: 9, ..Default::default() };
-        let c: Value = serde_json::from_str(&choice_json(&choice)).unwrap();
+        let c: Value = serde_json::from_str(&choice_json(&choice, &[])).unwrap();
         assert_eq!(c["highlight"], 1);
         assert_eq!(c["cd"], 0);
-        let empty: Value = serde_json::from_str(&choice_json(&VoiceChoice::default())).unwrap();
+        let empty: Value = serde_json::from_str(&choice_json(&VoiceChoice::default(), &[])).unwrap();
         assert_eq!(empty["rows"], json!([]));
         assert_eq!(empty["highlight"], 0);
     }
@@ -903,5 +974,36 @@ mod multi_tests {
         let (pieces, _) = diff::choice_forks(&["周三发布新版本", "周四发步新版本"], 0).expect("aligned");
         assert_eq!(picks_of(&pieces, "周四发布新版本"), Some(vec![1, 0]));
         assert_eq!(picks_of(&pieces, "周五发布新版本"), None);
+    }
+
+    #[test]
+    fn a_voiceprint_vote_joins_the_reading_it_names_and_weighs_like_an_unknown_engine() {
+        use pinshuo_proto::client::{EngineRecord, SpeechChoiceItem, VoiceVote};
+        let item = |id: &str, text: &str| SpeechChoiceItem { engine_ids: vec![id.into()], text: text.into() };
+        let mut choice = VoiceChoice { items: vec![item("doubao", "我们，用她的"), item("xunfei", "我们用他的")], ..Default::default() };
+        let column = |choice: &VoiceChoice, record: &[EngineRecord]| -> Value {
+            let view: Value = serde_json::from_str(&choice_json(choice, record)).unwrap();
+            view["forks"].as_array().unwrap().iter().find(|p| p.is_object()).unwrap()["r"].clone()
+        };
+        let reading = |column: &Value, text: &str| column.as_array().unwrap().iter().find(|r| r["t"].as_str().unwrap().contains(text)).unwrap().clone();
+        let plain = column(&choice, &[]);
+        assert_eq!(reading(&plain, "他")["names"].as_array().unwrap().len(), 1);
+        assert_eq!(reading(&plain, "他")["w"], reading(&plain, "她")["w"]);
+
+        choice.voice_votes = vec![VoiceVote { item: 1, start: 3, len: 1 }];
+        let voted = column(&choice, &[]);
+        assert_eq!(reading(&voted, "他")["names"][1], VOICEPRINT.0);
+        assert_eq!(reading(&voted, "他")["w"], 0.5);
+        assert_eq!(reading(&voted, "她")["w"], 0.25);
+
+        // A vote that points outside every fork changes nothing.
+        choice.voice_votes = vec![VoiceVote { item: 1, start: 0, len: 1 }];
+        assert_eq!(column(&choice, &[]), plain);
+
+        // An engine picked far more often outweighs two that seldom are.
+        choice.voice_votes.clear();
+        let record = vec![EngineRecord { engine_id: "doubao".into(), places: 90, won: 85 }, EngineRecord { engine_id: "xunfei".into(), places: 90, won: 25 }];
+        let weighted = column(&choice, &record);
+        assert!(reading(&weighted, "她")["w"].as_f64() > reading(&weighted, "他")["w"].as_f64().map(|w| 2.0 * w));
     }
 }

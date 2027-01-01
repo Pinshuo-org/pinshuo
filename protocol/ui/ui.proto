@@ -164,6 +164,7 @@ message VoiceChoice {
   uint32 fork_key_seq = 9;
   ForkKey fork_key = 10;
   uint32 fork_column = 11; // with FORK_KEY_COLUMN: the column to go to, from 1
+  repeated pinshuo.client.v1.VoiceVote voice_votes = 12; // same as client.proto (decision 0092)
 }
 
 enum ForkKey {

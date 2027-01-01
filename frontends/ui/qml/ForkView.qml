@@ -185,14 +185,16 @@ Item {
     property string seenForks: ""
     property int seenHighlight: -1
     readonly property string sentence: stray ? stray : sentenceOf(picks)
-    // The recommended route: at every fork the reading most engines give. A tie goes to the one committed by default, else the first listed.
+    // The recommended route: at every fork the reading with the most behind it (`w`, decision 0092: engines weighted by how often they were
+    // picked, and the voiceprint vote). A tie goes to the one committed by default, else the first listed.
     // Forks picked by hand keep their reading.
     readonly property var recommendedPicks: {
         var auto = choice ? choice.autoIndex : -1
         return forks.map(function (f, n) {
             if (handPicked[n] === true) return picks[n]
             var best = auto >= 0 && auto < f.of.length ? f.of[auto] : 0
-            for (var i = 0; i < f.r.length; ++i) if (f.r[i].names.length > f.r[best].names.length) best = i
+            var weigh = function (r) { return r.w !== undefined ? r.w : r.names.length }
+            for (var i = 0; i < f.r.length; ++i) if (weigh(f.r[i]) > weigh(f.r[best]) + 1e-9) best = i
             return best
         })
     }
@@ -305,7 +307,9 @@ Item {
     }
     function sync() {
         // Read from `choice` itself: the `forks` binding may not have caught up when the change handler runs
-        var now = forksOf(choice), key = JSON.stringify(now), hl = choice ? choice.highlight : -1
+        // The key is the readings alone: a vote arriving later (decision 0092) must not undo what has been picked.
+        var now = forksOf(choice), hl = choice ? choice.highlight : -1
+        var key = JSON.stringify(now.map(function (f) { return [f.of, f.r.map(function (r) { return r.t })] }))
         if (now.length === 0) seenKey = 0
         if (key === seenForks && hl === seenHighlight) return
         var moved = []                        // Arrow keys: the forks whose reading changes send their word down

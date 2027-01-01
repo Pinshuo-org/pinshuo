@@ -17,6 +17,7 @@
 //! Privacy: recognized text is passed and pushed only in memory, and is not logged.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,6 +45,7 @@ use super::speech::{
 use super::speech_align;
 use super::speech_merge::{self, Item};
 use super::taps::{self, Edge};
+use crate::voiceprint;
 use pinshuo_chain::lifecycle::Stage;
 
 /// Interval for polling the draft while recording. The draft is only for display, so it does not need to be as tight as after release.
@@ -64,6 +66,8 @@ pub(crate) struct Multi {
     straggler_armed: bool,
     /// How often each configured engine was picked by people over the last 90 days; read once at press time and pushed with this segment's SpeechLanes and SpeechChoice to the UI.
     record: Vec<pb::EngineRecord>,
+    /// The audio on its way to the voiceprint service (decision 0092): its key there, and whether it arrived.
+    voiceprint: Option<(String, Option<tokio::task::JoinHandle<bool>>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -119,7 +123,15 @@ pub(crate) struct Choice {
     pub can_translate: bool,
     /// `LastChoice::composed` on a reopened card; empty on a new one.
     pub composed: String,
+    /// What the voiceprint service said about the forks (decision 0092); empty until it answers, and on a reopened card.
+    pub voice_votes: Vec<pb::VoiceVote>,
 }
+
+/// A vote that arrives later than this after the card appeared is not shown.
+const VOICEPRINT_WAIT: Duration = Duration::from_millis(500);
+/// A late answer is still waited for this long, so that the decision record has what was measured (decision 0092).
+const VOICEPRINT_RECORD_WAIT: Duration = Duration::from_secs(10);
+static VOICEPRINT_KEY: AtomicU64 = AtomicU64::new(1);
 
 /// Whether a confirmed text asked to be translated would be (decision 0090). The direction only has to be a valid one.
 fn can_translate(core: &Core) -> bool {
@@ -371,6 +383,7 @@ pub(crate) async fn press(
             last_lanes: None,
             straggler_armed: false,
             record,
+            voiceprint: None,
         }),
         pressed_at: Instant::now(),
         released_at: None,
@@ -486,6 +499,8 @@ pub(crate) async fn release(
         };
     let session_id = session.id.clone();
     // Stop the capture first and let the push task send `end` out, then send the release (decision 0045).
+    let no_learn = st.no_learn;
+    let mut voiceprint = None;
     if let Some(audio) = st
         .speech
         .as_ref()
@@ -494,6 +509,12 @@ pub(crate) async fn release(
     {
         let drained = audio.drain().await;
         taps::emit(core, &Edge::Captured { audio, drained });
+        // The voiceprint service encodes while the engines recognize; not for a field whose input is not to be learnt from.
+        if let Some(socket) = core.gateway.config().gateway.speech_voiceprint_socket.clone().filter(|_| drained && !no_learn) {
+            let key = format!("{}-{}", std::process::id(), VOICEPRINT_KEY.fetch_add(1, Ordering::Relaxed));
+            let (name, pcm) = (key.clone(), audio.pcm());
+            voiceprint = Some((key, Some(tokio::spawn(async move { voiceprint::encode(&socket, &name, &pcm).await }))));
+        }
         audio.await_ends().await;
     }
     let results = join_all(
@@ -507,6 +528,7 @@ pub(crate) async fn release(
     }
     let mut last_failure = Failure::speech_unavailable();
     if let Some(multi) = st.speech.as_mut().and_then(|seg| seg.multi.as_mut()) {
+        multi.voiceprint = voiceprint;
         for ((index, _, _), result) in targets.iter().zip(results) {
             match result {
                 Ok(()) => multi.lanes[*index].state = LaneState::Recognizing,
@@ -833,7 +855,11 @@ pub(super) fn speech_timing(seg: &Segment) -> SpeechTiming {
         .as_ref()
         .map(|multi| multi.lanes.iter().filter_map(|lane| Some((lane.id.clone(), lane.answered?))).collect())
         .unwrap_or_default();
-    SpeechTiming { hold, wait, answered, utterance_id: seg.utterance_id() }
+    let mut voiceprint = super::decision_log::Voiceprint::default();
+    if let Some((key, _)) = seg.multi.as_ref().and_then(|multi| multi.voiceprint.as_ref()) {
+        voiceprint.key = key.clone();
+    }
+    SpeechTiming { hold, wait, answered, utterance_id: seg.utterance_id(), voiceprint }
 }
 
 /// The engines of this multi-engine segment that had not answered yet (decision 0053): used when the user cancels while recognition is still running.
@@ -1027,18 +1053,24 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
                 translate: st.speech.as_ref().map(|seg| seg.translate.clone()).unwrap_or_default(),
                 can_translate: can_translate(core),
                 composed: String::new(),
+                voice_votes: Vec::new(),
             };
             let deadline = choice.deadline;
             let choice_id = choice.id;
+            let mut encoding = None;
             if let Some(seg) = st.speech.as_mut().filter(|seg| seg.gen == gen) {
                 seg.enter(Stage::Selecting);
                 if let Some(multi) = seg.multi.as_mut() {
                     multi.choice = Some(choice);
+                    encoding = multi.voiceprint.as_mut().and_then(|(key, task)| Some((key.clone(), task.take()?)));
                 }
             }
             if !emit_choice(st) {
                 end_segment(core, session, st, gen, None).await;
                 return;
+            }
+            if let Some((key, encoding)) = encoding {
+                tokio::spawn(voiceprint_task(core.clone(), session.clone(), gen, choice_id, key, encoding));
             }
             if let Some(deadline) = deadline {
                 tokio::spawn(countdown_task(
@@ -1050,6 +1082,72 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
                 ));
             }
         }
+    }
+}
+
+/// Asks the voiceprint service about the card just shown, and shows the card again with what it said (decision 0092). The card never waits
+/// for it. How long it took, whether that was too late to show, and what was measured go with the utterance's decision; the time also into the log.
+async fn voiceprint_task(
+    core: Arc<Core>,
+    session: Arc<Session>,
+    gen: u64,
+    choice_id: u64,
+    key: String,
+    encoding: tokio::task::JoinHandle<bool>,
+) {
+    let Some(socket) = core.gateway.config().gateway.speech_voiceprint_socket.clone() else {
+        return;
+    };
+    let lanes = last_choice_lanes(&core);
+    let started = Instant::now();
+    let answer = tokio::time::timeout(VOICEPRINT_RECORD_WAIT, async {
+        match encoding.await {
+            Ok(true) => voiceprint::vote(&socket, &key, &lanes).await,
+            _ => None,
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+    let took = started.elapsed();
+    let late = took > VOICEPRINT_WAIT;
+    match &answer {
+        Some(answer) => eprintln!(
+            "multi-engine speech: voiceprint voted at {} of {} places in {} ms{}",
+            answer.votes.len(),
+            answer.forks.len(),
+            took.as_millis(),
+            if late { ", too late to show" } else { "" }
+        ),
+        None => eprintln!("multi-engine speech: voiceprint did not answer ({} ms)", took.as_millis()),
+    }
+    let mut st = session.state.lock().await;
+    if !is_current(&st, gen) || matches!(&st.speech, Some(seg) if seg.emitting) {
+        return;
+    }
+    let Some(choice) = st.speech.as_mut().and_then(|seg| seg.multi.as_mut()).and_then(|multi| multi.choice.as_mut()).filter(|c| c.id == choice_id)
+    else {
+        return;
+    };
+    if let Some(last) = core.last_choice().as_mut() {
+        last.timing.voiceprint.took = took;
+        last.timing.voiceprint.timed_out = late || answer.is_none();
+        last.timing.voiceprint.forks = answer.as_ref().map(|answer| answer.forks.clone()).unwrap_or_default();
+    }
+    let Some(answer) = answer.filter(|_| !late) else {
+        return;
+    };
+    choice.voice_votes = answer
+        .votes
+        .into_iter()
+        .filter_map(|vote| {
+            let item = choice.items.iter().position(|item| item.engine_ids.contains(&vote.engine))?;
+            // A vote is placed in the text of the lane that cast it; an item of several lanes shows one of their texts, alike but for punctuation.
+            Some(pb::VoiceVote { item: item as u32, start: vote.start, len: vote.len })
+        })
+        .collect();
+    if !choice.voice_votes.is_empty() {
+        emit_choice(&st);
     }
 }
 
@@ -1312,6 +1410,7 @@ fn choice_event(choice: &Choice, record: Vec<pb::EngineRecord>) -> pb::SpeechCho
         translate: choice.translate.clone(),
         can_translate: choice.can_translate,
         composed: choice.composed.clone(),
+        voice_votes: choice.voice_votes.clone(),
     }
 }
 
@@ -1371,6 +1470,7 @@ pub(crate) async fn reopen(core: &Arc<Core>, session: &Arc<Session>) -> Result<(
         translate: last.translate,
         can_translate: can_translate(core),
         composed: last.composed,
+        voice_votes: Vec::new(),
     };
     let event = choice_event(&choice, last.record);
     st.reopened = Some(choice);

@@ -133,6 +133,26 @@ message SpeechDecision {
   string utterance_id = 8;
   // Decision 0091. The places of `text` where the results differed, and whether the person picked each one. Only with HUMAN_CONFIRM from the fork view; empty otherwise (a weak label).
   repeated ForkMark forks = 9;
+  // The voiceprint vote of the card (decision 0092): milliseconds from the card appearing to its answer, and whether it was given up on.
+  // Both are zero when the vote was not asked for or had not ended when the decision was made.
+  uint32 voiceprint_ms = 10;
+  bool voiceprint_timeout = 11;
+  // Every fork the voiceprint service could compare, with what it measured, so that the vote can be replayed with another margin or weight.
+  // Positions and numbers only; the readings are read from `lanes`.
+  repeated VoiceFork voiceprint_forks = 12;
+}
+
+// One fork as the voiceprint service cut it (decision 0092).
+message VoiceFork {
+  repeated VoiceReading readings = 1;
+}
+
+message VoiceReading {
+  string engine_id = 1;     // the first engine that wrote this reading
+  uint32 start = 2;         // where it stands in that engine's text, in letters and digits
+  uint32 len = 3;
+  uint32 remembered = 4;    // confirmed cuts the service has of this reading; 0: it had nothing to compare with
+  int32 similarity_e6 = 5;  // closeness to those cuts, in millionths; meaningful when remembered > 0
 }
 
 // One place where the results on the choice card differed, as it stands in the confirmed sentence (decision 0091). `start` and `len` count Unicode characters of that sentence.

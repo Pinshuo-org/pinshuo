@@ -61,6 +61,8 @@ export_listen = "unix:/run/pinshuo/export.sock"
 speech_audio_retain_dir = "/var/lib/pinshuo/history/audio"
 # Audio of utterances confirmed on the choice card is kept for a year (decision 0091).
 speech_audio_retain_confirmed_days = 365
+# The voiceprint vote on the forks of the choice card (decision 0092); see backends/voiceprint/README.md.
+# speech_voiceprint_socket = "/run/pinshuo/voiceprint.sock"
 
 # How much of one recording the Gateway keeps, for resending and for the retained file (default 60 seconds; a longer recording loses its beginning). 600 is the maximum, about 19 MB in memory.
 # The speech backends still recognise at most the first 120 seconds (MAX_AUDIO_S), so only the retained audio covers the whole recording.

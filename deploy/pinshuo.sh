@@ -15,6 +15,9 @@ GATEWAY_CONTAINER=${PINSHUO_GATEWAY_CONTAINER:-pinshuo-gateway}
 # It starts only when gateway.toml has export_listen set (export enabled) and the image exists. The export socket is always named export.sock and lives in the same shared directory as Gateway.
 COLLECTOR_IMAGE=${PINSHUO_COLLECTOR_IMAGE:-pinshuo-collector:local}
 COLLECTOR_CONTAINER=${PINSHUO_COLLECTOR_CONTAINER:-pinshuo-collector}
+# The voiceprint vote service (decision 0092, backends/voiceprint): started only when gateway.toml has speech_voiceprint_socket.
+VOICEPRINT_IMAGE=${PINSHUO_VOICEPRINT_IMAGE:-pinshuo-voiceprint:local}
+VOICEPRINT_CONTAINER=${PINSHUO_VOICEPRINT_CONTAINER:-pinshuo-voiceprint}
 DOUBAO_CONTAINER=${PINSHUO_DOUBAO_CONTAINER:-pinshuo-doubao}
 # Records center (records/, decision 0050): read-only over the collector's data directory; counts input and output per day, and serves an API and a statistics page. It starts together with the collector (when export is enabled and the image exists).
 # The port is published only on the host loopback. The local Traefik (localcool) runs in a docker container and cannot reach the host loopback, so the port is also published on the docker0 address (decision 0050, item 7).
@@ -49,6 +52,9 @@ HISTORY_DIR=${PINSHUO_HISTORY_DIR:-$DEFAULT_DATA_DIR/pinshuo/history}
 AUDIO_DIR=${PINSHUO_AUDIO_DIR:-$HISTORY_DIR/audio}
 # Event files and cursor directory of the collector (0700; the user inside the container is uid 1000). Events contain pinyin letters, candidates and the selected text; do not put them in a directory that syncs or is sent out.
 COLLECTOR_DIR=${PINSHUO_COLLECTOR_DIR:-$DEFAULT_DATA_DIR/pinshuo/collector}
+# What the voiceprint service remembers (confirmed words and vectors of the user's voice, 0700), and its model.
+VOICEPRINT_DIR=${PINSHUO_VOICEPRINT_DIR:-$DEFAULT_DATA_DIR/pinshuo/voiceprint}
+VOICEPRINT_MODEL_DIR=${PINSHUO_VOICEPRINT_MODEL_DIR:-$DEFAULT_DATA_DIR/pinshuo/voiceprint-model}
 # Model directories of the containerized engines (mounted read-only at /models in the container; models are not in the image). Can be overridden with PINSHUO_<ENGINE>_MODEL_DIR.
 SENSEVOICE_MODEL_DIR=${PINSHUO_SENSEVOICE_MODEL_DIR:-$DEFAULT_DATA_DIR/local-asr-service/models/sense-voice}
 FUNASR_MODEL_DIR=${PINSHUO_FUNASR_MODEL_DIR:-$DEFAULT_DATA_DIR/funasr-asr-service/models/funasr-nano-int8}
@@ -238,14 +244,14 @@ usage() {
 Usage: bash deploy/pinshuo.sh <command> [arguments]
 
 Commands:
-  build [all|gateway|collector|records|doubao|wanxiang|qingjian|libime|asr|asr-<engine>]   build images (default all; excludes the qingjian and libime prototypes, the collector service and the records center; asr builds all speech images except the experimental tinyasr, while asr-sensevoice, asr-funasr, asr-qwen, asr-azure, asr-azurelive, asr-xunfei and asr-tinyasr build just one)
+  build [all|voiceprint|gateway|collector|records|doubao|wanxiang|qingjian|libime|asr|asr-<engine>]   build images (default all; excludes the qingjian and libime prototypes, the collector service and the records center; asr builds all speech images except the experimental tinyasr, while asr-sensevoice, asr-funasr, asr-qwen, asr-azure, asr-azurelive, asr-xunfei and asr-tinyasr build just one)
   up [--gateway-only]          start the container set (--gateway-only starts only Gateway, no backends)
   down                         stop and remove the containers, and any leftover Unix sockets
   status                       show container state and socket paths
   restart-records              restart only the records center (after rebuilding its image; Gateway and backends are not touched)
   restart-asr <engine...>      restart only the given speech engine containers (use with PINSHUO_AUDIO_INPUT=1 to switch to Gateway pushing audio; upgrade Gateway first)
   restart-doubao               restart only the Doubao container (use with PINSHUO_AUDIO_INPUT=1 to switch to Gateway pushing audio)
-  logs <gateway|collector|records|doubao|wanxiang|rime-ice|rime-frost|qingjian|libime|engine id>  show container logs
+  logs <gateway|voiceprint|collector|records|doubao|wanxiang|rime-ice|rime-frost|qingjian|libime|engine id>  show container logs
   probe [backend id ...] [-- probe options]  validate the backends registered in the Gateway config with tools/pinshuo-probe (all if no id is given; skips sockets that do not exist).
                                Required features are set per backend type (e.g. xunfei requires exclusive). The speech check presses and releases the record key,
                                so run it when nobody is using the input method; it does not change the speech services' config. Exit codes: 0 all passed, 1 some failed, 2 invalid arguments
@@ -654,6 +660,34 @@ export_enabled() {
 }
 
 # Start the collector service. If export is off or the image is missing, skip it with a message and do not abort up. The collector waits for Gateway's export socket by itself and reconnects with backoff, so it need not wait for the socket here.
+voiceprint_enabled() {
+  grep -Eq '^[[:space:]]*speech_voiceprint_socket[[:space:]]*=' "$GATEWAY_CONFIG"
+}
+
+# The voiceprint service is an extra opinion: without its image or model it is skipped with a message, and speech works as before.
+start_voiceprint() {
+  voiceprint_enabled || return 0
+  if ! podman image exists "$VOICEPRINT_IMAGE" || [ ! -f "$VOICEPRINT_MODEL_DIR/model.pt" ]; then
+    printf 'skipping voiceprint: needs image %s (build voiceprint) and model.pt in %s (see backends/voiceprint/README.md)\n' "$VOICEPRINT_IMAGE" "$VOICEPRINT_MODEL_DIR" >&2
+    return 0
+  fi
+  if container_running "$VOICEPRINT_CONTAINER"; then
+    return 0
+  fi
+  remove_stopped_container "$VOICEPRINT_CONTAINER"
+  mkdir -p -m 0700 "$VOICEPRINT_DIR"
+  local mem
+  mem=$(mem_limit_for voiceprint)
+  podman run -d --name "$VOICEPRINT_CONTAINER" --init \
+    --memory "$mem" --memory-swap "$mem" --cpus 8 --restart on-failure --network none \
+    --log-driver k8s-file --log-opt "max-size=$LOG_MAX_SIZE" \
+    --userns=keep-id:uid=1000,gid=1000 --security-opt label=disable \
+    -v "$RUN_DIR:/run/pinshuo" \
+    -v "$VOICEPRINT_DIR:/var/lib/pinshuo-voiceprint" \
+    -v "$VOICEPRINT_MODEL_DIR:/models:ro" \
+    "$VOICEPRINT_IMAGE" serve --socket /run/pinshuo/voiceprint.sock --model /models --memory /var/lib/pinshuo-voiceprint/memory.jsonl --threads 8 >/dev/null
+}
+
 start_collector() {
   export_enabled || return 0
   if ! podman image exists "$COLLECTOR_IMAGE"; then
@@ -738,6 +772,9 @@ cmd_build() {
     gateway)
       podman build -f "$ROOT/gateway/Containerfile" -t "$GATEWAY_IMAGE" "$ROOT"
       ;;
+    voiceprint)
+      podman build -f "$ROOT/backends/voiceprint/Containerfile" -t "$VOICEPRINT_IMAGE" "$ROOT"
+      ;;
     collector)
       podman build -f "$ROOT/tools/pinshuo-collector/Containerfile" -t "$COLLECTOR_IMAGE" "$ROOT"
       ;;
@@ -764,7 +801,7 @@ cmd_build() {
       build_asr_engine "${target#asr-}"
       ;;
     *)
-      die_usage "unknown build target: $target (choose from all|gateway|collector|records|doubao|wanxiang|qingjian|libime|asr|asr-sensevoice|asr-funasr|asr-qwen|asr-azure|asr-azurelive|asr-xunfei|asr-tinyasr)"
+      die_usage "unknown build target: $target (choose from all|voiceprint|gateway|collector|records|doubao|wanxiang|qingjian|libime|asr|asr-sensevoice|asr-funasr|asr-qwen|asr-azure|asr-azurelive|asr-xunfei|asr-tinyasr)"
       ;;
   esac
 }
@@ -940,6 +977,8 @@ cmd_up() {
     gateway_mounts+=(--env-file "$OTEL_ENV_FILE")
   fi
   runtime_opts gateway "$GATEWAY_IMAGE"
+  start_voiceprint
+
   podman run -d --name "$GATEWAY_CONTAINER" \
     "${RUNTIME_OPTS[@]}" \
     --stop-signal SIGINT \
@@ -1003,6 +1042,7 @@ cmd_down() {
   stop_and_remove_container "$RECORDS_CONTAINER"
   stop_and_remove_container "$COLLECTOR_CONTAINER"
   stop_and_remove_container "$GATEWAY_CONTAINER"
+  stop_and_remove_container "$VOICEPRINT_CONTAINER"
   stop_and_remove_container "$DOUBAO_CONTAINER"
   stop_and_remove_container "$WANXIANG_CONTAINER"
   local id
@@ -1015,7 +1055,7 @@ cmd_down() {
   for id in $ASR_ENGINES; do
     stop_and_remove_container "$(asr_container "$id")"
   done
-  for sock in "$RUN_DIR/gateway.sock" "$RUN_DIR/export.sock" "$RUN_DIR/doubao.sock" "$RUN_DIR/wanxiang.sock" "$RUN_DIR/rime-ice.sock" "$RUN_DIR/rime-frost.sock" "$RUN_DIR/qingjian.sock" "$RUN_DIR/libime.sock" "$RUN_DIR"/{sensevoice,funasr,azure,azurelive,xunfei,qwen,tinyasr}.sock; do
+  for sock in "$RUN_DIR/gateway.sock" "$RUN_DIR/voiceprint.sock" "$RUN_DIR/export.sock" "$RUN_DIR/doubao.sock" "$RUN_DIR/wanxiang.sock" "$RUN_DIR/rime-ice.sock" "$RUN_DIR/rime-frost.sock" "$RUN_DIR/qingjian.sock" "$RUN_DIR/libime.sock" "$RUN_DIR"/{sensevoice,funasr,azure,azurelive,xunfei,qwen,tinyasr}.sock; do
     if [ -S "$sock" ]; then
       rm -f -- "$sock"
     fi
@@ -1052,7 +1092,7 @@ cmd_restart_records() {
 
 cmd_status() {
   require_podman
-  podman ps -a --filter "name=^(${GATEWAY_CONTAINER}|${COLLECTOR_CONTAINER}|${RECORDS_CONTAINER}|${DOUBAO_CONTAINER}|${WANXIANG_CONTAINER}|pinshuo-rime-.*|pinshuo-qingjian|pinshuo-libime|pinshuo-asr-.*)$" \
+  podman ps -a --filter "name=^(${GATEWAY_CONTAINER}|${VOICEPRINT_CONTAINER}|${COLLECTOR_CONTAINER}|${RECORDS_CONTAINER}|${DOUBAO_CONTAINER}|${WANXIANG_CONTAINER}|pinshuo-rime-.*|pinshuo-qingjian|pinshuo-libime|pinshuo-asr-.*)$" \
     --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'
   printf '\nRun dir: %s\n' "$RUN_DIR"
   for sock in gateway.sock export.sock doubao.sock wanxiang.sock rime-ice.sock rime-frost.sock qingjian.sock libime.sock sensevoice.sock funasr.sock azure.sock azurelive.sock xunfei.sock qwen.sock tinyasr.sock; do
@@ -1074,6 +1114,9 @@ cmd_logs() {
     doubao)
       printf 'note: the raw Doubao container logs may include the stderr of the engine helper; do not send them out directly.\n' >&2
       podman logs "$DOUBAO_CONTAINER"
+      ;;
+    voiceprint)
+      podman logs "$VOICEPRINT_CONTAINER"
       ;;
     collector)
       podman logs "$COLLECTOR_CONTAINER"

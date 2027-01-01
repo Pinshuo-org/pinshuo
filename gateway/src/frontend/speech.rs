@@ -496,7 +496,7 @@ fn segment_timing(seg: Option<&Segment>, engine: Option<&str>) -> SpeechTiming {
     let (hold, wait) = seg.and_then(Segment::timing).unwrap_or_default();
     let answered = engine.map(|id| vec![(id.to_string(), wait)]).unwrap_or_default();
     let utterance_id = seg.map(Segment::utterance_id).unwrap_or_default();
-    SpeechTiming { hold, wait, answered, utterance_id }
+    SpeechTiming { hold, wait, answered, utterance_id, voiceprint: Default::default() }
 }
 
 /// Export (decision 0053): the user cancelled after releasing the key, while recognition was still running. Cancelling while the key is still held, or on the choice card, records nothing.

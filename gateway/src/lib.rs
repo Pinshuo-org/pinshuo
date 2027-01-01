@@ -35,6 +35,7 @@ mod translate;
 mod translate_online;
 mod vocabulary;
 mod vocabulary_fuzzy;
+mod voiceprint;
 #[cfg(test)]
 mod vocabulary_replay;
 

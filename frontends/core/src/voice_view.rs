@@ -360,6 +360,7 @@ impl Shared {
                 fork_key_seq: content.fork_key.0,
                 fork_key: content.fork_key.1 as i32,
                 fork_column: content.fork_key.2,
+                voice_votes: choice.voice_votes.clone(),
             });
         }
         Scene { voice: Some(panel), ..Default::default() }

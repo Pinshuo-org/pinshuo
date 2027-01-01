@@ -88,6 +88,21 @@ pub fn event_to_json(boot_id: &str, event: &DecisionEvent) -> Value {
             if !s.utterance_id.is_empty() {
                 object.insert("utterance_id".into(), s.utterance_id.clone().into());
             }
+            if s.voiceprint_ms > 0 || s.voiceprint_timeout {
+                object.insert("voiceprint_ms".into(), s.voiceprint_ms.into());
+                object.insert("voiceprint_timeout".into(), s.voiceprint_timeout.into());
+            }
+            if !s.voiceprint_forks.is_empty() {
+                let reading = |r: &pinshuo_proto::ingest::VoiceReading| {
+                    let mut value = json!({"engine_id": r.engine_id, "start": r.start, "len": r.len, "remembered": r.remembered});
+                    if r.remembered > 0 {
+                        value["similarity"] = json!(f64::from(r.similarity_e6) / 1e6);
+                    }
+                    value
+                };
+                let forks: Vec<Value> = s.voiceprint_forks.iter().map(|f| f.readings.iter().map(reading).collect()).collect();
+                object.insert("voiceprint_forks".into(), forks.into());
+            }
             if !s.forks.is_empty() {
                 let forks: Vec<Value> = s.forks.iter().map(|f| json!({"start": f.start, "len": f.len, "by_hand": f.by_hand})).collect();
                 object.insert("forks".into(), forks.into());
@@ -189,7 +204,7 @@ mod tests {
 
     #[test]
     fn speech_event_carries_the_timing_of_the_key_and_of_each_engine() {
-        use pinshuo_proto::ingest::{ForkMark, SpeechDecision, SpeechLane};
+        use pinshuo_proto::ingest::{ForkMark, SpeechDecision, SpeechLane, VoiceFork, VoiceReading};
         let event = DecisionEvent {
             seq: 12,
             time_unix_ms: 3,
@@ -203,12 +218,19 @@ mod tests {
                 wait_ms: 640,
                 utterance_id: "20261219T114900Z-0a1b2c3d".into(),
                 forks: vec![ForkMark { start: 1, len: 2, by_hand: true }],
+                voiceprint_ms: 120,
+                voiceprint_timeout: false,
+                voiceprint_forks: vec![VoiceFork {
+                    readings: vec![VoiceReading { engine_id: "a".into(), start: 1, len: 2, remembered: 3, similarity_e6: 500_000 }],
+                }],
             })),
         };
         let line = event_to_json("b", &event);
         assert_eq!((line["hold_ms"].as_u64(), line["wait_ms"].as_u64()), (Some(2100), Some(640)));
         assert_eq!(line["utterance_id"].as_str(), Some("20261219T114900Z-0a1b2c3d"));
         assert_eq!(line["forks"], json!([{"start": 1, "len": 2, "by_hand": true}]));
+        assert_eq!(line["voiceprint_ms"], json!(120));
+        assert_eq!(line["voiceprint_forks"], json!([[{"engine_id": "a", "start": 1, "len": 2, "remembered": 3, "similarity": 0.5}]]));
         // Without retained audio the key is absent, not an empty string.
         let Some(Payload::Speech(speech)) = &event.payload else { panic!() };
         let bare = DecisionEvent {

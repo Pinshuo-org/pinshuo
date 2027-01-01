@@ -518,6 +518,11 @@ impl SegmentAudio {
         self.retain.as_ref().map(|(_, utterance)| utterance.id.as_str())
     }
 
+    /// The audio captured so far: 16 kHz s16le mono.
+    pub(crate) fn pcm(&self) -> Vec<u8> {
+        self.capture.buffer.snapshot()
+    }
+
     /// Starts a push task for one engine. Called after its `SpeechPress` succeeds.
     pub(crate) fn attach(&mut self, engine: &str, client: EngineServiceClient<Channel>, session_id: String) {
         let (sent_tx, sent_rx) = watch::channel(false);

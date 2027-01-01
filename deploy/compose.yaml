@@ -397,6 +397,30 @@ services:
       - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
       - ${PINSHUO_COLLECTOR_DIR:-${HOME}/.local/share/pinshuo/collector}:/var/lib/pinshuo-collector
 
+  # Voiceprint vote service (decision 0092, backends/voiceprint). Not started by default: `--profile voiceprint`, plus speech_voiceprint_socket in gateway.toml.
+  voiceprint:
+    profiles:
+      - voiceprint
+    image: ${PINSHUO_VOICEPRINT_IMAGE:-pinshuo-voiceprint:local}
+    build:
+      context: ..
+      dockerfile: backends/voiceprint/Containerfile
+    container_name: pinshuo-voiceprint
+    <<: *runtime
+    mem_limit: ${PINSHUO_MEM_VOICEPRINT:-4g}
+    memswap_limit: ${PINSHUO_MEM_VOICEPRINT:-4g}
+    cpus: 8
+    network_mode: none
+    init: true
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    security_opt:
+      - label=disable
+    command: ["serve", "--socket", "/run/pinshuo/voiceprint.sock", "--model", "/models", "--memory", "/var/lib/pinshuo-voiceprint/memory.jsonl", "--threads", "8"]
+    volumes:
+      - ${PINSHUO_RUN_DIR:-/run/user/1000/pinshuo}:/run/pinshuo
+      - ${PINSHUO_VOICEPRINT_DIR:-${HOME}/.local/share/pinshuo/voiceprint}:/var/lib/pinshuo-voiceprint
+      - ${PINSHUO_VOICEPRINT_MODEL_DIR:-${HOME}/.local/share/pinshuo/voiceprint-model}:/models:ro
+
   # Records center (records/, decision 0050): reads the collector's data directory read-only, counts input and output by day, and serves a statistics page and API.
   # Not started by default; include it with `--profile records`. It has no authentication, and the port is published only on the host's loopback.
   #   PINSHUO_COLLECTOR_DIR  the same directory as the collector (mounted read-only)

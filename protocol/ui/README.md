@@ -88,4 +88,6 @@ The helper sends `ChoiceForks{scene_seq, shown}` when the choice card starts or 
 
 `VoiceChoice.options` lists the switches the fork view offers after its commit button, with their defaults. `ChoicePicked` and `ChoiceComposed` carry what was set (`suffix`, `translate`); an absent field keeps the default.
 
+`VoiceChoice.voice_votes` (decision 0092) is `SpeechChoice.voice_votes` passed on; the helper shows each vote on the reading it names.
+
 `ChoicePicked.forks` and `ChoiceComposed.forks` say where the forks of `text` stand and which readings the user picked (decision 0091).

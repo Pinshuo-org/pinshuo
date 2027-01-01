@@ -1067,3 +1067,85 @@ async fn uploaded_audio_reaches_the_backend_without_any_gateway_capture() {
     assert!(rig.stub.content_ok.load(Ordering::SeqCst));
     rig.finish().await;
 }
+
+/// The voiceprint vote (decision 0092): the card shows at once without it, shows again with it, and what the person confirms is taught back.
+#[tokio::test]
+async fn the_voiceprint_service_votes_on_the_card_and_learns_from_the_confirmation() {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let dir = std::env::temp_dir().join(format!("pvg-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("v.sock");
+    let _ = std::fs::remove_file(&path);
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let (asked, mut requests) = mpsc::unbounded_channel::<(String, usize)>();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            let bytes = line.split("\"bytes\":").nth(1).and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()).unwrap_or(0);
+            reader.read_exact(&mut vec![0; bytes]).await.unwrap();
+            let reply = if line.contains("\"op\":\"vote\"") {
+                "{\"ok\":true,\"votes\":[{\"engine\":\"other\",\"start\":2,\"len\":1}]}\n"
+            } else {
+                "{\"ok\":true}\n"
+            };
+            reader.get_mut().write_all(reply.as_bytes()).await.unwrap();
+            let _ = asked.send((line, bytes));
+        }
+    });
+
+    let audio = Stub::new(true);
+    let other = Stub::new(true);
+    *other.text.lock().unwrap() = Some("你好视界".to_string());
+    let extra = format!("speech_voiceprint_socket = \"{}\"\nspeech_choice_wait_ms = 0\n", path.display());
+    let mut rig = rig_with(&[("audio", audio.clone()), ("other", other.clone())], SIX_THOUSAND_A, &extra).await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    press(&mut rig.client, &session).await.expect("press should succeed");
+    let probe = audio.clone();
+    wait_until("the audio arrived", || probe.chunk_bytes() >= 6400).await;
+    release(&mut rig.client, &session).await;
+
+    let mut cards = Vec::new();
+    while cards.len() < 2 {
+        let seen = events_until(&mut events, "a choice card", |e| matches!(e, session_event::Event::SpeechChoice(_))).await;
+        cards.extend(seen.into_iter().filter_map(|e| match e {
+            session_event::Event::SpeechChoice(card) => Some(card),
+            _ => None,
+        }));
+    }
+    assert!(cards[0].voice_votes.is_empty(), "the card does not wait for the vote");
+    let item = cards[1].items.iter().position(|item| item.text == "你好视界").expect("the other engine's item") as u32;
+    assert_eq!(cards[1].voice_votes, vec![pb::VoiceVote { item, start: 2, len: 1 }]);
+    assert_eq!(cards[1].choice_id, cards[0].choice_id);
+
+    let reply = rig
+        .client
+        .speech_choose(pb::SpeechChooseRequest {
+            session_id: session.clone(),
+            choice_id: cards[1].choice_id,
+            action: pb::ChooseAction::Confirm as i32,
+            index: item,
+            ..Default::default()
+        })
+        .await
+        .expect("choose");
+    drop(reply);
+
+    let mut ops = Vec::new();
+    while ops.len() < 3 {
+        let (line, bytes) = bounded("a voiceprint request", requests.recv()).await.expect("requests");
+        if line.contains("\"op\":\"encode\"") {
+            assert_eq!(bytes, 6400);
+        }
+        if line.contains("\"op\":\"learn\"") {
+            assert!(line.contains("你好视界"), "learns the confirmed sentence");
+        }
+        ops.push(["encode", "vote", "learn"].into_iter().find(|op| line.contains(&format!("\"op\":\"{op}\""))).unwrap());
+    }
+    assert_eq!(ops, ["encode", "vote", "learn"]);
+    rig.finish().await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -167,19 +167,23 @@ def utterances(events_dirs, audio_dirs):
 class Acoustic:
     """SenseVoiceSmall's CTC head: the log-likelihood of a sentence given the whole recording."""
 
-    def __init__(self):
+    def __init__(self, model="FunAudioLLM/SenseVoiceSmall"):
         from funasr import AutoModel
 
-        auto = AutoModel(model="FunAudioLLM/SenseVoiceSmall", hub="hf", device="cpu", disable_update=True)
+        auto = AutoModel(model=model, hub="hf", device="cpu", disable_update=True)
         self.model, self.frontend, self.tokenizer = auto.model.eval(), auto.kwargs["frontend"], auto.kwargs["tokenizer"]
         self.ffmpeg = shutil.which("ffmpeg")
 
-    def score(self, path, sentences):
+    def read(self, path):
+        """The samples of a retained recording: 16 kHz mono float32."""
+        return subprocess.run([self.ffmpeg, "-nostdin", "-v", "error", "-i", str(path), "-f", "f32le", "-ac", "1", "-ar", "16000", "-"],
+                              check=True, capture_output=True).stdout
+
+    def encode(self, pcm):
+        """The encoder's frames for float32 samples, shape (1, 4 + frames, size); the first four answer the query tokens."""
         import torch
         from funasr.utils.load_utils import extract_fbank
 
-        pcm = subprocess.run([self.ffmpeg, "-nostdin", "-v", "error", "-i", str(path), "-f", "f32le", "-ac", "1", "-ar", "16000", "-"],
-                             check=True, capture_output=True).stdout
         m = self.model
         with torch.no_grad():
             speech, lengths = extract_fbank(torch.frombuffer(bytearray(pcm), dtype=torch.float32), data_type="sound", frontend=self.frontend)
@@ -188,8 +192,14 @@ class Acoustic:
             event = m.embed(torch.LongTensor([[1, 2]]))
             speech = torch.cat((language, event, norm, speech), dim=1)
             encoded = m.encoder(speech, lengths + 4)
-            encoded = encoded[0] if isinstance(encoded, tuple) else encoded
-            logp = m.ctc.log_softmax(encoded)[0, 4:]  # the first four frames answer the query tokens
+            return encoded[0] if isinstance(encoded, tuple) else encoded
+
+    def score(self, path, sentences):
+        import torch
+
+        m = self.model
+        with torch.no_grad():
+            logp = m.ctc.log_softmax(self.encode(self.read(path)))[0, 4:]
             targets = [self.tokenizer.encode(s.lower()) for s in sentences]
             loss = torch.nn.functional.ctc_loss(
                 logp.unsqueeze(1).expand(-1, len(targets), -1), torch.tensor([i for t in targets for i in t]),
