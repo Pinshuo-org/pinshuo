@@ -38,7 +38,7 @@ cat >"$STUBS/docker" <<'EOF'
 echo "$*" >>"$FAKE_LOG"
 case "$1" in
   info) exit 0 ;;
-  image) exit 0 ;;
+  image) case "$*" in *sensevoice*) [ -n "${FAKE_VOICE:-}" ] || exit 1 ;; esac; exit 0 ;;
   container) [ -n "${FAKE_CONTAINER:-}" ] && exit 0 || exit 1 ;;
   inspect)
     case "$*" in
@@ -87,6 +87,12 @@ b=$(grep -o "else { '[0-9a-f]\{64\}' }" "$PS1_SCRIPT" | sed -n 1p | grep -o '[0-
 a=$(sed -n 's/^WANXIANG_GRAM_SHA256=.*:-\([0-9a-f]\{64\}\)}".*/\1/p' "$SH_SCRIPT")
 b=$(grep -o "else { '[0-9a-f]\{64\}' }" "$PS1_SCRIPT" | sed -n 2p | grep -o '[0-9a-f]\{64\}')
 [ -n "$a" ] && [ "$a" = "$b" ] && ok "grammar model SHA-256" || bad "grammar model SHA-256 differs (sh '$a', ps1 '$b')"
+MAC_SCRIPT="$HERE/../macos/pinshuo-install.sh"
+a=$(sed -n 's/^SENSEVOICE_NAME=//p' "$MAC_SCRIPT")
+b=$(sed -n "s/^\$SenseVoiceName = '\(.*\)'/\1/p" "$PS1_SCRIPT")
+[ -n "$a" ] && [ "$a" = "$b" ] && ok "SenseVoice model name" || bad "SenseVoice model name differs (mac '$a', ps1 '$b')"
+a=$(sed -n 's/^SENSEVOICE_SHA256=.*:-\([0-9a-f]\{64\}\)}".*/\1/p' "$MAC_SCRIPT")
+[ -n "$a" ] && grep -qF "'$a'" "$PS1_SCRIPT" && ok "SenseVoice model SHA-256" || bad "SenseVoice model SHA-256 differs"
 grep -q "^\$DefaultVersion = 'latest' # release-stamp" "$PS1_SCRIPT" && ok "DEFAULT version line carries the release-stamp marker" || bad "DefaultVersion line lost its release-stamp marker"
 
 echo "== up -DryRun"
@@ -188,6 +194,29 @@ echo "mine" >"$WORK/local/pinshuo/wanxiang/wanxiang.schema.yaml"
 PINSHUO_WANXIANG_ZIP_SHA256=$zsum PINSHUO_WANXIANG_GRAM_SHA256=$gsum run "$PATH_FAKE" data -RefreshData
 [ "$RC" != 0 ] && ok "someone else's data is not overwritten" || bad "overwrote data that was not ours"
 [ "$(cat "$WORK/local/pinshuo/wanxiang/wanxiang.schema.yaml")" = mine ] && ok "their file is intact" || bad "their file changed"
+
+echo "== speech"
+expect_not_contains "no speech container without the model" "$(PATH="$PATH_FAKE" FAKE_LOG="$LOG" PINSHUO_LOCALAPPDATA="$WORK/none" PINSHUO_APPDATA="$WORK/roaming" pwsh -NoProfile -NonInteractive -File "$PS1_SCRIPT" up -DryRun -NoData 2>&1)" "pinshuo-asr-sensevoice --memory"
+pkg="$WORK/voice/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17"
+mkdir -p "$pkg"
+echo model >"$pkg/model.int8.onnx"
+echo tokens >"$pkg/tokens.txt"
+(cd "$WORK/voice" && tar -cjf "$WORK/voice.tar.bz2" .)
+export PINSHUO_SENSEVOICE_URL="file://$WORK/voice.tar.bz2"
+rm -rf "$WORK/local"
+PINSHUO_SENSEVOICE_SHA256=$(printf '0%.0s' {1..64}) PINSHUO_WANXIANG_ZIP_SHA256=$zsum PINSHUO_WANXIANG_GRAM_SHA256=$gsum run "$PATH_FAKE" data -Voice
+[ "$RC" != 0 ] && [ ! -e "$WORK/local/pinshuo/sense-voice/model.int8.onnx" ] && ok "a bad model checksum is refused" || bad "accepted a bad model checksum"
+PINSHUO_SENSEVOICE_SHA256=$(sha256sum "$WORK/voice.tar.bz2" | cut -d' ' -f1) PINSHUO_WANXIANG_ZIP_SHA256=$zsum PINSHUO_WANXIANG_GRAM_SHA256=$gsum run "$PATH_FAKE" data -Voice
+[ "$RC" = 0 ] && [ -f "$WORK/local/pinshuo/sense-voice/model.int8.onnx" ] && [ -f "$WORK/local/pinshuo/sense-voice/tokens.txt" ] && ok "model downloaded and extracted" || bad "model missing: $OUT"
+export FAKE_VOICE=1
+run "$PATH_FAKE" up -NoWait
+unset FAKE_VOICE
+[ "$RC" = 0 ] && ok "up with speech" || bad "exit $RC: $OUT"
+expect_contains "speech container takes uploaded audio" "$(cat "$LOG")" "--engine-id sensevoice --speech-priority 50 --audio-input"
+expect_contains "the Gateway sees the settings" "$(cat "$LOG")" ":/settings:ro"
+expect_contains "the Gateway config names them" "$(cat "$WORK/local/pinshuo/install/gateway.toml")" 'settings_dir = "/settings"'
+run "$PATH_FAKE" up -NoWait
+expect_not_contains "no speech container without its image" "$(cat "$LOG")" "--name pinshuo-asr-sensevoice"
 
 # The release stamp: the version lands in $DefaultVersion, the rest of the file is untouched, and a file without the marker is refused.
 STAMP="$HERE/../windows/stamp-version.sh"

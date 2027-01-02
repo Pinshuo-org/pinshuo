@@ -30,10 +30,13 @@
     -RefreshData             download the Wanxiang data again even if it is there
     -NoWait                  do not wait for readiness after up
     -Purge                   with uninstall, also delete downloaded data, the user lexicon and the images
+    -Voice                   with install, data and update: also download the SenseVoice speech model (about 160 MB); install also pulls the speech
+                             image (x86_64, published with each release). From then on up starts the speech container whenever the model and the image are there.
     -DryRun                  print the commands that would change something; do not run them
 
   Environment variables (all have defaults):
     PINSHUO_RUNTIME  PINSHUO_VERSION  PINSHUO_REGISTRY (ghcr.io/pinshuo-org)  PINSHUO_GATEWAY_IMAGE  PINSHUO_WANXIANG_IMAGE
+    PINSHUO_SENSEVOICE_MODEL_DIR  PINSHUO_ASR_SENSEVOICE_IMAGE  PINSHUO_MEM_SENSEVOICE (1g)  PINSHUO_SENSEVOICE_URL / _SHA256
     PINSHUO_MEM_GATEWAY (256m)  PINSHUO_MEM_WANXIANG (1536m)  PINSHUO_WAIT_SECONDS (240)  PINSHUO_WANXIANG_AUTO_PHRASE (false)
     PINSHUO_WANXIANG_ZIP_URL / _GRAM_URL / _ZIP_SHA256 / _GRAM_SHA256  (override the pinned data; for tests and mirrors)
     PINSHUO_LOCALAPPDATA / PINSHUO_APPDATA  (override %LOCALAPPDATA% / %APPDATA%; for tests)
@@ -43,7 +46,8 @@
     - It does not install a container runtime, and it cannot make Docker Desktop start at sign-in: turn that on in Docker Desktop's settings,
       otherwise the containers are gone after a restart until you start Docker Desktop.
     - It does not touch the input method itself (registering and enabling are the installer's job).
-    - Pinyin only. Speech backends and the commercial input method backends are not here.
+    - Speech is optional and local (SenseVoice only; see -Voice). The proxy records the microphone and sends the audio to the Gateway (decision 0094), so the
+      containers need no audio device. The Gateway must have the upload call (release 0.20.0 or later). The commercial input method backends are not here.
     - The containers run as root inside the Linux VM (--user 0:0) so that the shared socket volume needs no permission setup; see docs/plans/0055-windows-one-click-install.md.
     - Written for Windows PowerShell 5.1 and later. It has been run on Linux with PowerShell 7 and a fake runtime only (deploy/tests/install-ps1-dry-run.sh),
       not on Windows and not against a real runtime.
@@ -65,6 +69,14 @@ $BackendSocketInContainer = '/run/pinshuo/wanxiang.sock'
 $HostPort = 50151          # on the host's 127.0.0.1; the frontend reads it from gateway-addr. The Gateway listens on the same port inside its container.
 $DataMarker = '.pinshuo-install-data'
 
+# Speech (optional). The same model and digest as deploy/macos/pinshuo-install.sh (deploy/tests/install-ps1-dry-run.sh checks it).
+$VoiceContainer = 'pinshuo-asr-sensevoice'
+$VoiceImageName = 'pinshuo-backend-asr-sensevoice'
+$VoiceSocketInContainer = '/run/pinshuo/sensevoice.sock'
+$SenseVoiceName = 'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17'
+$SenseVoiceUrl = if ($env:PINSHUO_SENSEVOICE_URL) { $env:PINSHUO_SENSEVOICE_URL } else { "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$SenseVoiceName.tar.bz2" }
+$SenseVoiceSha256 = if ($env:PINSHUO_SENSEVOICE_SHA256) { $env:PINSHUO_SENSEVOICE_SHA256 } else { '7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e' }
+
 # Wanxiang data: keep these three lines equal to the ones in deploy/pinshuo-install.sh (deploy/tests/install-ps1-dry-run.sh checks it).
 $WanxiangVersion = 'v18.3.0'
 $WanxiangZipSha256 = if ($env:PINSHUO_WANXIANG_ZIP_SHA256) { $env:PINSHUO_WANXIANG_ZIP_SHA256 } else { 'b27218b5f5a417c5f18324d0a02f94e9b51aa9069564c400f435e07077febf9a' }
@@ -76,7 +88,7 @@ $WanxiangGramUrl = if ($env:PINSHUO_WANXIANG_GRAM_URL) { $env:PINSHUO_WANXIANG_G
 # Parsed by hand: `logs wanxiang -f` passes -f on to the runtime, which a param() block would reject.
 $Command = 'help'
 $OptRuntime = ''; $OptVersion = ''; $OptDataDir = ''
-$OptLocal = $false; $OptNoData = $false; $OptRefreshData = $false; $OptNoWait = $false; $OptPurge = $false; $DryRun = $false
+$OptLocal = $false; $OptNoData = $false; $OptRefreshData = $false; $OptNoWait = $false; $OptPurge = $false; $OptVoice = $false; $DryRun = $false
 $Extra = @()
 $argList = @($args)
 if ($argList.Count -gt 0 -and -not $argList[0].StartsWith('-')) { $Command = $argList[0]; $argList = @($argList | Select-Object -Skip 1) }
@@ -91,6 +103,7 @@ for ($i = 0; $i -lt $argList.Count; $i++) {
     '^-RefreshData$' { $OptRefreshData = $true; continue }
     '^-NoWait$' { $OptNoWait = $true; continue }
     '^-Purge$' { $OptPurge = $true; continue }
+    '^-Voice$' { $OptVoice = $true; continue }
     '^-DryRun$' { $DryRun = $true; continue }
     '^-(h|help|\?)$' { $Command = 'help'; continue }
     default { $Extra += $a }
@@ -114,6 +127,10 @@ function Resolve-Settings {
   $script:DataDir = if ($OptDataDir) { $OptDataDir } elseif ($env:PINSHUO_WANXIANG_DIR) { $env:PINSHUO_WANXIANG_DIR } else { Join-Path $script:Base 'wanxiang' }
   $script:Version = if ($OptVersion) { $OptVersion } elseif ($env:PINSHUO_VERSION) { $env:PINSHUO_VERSION } else { $DefaultVersion }
   $registry = if ($env:PINSHUO_REGISTRY) { $env:PINSHUO_REGISTRY } else { 'ghcr.io/pinshuo-org' }
+  $script:VoiceDir = if ($env:PINSHUO_SENSEVOICE_MODEL_DIR) { $env:PINSHUO_SENSEVOICE_MODEL_DIR } else { Join-Path $script:Base 'sense-voice' }
+  $script:VoiceImage = if ($env:PINSHUO_ASR_SENSEVOICE_IMAGE) { $env:PINSHUO_ASR_SENSEVOICE_IMAGE } elseif ($OptLocal) { "${VoiceImageName}:local" } else { "$registry/${VoiceImageName}:$($script:Version)" }
+  $script:VoiceMemory = if ($env:PINSHUO_MEM_SENSEVOICE) { $env:PINSHUO_MEM_SENSEVOICE } else { '1g' }
+  $script:HistoryDir = Join-Path $script:Base 'history'
   if ($OptLocal) {
     $script:GatewayImage = if ($env:PINSHUO_GATEWAY_IMAGE) { $env:PINSHUO_GATEWAY_IMAGE } else { "${GatewayImageName}:local" }
     $script:BackendImage = if ($env:PINSHUO_WANXIANG_IMAGE) { $env:PINSHUO_WANXIANG_IMAGE } else { "${BackendImageName}:local" }
@@ -124,7 +141,7 @@ function Resolve-Settings {
   $script:WaitSeconds = if ($env:PINSHUO_WAIT_SECONDS) { [int]$env:PINSHUO_WAIT_SECONDS } else { 240 }
   $script:GatewayMemory = if ($env:PINSHUO_MEM_GATEWAY) { $env:PINSHUO_MEM_GATEWAY } else { '256m' }
   $script:BackendMemory = if ($env:PINSHUO_MEM_WANXIANG) { $env:PINSHUO_MEM_WANXIANG } else { '1536m' }
-  foreach ($m in @($script:GatewayMemory, $script:BackendMemory)) {
+  foreach ($m in @($script:GatewayMemory, $script:BackendMemory, $script:VoiceMemory)) {
     if ($m -notmatch '^[0-9]+[kKmMgG]?$') { Die "invalid memory limit format (use values like 512m or 1g): $m" }
   }
   if ($OptRuntime -and $OptRuntime -notin @('docker', 'podman')) { Die "the container runtime must be docker or podman, got: $OptRuntime" }
@@ -251,6 +268,38 @@ This directory is writable by the Wanxiang backend: the deployment output build/
   Say "Wanxiang data ready: $($script:DataDir)"
 }
 
+# ---------- speech model ----------
+function Voice-ModelReady { return (Test-Path (Join-Path $script:VoiceDir 'model.int8.onnx')) -and (Test-Path (Join-Path $script:VoiceDir 'tokens.txt')) }
+# The speech container runs when both its model and its image are there.
+function Voice-Wanted { return (Voice-ModelReady) -and (Image-Exists $script:VoiceImage) }
+
+function Cmd-VoiceData {
+  if (Voice-ModelReady) { Say "SenseVoice model is already in $($script:VoiceDir), not downloading."; return }
+  if ($OptNoData) { Say '-NoData given, not downloading the SenseVoice model.'; return }
+  Step 'Downloading the SenseVoice model (about 160 MB)'
+  if ($DryRun) { Say "[dry-run] download $SenseVoiceUrl"; Say "[dry-run] check the SHA-256; extract model.int8.onnx and tokens.txt to $($script:VoiceDir)"; return }
+  $tmp = Join-Path ([IO.Path]::GetTempPath()) ('pinshuo-voice-' + [Guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Path $tmp | Out-Null
+  try {
+    $package = Join-Path $tmp 'model.tar.bz2'
+    try { Get-File $SenseVoiceUrl $package } catch { Die "download failed: $SenseVoiceUrl ($($_.Exception.Message))" }
+    if ((Sha256 $package) -ne $SenseVoiceSha256) { Die "SHA-256 mismatch for the SenseVoice model (expected $SenseVoiceSha256), not using it." }
+    # tar.exe ships with Windows 10 and later and reads bzip2.
+    & tar -xjf $package -C $tmp
+    if ($LASTEXITCODE -ne 0) { Die 'failed to extract the SenseVoice model' }
+    New-Item -ItemType Directory -Force -Path $script:VoiceDir | Out-Null
+    foreach ($f in @('model.int8.onnx', 'tokens.txt', 'LICENSE', 'README.md')) {
+      $from = Join-Path (Join-Path $tmp $SenseVoiceName) $f
+      if (Test-Path $from) { Copy-Item -LiteralPath $from -Destination (Join-Path $script:VoiceDir $f) -Force }
+    }
+    if (-not (Voice-ModelReady)) { Die 'the package has no model.int8.onnx and tokens.txt; did the upstream layout change?' }
+    Write-Utf8 (Join-Path $script:VoiceDir $DataMarker) "name=$SenseVoiceName`n"
+  } finally {
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp
+  }
+  Say "SenseVoice model ready: $($script:VoiceDir)"
+}
+
 # UTF-8 without a BOM and with LF line ends: the Gateway reads the config, and the frontend reads the first line of gateway-addr.
 function Write-Utf8($path, $text) {
   $dir = Split-Path -Parent $path
@@ -263,10 +312,11 @@ function Cmd-Pull {
   if ($OptLocal) { Say 'using locally built images, not pulling.'; return }
   Step "Pulling images (version $($script:Version))"
   foreach ($img in @($script:BackendImage, $script:GatewayImage)) { Act pull $img }
+  if ($OptVoice -or (Voice-ModelReady)) { Act pull $script:VoiceImage }
 }
 
 function Stop-And-Remove {
-  foreach ($c in @($GatewayContainer, $BackendContainer)) {
+  foreach ($c in @($GatewayContainer, $BackendContainer, $VoiceContainer)) {
     if (-not $DryRun -and (Container-Exists $c)) {
       if (-not (Container-Ours $c)) { Die "container $c was not started by this script (no label $LabelKey). Remove or rename it yourself first; this script leaves it alone." }
     }
@@ -279,7 +329,7 @@ function Stop-And-Remove {
 
 function Refuse-Foreign {
   if ($DryRun) { return }
-  foreach ($c in @($GatewayContainer, $BackendContainer)) {
+  foreach ($c in @($GatewayContainer, $BackendContainer, $VoiceContainer)) {
     if ((Container-Exists $c) -and -not (Container-Ours $c)) {
       Die "container $c already exists but was not started by this script (no label $LabelKey). Remove or rename it yourself first; this script leaves it alone."
     }
@@ -288,9 +338,11 @@ function Refuse-Foreign {
 
 # The Gateway listens on all interfaces of its own container (listen_any_interface, decision 0055) because Docker Desktop cannot publish a port bound to the container's
 # loopback; the port is published on the host's 127.0.0.1 only (-p below). Backends are found in the shared volume.
-function Write-GatewayConfig {
+function Write-GatewayConfig($voice) {
+  # With speech, the Gateway also reads the user's settings (engine choice, translation and so on) and keeps the engine selection counts.
+  $extra = if ($voice) { "settings_dir = `"/settings`"`nspeech_history = `"/var/lib/pinshuo/history/speech-history.jsonl`"`n" } else { '' }
   if ($DryRun) { Say "[dry-run] write $($script:GatewayConfig)"; return }
-  Write-Utf8 $script:GatewayConfig @'
+  $config = @'
 # Generated by pinshuo-install.ps1; overwritten on every up.
 [gateway]
 listen = "tcp:0.0.0.0:50151"
@@ -312,6 +364,7 @@ health_interval_ms = 1000
 retry_initial_ms = 200
 retry_max_ms = 5000
 '@
+  Write-Utf8 $script:GatewayConfig (($config -replace "`r`n", "`n") -replace "speech_final_timeout_ms = 10000`n", "speech_final_timeout_ms = 10000`n$extra")
 }
 
 function Backend-Ok { $null = Rt exec $BackendContainer $HealthBin $BackendSocketInContainer; return ($script:RtExit -eq 0) }
@@ -358,7 +411,8 @@ function Cmd-Up {
   Need-Runtime
   Step 'Starting Gateway and the Wanxiang backend'
   Refuse-Foreign
-  if (-not $DryRun -and (Container-Running $GatewayContainer) -and (Container-Running $BackendContainer)) { Say 'Both containers are already running.'; Write-AddrFile; return }
+  $voice = (Voice-ModelReady) -and ($DryRun -or (Image-Exists $script:VoiceImage))
+  if (-not $DryRun -and (Container-Running $GatewayContainer) -and (Container-Running $BackendContainer) -and (-not $voice -or (Container-Running $VoiceContainer))) { Say 'Both containers are already running.'; Write-AddrFile; return }
   if (-not $DryRun -and -not (Have-Images)) {
     if ($OptLocal) { Die "$($script:GatewayImage) and $($script:BackendImage) are not on this machine. Build them first (see docs/plans/0055-windows-one-click-install.md)." }
     Cmd-Pull
@@ -371,7 +425,7 @@ function Cmd-Up {
   Act-Quiet volume rm -f $RunVolume
   Act volume create $RunVolume
   if (-not $DryRun) { New-Item -ItemType Directory -Force -Path $script:DataDir | Out-Null }
-  Write-GatewayConfig
+  Write-GatewayConfig $voice
 
   $common = @('--detach', '--restart', 'unless-stopped', '--stop-signal', 'SIGINT', '--user', '0:0', '--label', "$LabelKey=1", '-v', "${RunVolume}:/run/pinshuo")
   if ($script:RT -eq 'podman') { $common += @('--security-opt', 'label=disable', '--log-driver', 'k8s-file', '--log-opt', 'max-size=10mb') }
@@ -384,8 +438,20 @@ function Cmd-Up {
   $gateway = $common + @('--name', $GatewayContainer, '--memory', $script:GatewayMemory, '--memory-swap', $script:GatewayMemory,
     '-p', "127.0.0.1:${HostPort}:$HostPort", '-v', "$($script:GatewayConfig):/etc/pinshuo/gateway.toml:ro",
     $script:GatewayImage, '--config', '/etc/pinshuo/gateway.toml')
+  if ($voice) {
+    $settings = Split-Path -Parent $script:AddrFile
+    if (-not $DryRun) { New-Item -ItemType Directory -Force -Path $settings, $script:HistoryDir | Out-Null }
+    # Mounts go before the image name.
+    $at = [Array]::IndexOf($gateway, $script:GatewayImage)
+    $gateway = $gateway[0..($at - 1)] + @('-v', "${settings}:/settings:ro", '-v', "$($script:HistoryDir):/var/lib/pinshuo/history") + $gateway[$at..($gateway.Count - 1)]
+  }
 
   Act run @backend
+  if ($voice) {
+    $speech = $common + @('--name', $VoiceContainer, '--memory', $script:VoiceMemory, '--memory-swap', $script:VoiceMemory, '-v', "$($script:VoiceDir):/models:ro",
+      $script:VoiceImage, '--listen', "unix:$VoiceSocketInContainer", '--engine-id', 'sensevoice', '--speech-priority', '50', '--audio-input')
+    Act run @speech
+  }
   Act run @gateway
   if (-not $DryRun) { Say 'Containers started.' }
   Write-AddrFile
@@ -408,6 +474,8 @@ function Cmd-Status {
     elseif (Container-Exists $c) { '{0,-18} stopped ({1})' -f $c, ((Rt inspect -f '{{.State.Status}}' $c) -join ''); $ok = $false }
     else { '{0,-18} missing' -f $c; $ok = $false }
   }
+  if (Container-Running $VoiceContainer) { '{0,-18} running  {1}' -f $VoiceContainer, ((Rt inspect -f '{{.Config.Image}}' $VoiceContainer) -join '') }
+  elseif (Voice-Wanted) { '{0,-18} not running' -f $VoiceContainer; $ok = $false }
   Say "Wanxiang data dir  $($script:DataDir)"
   if (Container-Running $BackendContainer) { if (Backend-Ok) { Say 'wanxiang: healthy' } else { Say 'wanxiang: not healthy'; $ok = $false } }
   if (Container-Running $GatewayContainer) { if (Gateway-Ok) { Say "gateway: answering on 127.0.0.1:$HostPort" } else { Say "gateway: nothing answering on 127.0.0.1:$HostPort"; $ok = $false } }
@@ -421,6 +489,7 @@ function Cmd-Logs {
   switch ($which) {
     'gateway' { & $script:RT logs @rest $GatewayContainer }
     { $_ -in @('wanxiang', 'backend') } { & $script:RT logs @rest $BackendContainer }
+    'sensevoice' { & $script:RT logs @rest $VoiceContainer }
     default { & $script:RT logs @Extra $GatewayContainer; Say '---- wanxiang ----'; & $script:RT logs @Extra $BackendContainer }
   }
 }
@@ -438,6 +507,10 @@ function Cmd-Doctor {
       Item (Image-Exists $script:BackendImage) "image $($script:BackendImage)" 'Run: pinshuo-install.ps1 install'
       Item (Image-Exists $script:GatewayImage) "image $($script:GatewayImage)" 'Run: pinshuo-install.ps1 install'
       foreach ($c in @($BackendContainer, $GatewayContainer)) { Item (Container-Running $c) "container $c running" 'Run: pinshuo-install.ps1 up   (and check: pinshuo-install.ps1 logs)' }
+      if (Voice-ModelReady) {
+        Item (Image-Exists $script:VoiceImage) "speech image $($script:VoiceImage)" 'Run: pinshuo-install.ps1 install -Voice'
+        Item (Container-Running $VoiceContainer) "container $VoiceContainer running" 'Run: pinshuo-install.ps1 up   (and check: pinshuo-install.ps1 logs sensevoice)'
+      }
       Item (Gateway-Ok) "Gateway answers on 127.0.0.1:$HostPort" 'Run: pinshuo-install.ps1 logs gateway'
     }
   }
@@ -452,6 +525,7 @@ function Cmd-Doctor {
 function Cmd-Update {
   Need-Runtime
   if ((Data-Ours) -and (Data-MarkerVersion) -ne $WanxiangVersion) { Say "Wanxiang data is $(Data-MarkerVersion), this script pins ${WanxiangVersion}: downloading again."; Cmd-Data $true } else { Cmd-Data $false }
+  if ($OptVoice) { Cmd-VoiceData }
   Cmd-Pull
   Cmd-Down
   Cmd-Up
@@ -465,7 +539,10 @@ function Cmd-Uninstall {
   }
   if ($DryRun) { Say "[dry-run] remove $($script:ConfigDir)" } else { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $script:ConfigDir }
   if ($OptPurge) {
-    foreach ($img in @($script:GatewayImage, $script:BackendImage)) { Act-Quiet rmi $img }
+    foreach ($img in @($script:GatewayImage, $script:BackendImage, $script:VoiceImage)) { Act-Quiet rmi $img }
+    if (Test-Path (Join-Path $script:VoiceDir $DataMarker)) {
+      if ($DryRun) { Say "[dry-run] remove $($script:VoiceDir)" } else { Remove-Item -Recurse -Force $script:VoiceDir }
+    }
     if (Data-Ours) {
       if ($DryRun) { Say "[dry-run] remove $($script:DataDir)" } else { Remove-Item -Recurse -Force $script:DataDir }
     } elseif (Test-Path $script:DataDir) { Warn "$($script:DataDir) was not downloaded by this script, so it is not deleted." }
@@ -478,6 +555,7 @@ function Cmd-Version {
   Say "pinshuo-install.ps1  default version $DefaultVersion  wanxiang data $WanxiangVersion"
   Say "gateway image  $($script:GatewayImage)"
   Say "backend image  $($script:BackendImage)"
+  Say "speech image   $($script:VoiceImage)"
 }
 
 function Show-Help { Get-Help $PSCommandPath -Full }
@@ -488,12 +566,13 @@ switch ($Command) {
   'install' {
     Need-Runtime
     Cmd-Data $OptRefreshData
+    if ($OptVoice) { Cmd-VoiceData }
     Cmd-Pull
     Cmd-Up
     Say ''
     Say 'Done. Add the Pinshuo keyboard in Windows settings if the installer has not done it for you, and keep Docker Desktop set to start at sign-in.'
   }
-  'data' { Cmd-Data $OptRefreshData }
+  'data' { Cmd-Data $OptRefreshData; if ($OptVoice) { Cmd-VoiceData } }
   'up' { Cmd-Up }
   'down' { Cmd-Down }
   'restart' { Need-Runtime; Cmd-Down; Cmd-Up }
