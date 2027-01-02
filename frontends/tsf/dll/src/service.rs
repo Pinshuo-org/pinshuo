@@ -12,9 +12,10 @@ use pinshuo_tsf_ipc::{RenderState, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_SUPER};
 use windows::core::{implement, Interface, IUnknownImpl, Ref, Result, BOOL, GUID};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::TextServices::*;
-use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+use windows::Win32::UI::WindowsAndMessaging::{CallNextHookEx, KillTimer, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, HC_ACTION, HHOOK, WH_KEYBOARD};
 
 use crate::client::{Effect, ProxyClient};
 use crate::keys::{is_modifier_keysym, keysym_from_key_with_shift};
@@ -36,6 +37,20 @@ const VOICE_LINGER: std::time::Duration = std::time::Duration::from_millis(3000)
 thread_local! {
     /// Timer id → text service. The timer procedure is a bare function with no closure to carry state, so Core can only be found by id. STA: only used on the thread that created it.
     static PUSH_POLLERS: RefCell<Vec<(usize, Weak<Core>)>> = const { RefCell::new(Vec::new()) };
+    /// The thread's keyboard hook and the text service it reports to; a hook procedure carries no state either.
+    static KEY_HOOK: RefCell<Option<(HHOOK, Weak<Core>)>> = const { RefCell::new(None) };
+}
+
+/// TSF does not give the Alt keys to the key event sink (seen in Notepad), so the voice key is also watched with a keyboard hook on this thread only:
+/// it sees the keys of this program's own input thread, nothing system-wide. Every key passes on unchanged.
+unsafe extern "system" fn voice_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        let core = KEY_HOOK.with(|h| h.borrow().as_ref().and_then(|(_, w)| w.upgrade()));
+        if let Some(core) = core {
+            guard((), || core.hooked_key(wparam.0 as u32, lparam.0));
+        }
+    }
+    CallNextHookEx(None, code, wparam, lparam)
 }
 
 unsafe extern "system" fn push_poll_proc(_hwnd: HWND, _msg: u32, id: usize, _time: u32) {
@@ -293,6 +308,20 @@ impl Core {
         !key.is_modifier() && key.matches(vk, lp) && self.hold.borrow().held().is_some()
     }
 
+    /// A key seen by the thread's keyboard hook. The key event sink may report the same key too; [`Hold`] takes the first.
+    fn hooked_key(self: &Rc<Self>, vk: u32, lp: isize) {
+        if lp as u32 & (1 << 31) != 0 {
+            self.voice_key_up(vk, lp);
+            return;
+        }
+        if vk == VK_MASK || (self.hold.borrow().held().is_none() && !self.voice_key().matches(vk, lp)) {
+            return;
+        }
+        let Some(thread_mgr) = self.thread_mgr.borrow().clone() else { return };
+        let Ok(context) = (unsafe { thread_mgr.GetFocus().and_then(|doc| doc.GetTop()) }) else { return };
+        self.voice_key_down(&context, vk, lp, current_mods());
+    }
+
     fn voice_key_up(&self, vk: u32, lp: isize) {
         if self.hold.borrow_mut().key_up(vk, lp) == Action::Release {
             self.voice_released();
@@ -370,6 +399,9 @@ impl Core {
             }
         }));
         *self.window.borrow_mut() = Some(Rc::new(window));
+        if let Ok(hook) = unsafe { SetWindowsHookExW(WH_KEYBOARD, Some(voice_hook_proc), None, GetCurrentThreadId()) } {
+            KEY_HOOK.with(|h| *h.borrow_mut() = Some((hook, Rc::downgrade(self))));
+        }
         if let Ok(doc) = unsafe { thread_mgr.GetFocus() } {
             *self.focus_doc.borrow_mut() = Some(doc);
             // On activation the input box already has focus (IME switch): same as when focus moves in, Pinshuo becomes the current IME and the floating toolbar shows.
@@ -378,6 +410,9 @@ impl Core {
     }
 
     fn deactivate(self: &Rc<Self>) {
+        if let Some((hook, _)) = KEY_HOOK.with(|h| h.borrow_mut().take()) {
+            let _ = unsafe { UnhookWindowsHookEx(hook) };
+        }
         self.stop_poll();
         self.cancel_composition();
         self.release_focus();
