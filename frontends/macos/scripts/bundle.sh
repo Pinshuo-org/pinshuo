@@ -59,6 +59,25 @@ else
 fi
 sed "s/@VERSION@/$version/g" "$here/app/Info.plist.in" > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
+
+# Apple's on-device recognizer (decision 0093). It needs the macOS 26 SDK; without it the app still builds, without that option.
+helper_speech=""
+sdk="$(xcrun --sdk macosx --show-sdk-version)"
+if [ "${sdk%%.*}" -ge 26 ]; then
+  helper_speech="$app/Contents/MacOS/pinshuo-apple-speech"
+  mkdir -p "$target_dir/apple-speech"
+  slices=()
+  for target in $targets; do
+    cpu="${target%%-*}"
+    [ "$cpu" = aarch64 ] && cpu=arm64
+    xcrun --sdk macosx swiftc -O -parse-as-library -target "$cpu-apple-macos26.0" "$here/speech/pinshuo-apple-speech.swift" \
+      -o "$target_dir/apple-speech/$cpu"
+    slices+=("$target_dir/apple-speech/$cpu")
+  done
+  lipo -create -output "$helper_speech" "${slices[@]}"
+else
+  echo "bundle.sh: the macOS SDK is $sdk; Apple's recognizer needs 26, so it is left out" >&2
+fi
 printf 'APPL????' > "$app/Contents/PkgInfo"
 cp -R "$here/resources/en.lproj" "$here/resources/zh-Hans.lproj" "$app/Contents/Resources/"
 
@@ -139,6 +158,8 @@ if [ "$ui" = 1 ]; then
   # QML compiles JavaScript at run time, which the hardened runtime allows only with this entitlement.
   sign --entitlements "$ui_dir/packaging/macos/pinshuo-ui.entitlements" "$helper"
 fi
+
+if [ -n "$helper_speech" ]; then sign "$helper_speech"; fi
 
 if [ -n "${PINSHUO_MACOS_SIGN_IDENTITY:-}" ]; then
   codesign --force --options runtime --timestamp --entitlements "$here/app/Pinshuo.entitlements" --sign "$PINSHUO_MACOS_SIGN_IDENTITY" "$app"

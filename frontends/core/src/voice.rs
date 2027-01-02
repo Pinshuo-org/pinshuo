@@ -18,7 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pinshuo_chain::lifecycle::{Lifecycle, Outcome, Stage, State};
@@ -152,6 +152,18 @@ impl Hook for SuffixHook {
 /// Where recorded audio goes (see [`VoiceHost::start_recording`]).
 pub type AudioSink = Box<dyn FnMut(&[u8]) + Send>;
 
+/// A recognizer on this machine that takes part as one more engine (decision 0093).
+#[derive(Clone)]
+pub struct OwnEngine {
+    /// The lane's id, as the choice card shows it.
+    pub id: String,
+    /// 16 kHz s16le mono PCM to text; runs on a thread of its own. The error is a short reason without content.
+    pub recognize: Arc<dyn Fn(&[u8]) -> Result<String, String> + Send + Sync>,
+}
+
+/// The same 120 s the recognition services keep.
+const OWN_MAX_BYTES: usize = 16_000 * 2 * 120;
+
 /// A running recording; dropping it stops the microphone.
 pub trait Recording {}
 
@@ -187,6 +199,10 @@ pub trait VoiceHost: UiHost {
     /// Starts recording; `sink` receives 16 kHz s16le mono PCM, possibly on another thread. Recording stops when the returned value is dropped, which also drops `sink`.
     /// `None`: the microphone cannot be opened.
     fn start_recording(&self, _sink: AudioSink) -> Option<Box<dyn Recording>> {
+        None
+    }
+    /// A recognizer of this frontend's own to run beside the Gateway's engines. Read on every press. Only used when [`captures_audio`](Self::captures_audio).
+    fn own_engine(&self) -> Option<OwnEngine> {
         None
     }
     /// Kind of the input field that has focus (decision 0037 addendum). `Sensitive` (password and the like) makes voice refuse to start: nothing is captured, recognised or recorded.
@@ -298,6 +314,7 @@ fn engine_label(id: &str) -> String {
     match id {
         "doubao" => "豆包".to_string(),
         "xunfei" => "讯飞".to_string(),
+        "apple" => "苹果".to_string(),
         other => other.to_string(),
     }
 }
@@ -428,6 +445,9 @@ struct Inner {
     /// When this press began (after `SpeechPress` succeeded).
     pressed_at: Cell<Option<Instant>>,
     /// Decision 0085: the microphone and its upload, while this frontend records itself.
+    /// Decision 0093: this press's own recognizer and the audio kept for it.
+    own: RefCell<Option<(OwnEngine, Arc<Mutex<Vec<u8>>>)>>,
+    own_seq: Cell<u64>,
     capture: RefCell<Option<(Box<dyn Recording>, AudioUpload)>>,
     /// The moment of the most recent tap release (held no longer than [`TAP_MAX_HOLD`] and no recognized content); a second press within the window [`DOUBLE_TAP_WINDOW`] is a double tap.
     last_tap: Cell<Option<Instant>>,
@@ -515,6 +535,8 @@ impl VoiceController {
                 lane_pending: Cell::new(false),
                 last_event_seq: Cell::new(0),
                 pressed_at: Cell::new(None),
+                own: RefCell::new(None),
+                own_seq: Cell::new(0),
                 capture: RefCell::new(None),
                 last_tap: Cell::new(None),
                 awaiting_reopen: Cell::new(false),
@@ -731,11 +753,41 @@ impl Inner {
             self.end_without_result_shown(shown, HINT_UNAVAILABLE);
             return true;
         }
+        self.run_own_engine();
         // Tap (overlay not yet drawn): do not draw "recognizing"; wait for the Gateway to report no speech.
         if !self.pinyin_composing() && self.shown.get() {
             self.render_ui(false, true);
         }
         true
+    }
+
+    /// Decision 0093: recognises the audio of the segment just released on a thread of its own and hands the text to the Gateway.
+    fn run_own_engine(&self) {
+        let Some((engine, heard)) = self.own.borrow_mut().take() else { return };
+        let pcm = heard.lock().map(|mut all| std::mem::take(&mut *all)).unwrap_or_default();
+        let (id, seq, session_id) = (self.id, self.own_seq.get(), self.session.id());
+        let post = self.host.main_thread_poster();
+        std::thread::spawn(move || {
+            let result = (engine.recognize)(&pcm);
+            post(Box::new(move || with_live(id, |inner| inner.send_own_result(seq, &session_id, &engine.id, result))));
+        });
+    }
+
+    fn send_own_result(&self, seq: u64, session_id: &str, engine_id: &str, result: Result<String, String>) {
+        // A later press owns the session's segment now: this result belongs to nothing.
+        if self.own_seq.get() != seq || self.session.id() != session_id {
+            return;
+        }
+        let (text, failed) = match result {
+            Ok(text) => (text, false),
+            Err(reason) => {
+                self.host.log_warn(&format!("pinshuo: {engine_id} voice: {reason}"));
+                (String::new(), true)
+            }
+        };
+        if let Err(res) = self.session.client().speech_client_result(session_id, engine_id, &text, failed) {
+            self.warn(&res);
+        }
     }
 
     fn cancel(&self) -> bool {
@@ -917,9 +969,19 @@ impl Inner {
         let kind = self.host.field_kind();
         // Decision 0085: recording starts before the press, so nothing said while the engines start is lost.
         let mut recording = None;
+        let own = self.host.own_engine();
+        let own_ids: Vec<String> = own.iter().map(|engine| engine.id.clone()).collect();
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        self.own.borrow_mut().take();
+        self.own_seq.set(self.own_seq.get() + 1);
         if self.host.captures_audio() {
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let keep = own.is_some().then(|| heard.clone());
             let sink: AudioSink = Box::new(move |pcm: &[u8]| {
+                if let Some(Ok(mut all)) = keep.as_ref().map(|keep| keep.lock()) {
+                    let room = OWN_MAX_BYTES.saturating_sub(all.len()).min(pcm.len());
+                    all.extend_from_slice(&pcm[..room]);
+                }
                 let _ = tx.send(pcm.to_vec());
             });
             let Some(mic) = self.host.start_recording(sink) else {
@@ -930,7 +992,7 @@ impl Inner {
         let client_audio = recording.is_some();
         let press = |id: String| {
             if client_audio {
-                self.session.client().speech_press_client_audio(&id, &engines, kind, &translate)
+                self.session.client().speech_press_client_audio(&id, &engines, kind, &translate, &own_ids)
             } else {
                 self.session.client().speech_press(&id, &engines, kind, &translate)
             }
@@ -955,6 +1017,7 @@ impl Inner {
         if let Some((mic, rx)) = recording {
             let upload = AudioUpload::start(self.session.client().connection(), &self.session.id(), rx);
             *self.capture.borrow_mut() = Some((mic, upload));
+            *self.own.borrow_mut() = own.map(|engine| (engine, heard));
         }
         self.pressed_at.set(Some(Instant::now()));
         self.shown.set(false);

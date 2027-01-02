@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use pinshuo_proto::client::client_service_client::ClientServiceClient;
 use pinshuo_proto::client::client_service_server::{ClientService, ClientServiceServer};
-use pinshuo_proto::client::{
+use pinshuo_proto::client::{SpeechClientResultRequest, SpeechClientResultResponse,
     close_session_response, open_session_response, pinyin_key_response, pinyin_select_response,
     session_event, speech_press_response, speech_release_response, Capability, CandidatePage,
     CapabilityStatus, ClientError, ClientErrorCode, CloseSessionRequest, CloseSessionResponse,
@@ -874,6 +874,13 @@ impl ClientService for FakeGateway {
         }))
     }
 
+    async fn speech_client_result(
+        &self,
+        _request: tonic::Request<SpeechClientResultRequest>,
+    ) -> Result<tonic::Response<SpeechClientResultResponse>, tonic::Status> {
+        Ok(tonic::Response::new(SpeechClientResultResponse {}))
+    }
+
     async fn speech_outcome(
         &self,
         request: Request<pinshuo_proto::client::SpeechOutcomeRequest>,
@@ -1092,7 +1099,7 @@ async fn loopback_grpc_round_trip_keeps_fields() {
 
     // One voice press and release: both calls return the result branch.
     let press = client
-        .speech_press(SpeechPressRequest {
+        .speech_press(SpeechPressRequest { client_engines: Vec::new(),
             session_id: session.session_id.clone(),
             speech_engines: Vec::new(),
             field_kind: 0,

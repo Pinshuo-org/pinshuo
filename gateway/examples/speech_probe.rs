@@ -102,7 +102,7 @@ async fn run(cli: &Cli, path: PathBuf) -> Result<(), String> {
     let stamp = move || format!("{:>6}ms", start.elapsed().as_millis());
 
     client
-        .speech_press(SpeechPressRequest {
+        .speech_press(SpeechPressRequest { client_engines: Vec::new(),
             session_id: session_id.clone(),
             speech_engines: Vec::new(),
             field_kind: 0,

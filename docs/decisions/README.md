@@ -93,3 +93,4 @@ Each record contains: context, decision, and consequences (including what was gi
 | [0090](0090-commit-options-after-button.md) | Suffix and translation can be switched for one sentence after the commit button of the fork view (Proposed) |
 | [0091](0091-fork-marks-and-confirmed-audio.md) | A confirmed sentence records where the results differed and what was picked by hand, and its audio can be kept longer (Proposed) |
 | [0092](0092-voiceprint-vote.md) | An optional local service votes at the forks from the sound of the person's voice, and the recommended route weighs engines by how often they are picked (Proposed) |
+| [0093](0093-macos-apple-speech.md) | A frontend can recognise a lane of its own; on macOS Apple's recognizer joins the other engines on the choice card (Proposed) |

@@ -64,6 +64,9 @@ service ClientService {
   // Audio of a segment pressed with client_audio (decision 0085): the frontend streams it while the key is held, closes the stream, waits for the response, and only then calls SpeechRelease.
   // Audio that arrives after the segment has ended is dropped. Audio is never logged.
   rpc SpeechAudioUpload(stream SpeechAudioUploadRequest) returns (SpeechAudioUploadResponse);
+  // The result of a lane the frontend recognises itself (`SpeechPressRequest.client_engines`, decision 0093), sent once after SpeechRelease. A result for a segment that
+  // has ended, or for a lane it did not declare, is dropped. The text is never logged.
+  rpc SpeechClientResult(SpeechClientResultRequest) returns (SpeechClientResultResponse);
   // Multi-engine voice: when results disagree, Gateway pushes SpeechChoice, and the frontend uses it to move the highlight (which stops the countdown) or confirm an item.
   rpc SpeechChoose(SpeechChooseRequest) returns (SpeechChooseResponse);
   // Multi-engine voice: reopens the previous choice card (the frontend calls this on a double-press of the record key). Gateway ends the in-progress voice segment (if any),
@@ -518,6 +521,9 @@ message SpeechPressRequest {
   // The frontend records the microphone itself and sends the audio with SpeechAudioUpload (decision 0085); the Gateway captures nothing for this segment. Only engines that declare audio-input take part;
   // with none, the press fails with ENGINE_UNAVAILABLE. Not combined with continuous. New field; field number 6 is newly assigned.
   bool client_audio = 6;
+  // Lanes the frontend recognises itself from the same audio, for example "apple" (decision 0093). Only with client_audio and multi-engine speech is possible; each
+  // answers with SpeechClientResult. An id that names a configured engine is ignored. New field; field number 7 is newly assigned and does not reuse an old number.
+  repeated string client_engines = 7;
 }
 
 message SpeechPressResponse {
@@ -526,6 +532,15 @@ message SpeechPressResponse {
     ClientError error = 2;
   }
 }
+
+message SpeechClientResultRequest {
+  string session_id = 1;
+  string engine_id = 2; // one of the press's client_engines
+  string text = 3;      // empty when nothing was heard
+  bool failed = 4;      // the recognizer could not run
+}
+
+message SpeechClientResultResponse {}
 
 message SpeechReleaseRequest {
   string session_id = 1; // release the speak key and start recognition

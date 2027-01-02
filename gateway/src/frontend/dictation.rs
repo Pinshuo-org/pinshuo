@@ -249,7 +249,7 @@ impl Worker {
                         Engines::None => Err(Failure::speech_unavailable()),
                         Engines::Several(engines) => {
                             let translate = speech::direction_code(&self.translate);
-                            super::speech_multi::press(&core, &session, &mut st, &self.prefer, engines, translate, Some(fed)).await
+                            super::speech_multi::press(&core, &session, &mut st, &self.prefer, engines, translate, Some(fed), &[]).await
                         }
                         Engines::Single => speech::begin_single(&core, &session, &mut st, &self.translate, Some(fed)).await,
                     };

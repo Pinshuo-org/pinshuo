@@ -297,20 +297,34 @@ impl Client {
     /// `field_kind` is the kind of the focused input field; `Sensitive` makes the Gateway refuse with `SpeechNotAllowed` (decision 0037 addendum).
     /// `translate` is the translation direction for this utterance (`zh-en`, ...); empty is off (decision 0066).
     pub fn speech_press(&self, session_id: &str, engines: &[String], field_kind: pb::InputFieldKind, translate: &str) -> Result<(), CallResult> {
-        self.press(session_id, engines, field_kind, translate, false, false)
+        self.press(session_id, engines, field_kind, translate, false, false, &[])
     }
 
     /// Starts continuous recording (decision 0078): sentences are cut at pauses until [`Client::speech_release`].
     pub fn speech_press_continuous(&self, session_id: &str, engines: &[String], field_kind: pb::InputFieldKind, translate: &str) -> Result<(), CallResult> {
-        self.press(session_id, engines, field_kind, translate, true, false)
+        self.press(session_id, engines, field_kind, translate, true, false, &[])
     }
 
     /// A press whose audio this frontend records and uploads with [`AudioUpload`] (decision 0085).
-    pub fn speech_press_client_audio(&self, session_id: &str, engines: &[String], field_kind: pb::InputFieldKind, translate: &str) -> Result<(), CallResult> {
-        self.press(session_id, engines, field_kind, translate, false, true)
+    /// `own` names the lanes this frontend recognises itself (decision 0093).
+    pub fn speech_press_client_audio(&self, session_id: &str, engines: &[String], field_kind: pb::InputFieldKind, translate: &str, own: &[String]) -> Result<(), CallResult> {
+        self.press(session_id, engines, field_kind, translate, false, true, own)
     }
 
-    fn press(&self, session_id: &str, engines: &[String], field_kind: pb::InputFieldKind, translate: &str, continuous: bool, client_audio: bool) -> Result<(), CallResult> {
+    /// The result of one of those lanes. A Gateway without the call answers UNIMPLEMENTED; the caller only logs it.
+    pub fn speech_client_result(&self, session_id: &str, engine_id: &str, text: &str, failed: bool) -> Result<(), CallResult> {
+        let message = pb::SpeechClientResultRequest {
+            session_id: session_id.to_string(),
+            engine_id: engine_id.to_string(),
+            text: text.to_string(),
+            failed,
+        };
+        call_with_deadline(self.speech_timeout, self.connection.stub().speech_client_result(tonic::Request::new(message)))
+            .map_err(|s| transport_failure("SpeechClientResult", &s))?;
+        Ok(())
+    }
+
+    fn press(&self, session_id: &str, engines: &[String], field_kind: pb::InputFieldKind, translate: &str, continuous: bool, client_audio: bool, own: &[String]) -> Result<(), CallResult> {
         let message = pb::SpeechPressRequest {
             session_id: session_id.to_string(),
             speech_engines: engines.to_vec(),
@@ -318,6 +332,7 @@ impl Client {
             translate: translate.to_string(),
             continuous,
             client_audio,
+            client_engines: own.to_vec(),
         };
         let response = call_with_deadline(
             self.speech_timeout,

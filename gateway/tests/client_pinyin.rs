@@ -1709,7 +1709,7 @@ async fn speech_rpcs_reject_unknown_sessions_with_client_errors() {
 
     let press = bounded(
         "SpeechPress",
-        client.speech_press(SpeechPressRequest {
+        client.speech_press(SpeechPressRequest { client_engines: Vec::new(),
             session_id: "x".into(),
             speech_engines: Vec::new(),
             field_kind: 0,
@@ -1759,7 +1759,7 @@ async fn speech_rpcs_reject_unknown_sessions_with_client_errors() {
     }
     let empty = bounded(
         "SpeechPress empty session",
-        client.speech_press(SpeechPressRequest {
+        client.speech_press(SpeechPressRequest { client_engines: Vec::new(),
             session_id: String::new(),
             speech_engines: Vec::new(),
             field_kind: 0,

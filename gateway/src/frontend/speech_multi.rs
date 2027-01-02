@@ -268,6 +268,7 @@ pub(crate) async fn press(
     configured: Vec<String>,
     translate: String,
     fed: Option<crate::audio::SegmentAudio>,
+    client_engines: &[String],
 ) -> Result<(), Failure> {
     let (ids, fell_back) = select(&configured, prefer);
     if fell_back {
@@ -340,6 +341,10 @@ pub(crate) async fn press(
     let Some(first_link) = lanes.iter().find_map(|lane| lane.link) else {
         return Err(last_failure);
     };
+    // Decision 0093: lanes the frontend recognises itself come last, so a configured engine wins a tie. They have no backend: nothing is pressed, polled or acknowledged.
+    for id in client_engines {
+        lanes.push(Lane { state: LaneState::Listening, ..Lane::failed(id) });
+    }
 
     // Selection-rate record: read a small file on a blocking thread; on failure treat it as absent. Only list the engines that actually started in this segment
     // (those not connected at press time, unavailable, or whose press failed are not listed); engines that did not start do not appear in the selection-rate bar.
@@ -539,6 +544,10 @@ pub(crate) async fn release(
                 }
             }
         }
+        // A lane the frontend recognises (decision 0093) has no release of its own; it now waits for its result.
+        for lane in multi.lanes.iter_mut().filter(|lane| lane.link.is_none() && lane.state == LaneState::Listening) {
+            lane.state = LaneState::Recognizing;
+        }
         if multi.lanes.iter().all(Lane::terminal) {
             end_segment(core, session, st, gen, None).await;
             return Err(last_failure);
@@ -584,6 +593,40 @@ async fn release_lane(core: &Core, id: &str, link: Link, session_id: &str) -> Re
         Some(speech_release_response::Outcome::Error(error)) => Err(engine_failure(error.code)),
         None => Err(Failure::internal("后端没有返回结果")),
     }
+}
+
+/// The result of a lane the frontend recognised itself (SpeechClientResult, decision 0093). Anything that does not match a waiting lane of the current segment is dropped.
+pub(crate) async fn client_result(core: &Arc<Core>, session: &Arc<Session>, id: &str, text: &str, failed: bool) {
+    let mut st = session.state.lock().await;
+    let Some(seg) = st.speech.as_mut().filter(|seg| seg.is_recognizing()) else { return };
+    let gen = seg.gen;
+    let answered = seg.timing().map(|(_, wait)| wait);
+    let Some(lane) = seg
+        .multi
+        .as_mut()
+        .and_then(|multi| multi.lanes.iter_mut().find(|lane| lane.link.is_none() && lane.id == id && lane.state == LaneState::Recognizing))
+    else {
+        return;
+    };
+    if failed {
+        log_failed_lane(id);
+        lane.state = LaneState::Failed;
+    } else if text.trim().is_empty() {
+        lane.state = LaneState::NoSpeech;
+        lane.answered = answered;
+    } else {
+        let corrected = core.gateway.correct_speech_exact(text);
+        lane.text = corrected.text;
+        lane.score = corrected.score;
+        lane.state = LaneState::Ready;
+        lane.answered = answered;
+    }
+    let ready = lane.state == LaneState::Ready;
+    emit_lanes(&mut st);
+    if ready {
+        arm_straggler(core, session, &mut st, gen);
+    }
+    try_finish(core, session, &mut st, gen).await;
 }
 
 // ---------------------------------------------------------------------------

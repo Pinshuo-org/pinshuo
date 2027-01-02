@@ -505,6 +505,13 @@ impl ClientService for Service {
             .await
     }
 
+    async fn speech_client_result(
+        &self,
+        _request: tonic::Request<pb::SpeechClientResultRequest>,
+    ) -> Result<tonic::Response<pb::SpeechClientResultResponse>, tonic::Status> {
+        Ok(tonic::Response::new(pb::SpeechClientResultResponse {}))
+    }
+
     async fn speech_outcome(
         &self,
         request: Request<pb::SpeechOutcomeRequest>,

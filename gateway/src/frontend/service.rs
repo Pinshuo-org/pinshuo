@@ -224,7 +224,7 @@ impl ClientService for ClientServiceImpl {
         let req = request.into_inner();
         let outcome = match self.session(&req.session_id) {
             Ok(session) if req.continuous => super::dictation::start(&self.core, &session, &req.speech_engines, req.field_kind, &req.translate).await,
-            Ok(session) => speech::press(&self.core, &session, &req.speech_engines, req.field_kind, &req.translate, req.client_audio).await,
+            Ok(session) => speech::press(&self.core, &session, &req.speech_engines, req.field_kind, &req.translate, req.client_audio, &req.client_engines).await,
             Err(failure) => Err(failure),
         };
         let outcome = match outcome {
@@ -255,6 +255,17 @@ impl ClientService for ClientServiceImpl {
             }
         }
         Ok(Response::new(pb::SpeechAudioUploadResponse { received_bytes }))
+    }
+
+    async fn speech_client_result(
+        &self,
+        request: Request<pb::SpeechClientResultRequest>,
+    ) -> Result<Response<pb::SpeechClientResultResponse>, Status> {
+        let req = request.into_inner();
+        if let Ok(session) = self.session(&req.session_id) {
+            speech::client_result(&self.core, &session, &req.engine_id, &req.text, req.failed).await;
+        }
+        Ok(Response::new(pb::SpeechClientResultResponse {}))
     }
 
     async fn speech_release(

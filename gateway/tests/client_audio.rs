@@ -438,7 +438,7 @@ async fn subscribe(client: &mut Client, session_id: &str) -> Streaming<pb::Sessi
 async fn press(client: &mut Client, session_id: &str) -> Result<(), pb::ClientError> {
     let reply = bounded(
         "SpeechPress",
-        client.speech_press(SpeechPressRequest {
+        client.speech_press(SpeechPressRequest { client_engines: Vec::new(),
             session_id: session_id.to_string(),
             speech_engines: Vec::new(),
             field_kind: 0,
@@ -1065,6 +1065,31 @@ async fn uploaded_audio_reaches_the_backend_without_any_gateway_capture() {
     assert!(lines.iter().any(|l| l == "end@6400"), "{lines:?}");
     assert!(covers_from_zero(&chunk_spans(&lines), 6400), "{lines:?}");
     assert!(rig.stub.content_ok.load(Ordering::SeqCst));
+    rig.finish().await;
+}
+
+/// Decision 0093: a lane the frontend recognises itself waits for SpeechClientResult and then stands on the choice card beside the engine's.
+#[tokio::test]
+async fn a_client_engine_lane_joins_the_choice_with_the_result_the_frontend_sends() {
+    let mut rig = rig_many(&[("audio", Stub::new(true)), ("other", Stub::new(true))], r#""/nonexistent/pinshuo-capture""#).await;
+    let session = open(&mut rig.client).await;
+    let mut events = subscribe(&mut rig.client, &session).await;
+    let request = SpeechPressRequest { session_id: session.clone(), client_audio: true, client_engines: vec!["apple".into()], ..Default::default() };
+    let reply = bounded("SpeechPress", rig.client.speech_press(request)).await.expect("transport").into_inner();
+    assert!(matches!(reply.outcome, Some(speech_press_response::Outcome::Result(()))), "press should succeed");
+    let chunks = vec![pb::SpeechAudioUploadRequest { session_id: session.clone(), pcm: vec![b'a'; 3200] }];
+    bounded("SpeechAudioUpload", rig.client.speech_audio_upload(tokio_stream::iter(chunks))).await.expect("upload");
+    release(&mut rig.client, &session).await;
+    let result = pb::SpeechClientResultRequest { session_id: session.clone(), engine_id: "apple".into(), text: "苹果听到的另一句话".into(), failed: false };
+    bounded("SpeechClientResult", rig.client.speech_client_result(result)).await.expect("transport");
+    let seen = events_until(&mut events, "the choice card", |event| matches!(event, session_event::Event::SpeechChoice(_))).await;
+    let choice = seen.iter().find_map(|event| match event {
+        session_event::Event::SpeechChoice(choice) => Some(choice),
+        _ => None,
+    });
+    let items = &choice.expect("a choice card").items;
+    assert!(items.iter().any(|item| item.engine_ids == ["apple"] && item.text == "苹果听到的另一句话"), "{} items", items.len());
+    assert_eq!(items.len(), 2);
     rig.finish().await;
 }
 

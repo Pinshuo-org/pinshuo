@@ -290,7 +290,7 @@ async fn press_translating(
 ) -> Result<(), pb::ClientError> {
     let response = bounded(
         "SpeechPress",
-        client.speech_press(SpeechPressRequest {
+        client.speech_press(SpeechPressRequest { client_engines: Vec::new(),
             session_id: session.to_string(),
             speech_engines: engines.iter().map(|id| id.to_string()).collect(),
             field_kind: 0,

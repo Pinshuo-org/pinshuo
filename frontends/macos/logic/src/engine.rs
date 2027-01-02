@@ -18,9 +18,11 @@ use pinshuo_frontend_core::pinyin::{CardSink, ModeFn, PinyinController, PinyinHo
 use pinshuo_frontend_core::session::{GatewaySession, SessionTable, WarnFn};
 use pinshuo_frontend_core::types::{CaretRect, PinyinView};
 use pinshuo_frontend_core::ui_client::UiClient;
+use pinshuo_frontend_core::voice::OwnEngine;
 use pinshuo_frontend_core::voice::{choice_key_from_keysym, ChoiceKeyKind, VoiceController, VoiceHost};
 pub use pinshuo_frontend_core::voice::{AudioSink, Recording};
 
+use crate::apple;
 use crate::keys::{flags, key_code, route, MacKey, Route};
 use crate::main_thread::MainThread;
 use crate::marked::{candidate_list, marked_text, row_of, CandidateList};
@@ -212,6 +214,10 @@ impl VoiceHost for MacHost {
 
     fn captures_audio(&self) -> bool {
         true
+    }
+
+    fn own_engine(&self) -> Option<OwnEngine> {
+        apple::engine_from_setting()
     }
 
     fn start_recording(&self, sink: AudioSink) -> Option<Box<dyn Recording>> {

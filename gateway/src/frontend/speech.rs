@@ -223,7 +223,7 @@ impl Segment {
 // ---------------------------------------------------------------------------
 
 /// Starts speech (SpeechPress). `prefer` is the engine the frontend wants for this press (empty means no preference); it takes effect only for multi-engine, see `speech_multi::press`.
-pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[String], field_kind: i32, translate: &str, client_audio: bool) -> Result<(), Failure> {
+pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[String], field_kind: i32, translate: &str, client_audio: bool, client_engines: &[String]) -> Result<(), Failure> {
     // Decision 0037 addendum: voice is refused in a password or other sensitive input field, before anything starts: no capture, no engine press, no retained audio, nothing exported.
     if field_kind == pb::InputFieldKind::Sensitive as i32 {
         return Err(Failure::speech_not_allowed());
@@ -261,8 +261,16 @@ pub(crate) async fn press(core: &Arc<Core>, session: &Arc<Session>, prefer: &[St
     } else {
         (engines, None)
     };
-    if engines.len() >= 2 {
-        return super::speech_multi::press(core, session, &mut st, prefer, engines, direction_code(translate), fed).await;
+    // Decision 0093: a lane of the frontend's own needs uploaded audio, and an id that no configured engine has.
+    let mut own: Vec<String> = Vec::new();
+    for id in client_engines {
+        let plain = !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if client_audio && plain && own.len() < 2 && !engines.contains(id) && !own.contains(id) {
+            own.push(id.clone());
+        }
+    }
+    if engines.len() >= 2 || (!own.is_empty() && !engines.is_empty()) {
+        return super::speech_multi::press(core, session, &mut st, prefer, engines, direction_code(translate), fed, &own).await;
     }
     begin_single(core, session, &mut st, translate, fed).await
 }
@@ -451,6 +459,11 @@ pub(crate) async fn choose(
     request: &pb::SpeechChooseRequest,
 ) -> Result<(), Failure> {
     super::speech_multi::choose(core, session, request).await
+}
+
+/// See `speech_multi::client_result`.
+pub(crate) async fn client_result(core: &Arc<Core>, session: &Arc<Session>, id: &str, text: &str, failed: bool) {
+    super::speech_multi::client_result(core, session, id, text, failed).await;
 }
 
 /// Reopens the previous choice card (SpeechReopenChoice). See `speech_multi::reopen`.

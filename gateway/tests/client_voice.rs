@@ -557,7 +557,7 @@ async fn press_in_field(
 ) -> Result<(), pb::ClientError> {
     let response = bounded(
         "SpeechPress",
-        client.speech_press(SpeechPressRequest {
+        client.speech_press(SpeechPressRequest { client_engines: Vec::new(),
             session_id: session_id.to_string(),
             speech_engines: Vec::new(),
             field_kind: kind as i32,
