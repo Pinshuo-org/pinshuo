@@ -449,6 +449,9 @@ fn otel_setting(key: &str) -> Option<pinshuo_config::settings::Setting> {
 }
 
 const MACOS: bool = cfg!(target_os = "macos");
+/// The row and the settings file of Apple's recognizer (macOS only, decision 0093).
+const APPLE_VOICE_KEY: &str = "apple_voice";
+const APPLE_VOICE_FILE: &str = "mac-voice-engine";
 
 /// Key names as a Mac keyboard labels them. The tables and descriptions here are written with PC names; on macOS they are rewritten
 /// where the panel builds its text. Only display text goes through this, never the key names written to files.
@@ -1303,6 +1306,12 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
         })
         .collect();
     let mut engines_group = group("识别引擎", engine_switches);
+    // Decision 0093: the Mac's own recognizer is one more lane. It is not a Gateway engine, so it has a file of its own and stays out of `speech-engines`.
+    if MACOS {
+        let mut apple = entry(APPLE_VOICE_KEY, "苹果识别（本机）", Control::Switch, "", "这台 Mac 用苹果自带的识别多出一路结果，和上面的引擎一起在选择卡上比较。需要 macOS 26，且服务端开着多引擎。下一次按键生效。", "语音 识别 引擎 苹果 apple mac 本机 离线 端侧");
+        apple.color = engines::describe("apple").1;
+        engines_group.entries.push(apple);
+    }
     engines_group.note = ENGINE_GROUP_NOTE.into();
 
     let mut continuous_own = entry(
@@ -1986,6 +1995,7 @@ impl Model {
         let base = self.base.as_deref();
         let env_set = !entry.env.is_empty() && self.env_var(entry.env).is_some_and(|v| !v.trim().is_empty());
         match entry.key.as_str() {
+            APPLE_VOICE_KEY => (settings::choice_word(base, APPLE_VOICE_FILE, &["apple", "off"], "off").replace("apple", "on"), false),
             "size" => {
                 let from_env = self.env_var("PINSHUO_VOICE_SIZE").and_then(settings::size_index).is_some();
                 let index = settings::voice_size(self.env_var("PINSHUO_VOICE_SIZE"), base) as usize;
@@ -2308,6 +2318,19 @@ impl Model {
                     self.values.insert(format!("engine_{known}"), (if on { "on" } else { "off" }).to_owned());
                 }
                 self.show_continuous(); // it follows this list while it has none of its own
+                vec![Effect::Applied]
+            }
+        }
+    }
+
+    /// The switch of the Mac's own recognizer (decision 0093): the input method reads the file on every press.
+    fn set_apple_voice(&mut self, on: bool) -> Vec<Effect> {
+        match self.write_file(APPLE_VOICE_FILE, if on { "apple\n" } else { "off\n" }) {
+            Err(e) => self.fail("engines", e),
+            Ok(()) => {
+                self.notice = "已保存".into();
+                self.failed = false;
+                self.values.insert(APPLE_VOICE_KEY.into(), (if on { "on" } else { "off" }).to_owned());
                 vec![Effect::Applied]
             }
         }
@@ -2693,6 +2716,9 @@ impl Model {
         };
         if !valid {
             return Vec::new();
+        }
+        if key == APPLE_VOICE_KEY {
+            return self.set_apple_voice(value == "on");
         }
         if key == "pinyin_profile" {
             return self.set_pinyin_profile(value);

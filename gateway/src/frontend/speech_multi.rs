@@ -228,7 +228,8 @@ pub(crate) fn enabled(core: &Core) -> bool {
 fn started_ids(lanes: &[Lane]) -> Vec<String> {
     lanes
         .iter()
-        .filter(|lane| lane.link.is_some())
+        // A lane the frontend recognises itself (decision 0093) has no link; a failed press has none either, but is not listening.
+        .filter(|lane| lane.link.is_some() || lane.state == LaneState::Listening)
         .map(|lane| lane.id.clone())
         .collect()
 }
@@ -1717,4 +1718,15 @@ async fn cancel_lane(core: &Core, id: &str, session_id: &str, wait: Duration) ->
 pub(crate) fn take_pending(st: &mut SessionState) -> Vec<String> {
     let pending: BTreeSet<String> = std::mem::take(&mut st.lane_cancel);
     pending.into_iter().collect()
+}
+
+#[cfg(test)]
+mod started_tests {
+    use super::*;
+
+    #[test]
+    fn a_frontend_lane_gets_a_selection_rate_cell_and_a_failed_press_does_not() {
+        let own = Lane { state: LaneState::Listening, ..Lane::failed("apple") };
+        assert_eq!(started_ids(&[Lane::failed("down"), own]), ["apple"]);
+    }
 }

@@ -11,7 +11,7 @@ Measured on 888 synthetic mixed Chinese and English clips (`tools/vocab-corpus`,
 ## Decision
 
 1. A frontend may recognise lanes of its own: `SpeechPressRequest.client_engines` declares them (only with `client_audio`), and `SpeechClientResult` delivers each one's text after `SpeechRelease`.
-2. The Gateway adds them after the configured engines, so a configured engine wins a tie. It presses and polls nothing for them. Their text goes through exact vocabulary correction, fuzzy correction with the other lanes as peers, and the choice card like any other. The straggler wait and the final timeout apply.
+2. The Gateway adds them after the configured engines, so a configured engine wins a tie. It presses and polls nothing for them. Their text goes through exact vocabulary correction, fuzzy correction with the other lanes as peers, and the choice card like any other. The straggler wait and the final timeout apply. The lane has its own cell in the selection-rate bar, and its history weighs its vote as for any engine.
 3. The Gateway must be running several speech engines (`speech_engines`); with a single engine the lane is ignored. At least one configured engine must start; the lane cannot carry an utterance alone.
 4. On macOS the setting `mac-voice-engine` (a file in the settings directory) set to `apple` adds the lane `apple`. It is read on every press.
 5. The input method keeps the audio in memory and pipes it to `pinshuo-apple-speech`, a small Swift program inside the bundle, which prints the text. It uses `SpeechTranscriber` with `zh-CN`. Nothing of the audio or the text is written or logged by the Mac side.
@@ -23,9 +23,8 @@ Measured on 888 synthetic mixed Chinese and English clips (`tools/vocab-corpus`,
 
 ## Not done
 
-- The lane is not in the selection-rate bar and has no vote weight from history.
 - No live draft from Apple while speaking.
-- No switch in the settings panel or the command line.
+- No command line switch. The settings panel has one on macOS only (engine group, `苹果识别（本机）`), which writes `apple` or `off` to the file.
 
 ## Not verified
 

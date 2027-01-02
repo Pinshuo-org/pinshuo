@@ -40,6 +40,7 @@ const DISPLAY_NAMES: &[(&str, &str)] = &[
     ("qwen", "Qwen3"),
     ("funasr", "Fun-ASR"),
     ("sogou", "搜狗"),
+    ("apple", "苹果"),
     ("wanxiang", "万象"),
     ("qqpinyin", "QQ拼音"),
     ("baidu", "百度"),
