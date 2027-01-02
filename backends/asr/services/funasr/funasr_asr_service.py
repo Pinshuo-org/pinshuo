@@ -14,9 +14,11 @@ Usage:
 
 Environment variables: FUNASR_ASR_BACKEND (sherpa or mlx, default sherpa), FUNASR_ASR_MODEL_DIR (model directory), FUNASR_ASR_THREADS (default 4, sherpa only), FUNASR_ASR_LANGUAGE (default empty, auto-detect),
 FUNASR_ASR_DRAFT_INTERVAL (draft recognition interval in seconds, default 0 meaning no drafts), FUNASR_ASR_SOCKET, FUNASR_ASR_SOURCE (microphone device).
+FUNASR_ASR_PROMPT (mlx only) replaces the whole system prompt (default 语音转写：); the mlx backend does not pass FUNASR_ASR_LANGUAGE into it.
 """
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -34,6 +36,26 @@ LONG_AUDIO_S = base.LONG_AUDIO_S
 MODEL_FILES = ("encoder_adaptor.int8.onnx", "llm.int8.onnx", "embedding.int8.onnx",
                "Qwen3-0.6B/tokenizer.json", "Qwen3-0.6B/vocab.json", "Qwen3-0.6B/merges.txt")
 MLX_MODEL_FILES = ("config.json", "model.safetensors", "tokenizer.json")
+
+
+# The model sometimes writes its training annotations into the transcript: breath, stress and silence marks, often with
+# broken or doubled brackets ("<[breath]", "][strong>", "/sil"). A name counts only next to a bracket (or as "/sil"), so
+# the spoken words "breath" and "strong" stay.
+_MARK = (r"(?:[<\[\]]+/?(?:breath|brek|bre|strong|endash|asc|sil|noise|laughter|cough|sigh)(?![A-Za-z])[\]>]*"
+         r"|(?<![A-Za-z0-9./])/sil(?![A-Za-z0-9/])"
+         r"|<(?:\[\]|>))")  # what is left of a mark that lost its name
+_MARKS = re.compile(rf"(?: *{_MARK})+ *", re.IGNORECASE)
+
+
+def strip_marks(text):
+    """Remove the annotation marks; a space stays only where two ASCII words would otherwise run together or were apart."""
+    def gap(match):
+        before, after = text[:match.start()][-1:], text[match.end():][:1]
+        if not (before and after and before.isascii() and after.isascii()):
+            return ""
+        spaced = match[0].startswith(" ") or match[0].endswith(" ")
+        return " " if spaced or (before.isalnum() and after.isalnum()) else ""
+    return _MARKS.sub(gap, text).strip()
 
 
 def backend_kind():
@@ -113,7 +135,7 @@ class FunAsrEngine:
         stream = self.recognizer.create_stream()
         stream.accept_waveform(SAMPLE_RATE, samples)
         self.recognizer.decode_stream(stream)
-        return (stream.result.text or "").strip()
+        return strip_marks(stream.result.text or "")
 
     def transcribe(self, pcm):
         import numpy as np
@@ -131,8 +153,13 @@ def make_engine():
     return FunAsrEngine()
 
 
+# The whole system prompt of the MLX backend. mlx-audio appends an English instruction after its initial_prompt, and with
+# that the model writes annotation marks into the transcript; with this line alone it writes plain text.
+MLX_SYSTEM_PROMPT = "语音转写："
+
+
 def prompt():
-    return os.environ.get("FUNASR_ASR_PROMPT", "").strip()
+    return os.environ.get("FUNASR_ASR_PROMPT", "").strip() or MLX_SYSTEM_PROMPT
 
 
 class FunAsrMlxEngine:
@@ -163,14 +190,13 @@ class FunAsrMlxEngine:
             safe_eos = {added[t] for t in ("<|endoftext|>", "<|im_end|>") if t in added}
             if safe_eos:
                 self.model._eos_token_ids = safe_eos
+        # Replace the library's prompt builder, which has no option to leave its English instruction out.
+        self.model._build_system_prompt = lambda *args, **kwargs: self.prompt
         self.transcribe(b"\0\0" * SAMPLE_RATE)  # warm up once so the first sentence is not slow
 
     def _chunk(self, samples):
-        kwargs = {"language": self.language or "auto"}
-        if self.prompt:
-            kwargs["initial_prompt"] = self.prompt
-        res = self.model.generate(samples, **kwargs)
-        return (res.text or "").strip()
+        res = self.model.generate(samples, language=self.language or "auto")
+        return strip_marks(res.text or "")
 
     def transcribe(self, pcm):
         import numpy as np
