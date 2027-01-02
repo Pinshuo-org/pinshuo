@@ -1,12 +1,26 @@
 # Windows frontend (Rust)
 
-The pinyin input method's frontend on Windows: a thin TSF DLL plus a proxy process. The architecture is in decision [0015](../../docs/decisions/0015-windows-tsf-thin-dll-and-proxy.md), and the switch to Rust is in [0016](../../docs/decisions/0016-windows-frontend-in-rust.md). There is no C++ here: the original C++ implementation (about 2800 lines plus a CMake and vcpkg build) has been deleted and remains in git history.
+The input method's frontend on Windows: a thin TSF DLL plus a proxy process. The architecture is in decision [0015](../../docs/decisions/0015-windows-tsf-thin-dll-and-proxy.md), and the switch to Rust is in [0016](../../docs/decisions/0016-windows-frontend-in-rust.md). There is no C++ here: the original C++ implementation (about 2800 lines plus a CMake and vcpkg build) has been deleted and remains in git history.
 
-The first version contains only pinyin; voice is not here. The candidate card, floating toolbar and tray are drawn by the UI helper process `pinshuo-ui.exe` (`frontends/ui`, Rust + Qt Quick). The proxy talks to it over gRPC on a named pipe (`UiService.Session`), with the same protocol as on Linux. When the helper process is unavailable, it falls back to the GDI candidate window (see "UI helper process" below).
+It does pinyin and voice; voice has not been run on real Windows yet (see "Voice"). The candidate card, floating toolbar and tray are drawn by the UI helper process `pinshuo-ui.exe` (`frontends/ui`, Rust + Qt Quick). The proxy talks to it over gRPC on a named pipe (`UiService.Session`), with the same protocol as on Linux. When the helper process is unavailable, it falls back to the GDI candidate window (see "UI helper process" below).
 
 ## Keys
 
 Tapping Shift on its own switches between Chinese and English, as on Linux (`frontends/core/src/ascii_mode.rs`; `mode-switch-key` set to `off` disables it). The floating toolbar does not show the mode on Windows yet. In a password or PIN field every key goes to the application.
+
+## Voice
+
+Hold right Alt, speak, release. Esc cancels. With one engine the text is committed directly; when several engines disagree, a choice card appears and a digit picks. The proxy records and runs the same `VoiceController` as Linux and macOS (decision [0094](../../docs/decisions/0094-windows-voice-in-the-proxy.md)). The status is shown as a preedit, and in the voice panel when the UI helper is available.
+
+The Gateway needs a speech engine: `pinshuo-install.ps1 install -Voice` downloads the SenseVoice model and starts its container next to the Gateway and Wanxiang.
+
+- **Voice key**: the `voice-key` file in `%APPDATA%\pinshuo`, default `Alt_R`. Also `Alt_L`, `Control_L`, `Control_R`, `Shift_L`, `Shift_R`, `Pause`, `Menu` and `F1` to `F24`. Anything else falls back to right Alt. Modifiers pass through to the application; the other keys are consumed.
+- **Alt**: the DLL sends the unassigned key `0xE8` so that releasing Alt does not open the menu bar. On layouts where right Alt is AltGr it arrives as Ctrl+Alt and does not start voice; set another voice key there.
+- **A lost release** is picked up within the next timer tick by reading the key state.
+- **Password and PIN fields**: nothing is recorded and nothing is committed into them.
+- **Deadlines**: the DLL sends the voice key without waiting for a reply. The proxy's calls keep the 700 ms limit.
+
+**Test audio** (testing only, off by default): write the path of a WAV file (16 kHz, 16-bit, mono PCM) into `%APPDATA%\pinshuo\voice-test-wav`, or set `PINSHUO_VOICE_TEST_WAV` for the proxy. Each press then plays that file at real speed, followed by silence, in place of the microphone. The file setting is read on every press; delete it to go back to the microphone.
 
 ## Layout
 
@@ -54,9 +68,9 @@ Linux (`cargo test --workspace`):
 
 | Scope | Test count |
 | --- | --- |
-| `ipc`: golden bytes, garbage input, frame length limits, invalid UTF-8 | 5 |
-| `dll` pure functions: virtual key to keysym, UTF-8 to UTF-16 offsets | 8 |
-| `proxy`: 3 unit, 14 behavior (protocol errors, effect order, `UNKNOWN_SESSION`, `composition_lost`, cleanup, timeouts, and 5 pinyin event stream push cases: candidate update, composition drop, ignored after composition ends, old Gateway, releasing the subscription on disconnect), 3 binary, 7 pipe scenarios | 27 |
+| `ipc`: golden bytes, garbage input, frame length limits, invalid UTF-8, voice frames | 6 |
+| `dll` pure functions: virtual key to keysym, UTF-8 to UTF-16 offsets, voice key hold and release | 14 |
+| `proxy`: voice (8, with a fake Gateway: hold and release, password field, Gateway unavailable, cancel, choice card, focus out, lost connection, a DLL without voice), 5 symbol-translation, 5 unit, 13 behavior (protocol errors, effect order, `UNKNOWN_SESSION`, `composition_lost`, cleanup, timeouts, and 5 pinyin event stream push cases: candidate update, composition drop, ignored after composition ends, old Gateway, releasing the subscription on disconnect), 3 binary, 7 pipe scenarios | 41 |
 | `desktop-test`: fake Gateway answer script, capabilities, writing the address file | 4 |
 
 The 7 pipe scenarios are ported one-to-one from the old C++ `pipe-harness` (`compose`, `modifiers-and-release`, `focus-out`, `pick-row`, `disconnect-cleans-up`, `two-connections`, `gateway-failure`; 35 assertions, plus one order assertion that Reset comes before CloseSession).
@@ -164,7 +178,9 @@ The counts are not exactly comparable: the Rust counts include embedded unit tes
 - The automated desktop test uses only the fake Gateway; a real Gateway was used in the video acceptance only. Latency was later measured once with `tools/pinshuo-latency` (real Gateway, see its README): the transport round trip is under 1 ms, and per-key latency is decided by the slowest pinyin backend. The latency item in decision 0002 is still open.
 - Only punctuation translation on a US keyboard was tested. Full-width/half-width and Chinese punctuation (`crates/pinshuo-symbols`) also translate Shift symbols using the US layout (`shifted_symbol_keysym` in `dll/src/keys.rs`). On Windows there is no floating toolbar, so to switch you edit the two config files `symbol-width` (`half`/`full`) and `punctuation` (`english`/`chinese`) directly; the proxy reads them on every symbol key. When the setting is on, every symbol key adds one pipe round trip when there is no composition. This path has only the proxy-side Linux test (`proxy/tests/symbols.rs`) and a compile check for the Windows target, and it has not been tried in real applications.
 - No stress or long-running tests, and no memory leak check. The DLL's recovery after the proxy process is killed was not tested either. There is a reference cycle between `Core` and the composition sink in the DLL; it is broken in `Deactivate`, so if the host exits without calling `Deactivate`, it only leaks until the process ends.
-- No voice, UI helper, composition underline, non-US keyboards, installation packages or signing.
+- Voice on real Windows: whether TSF delivers Alt to the key sink in every application (a low-level keyboard hook is the fallback), the menu-bar mask, microphone capture and permission, the voice panel in the UI helper, Store apps.
+- Continuous dictation and `voice-suffix-blacklist` are not supported on Windows.
+- No UI helper, composition underline, non-US keyboards, installation packages or signing.
 - Known differences from the old C++ version: only Gateway addresses of the form `127.0.0.1:port` are accepted (`unix:` is rejected); `frontend_id` is `tsf` (the old proxy sent `fcitx5`); `Caret` and the timer were not ported; a truncated Focus message no longer counts as focus loss.
 
 ## Installer verification record

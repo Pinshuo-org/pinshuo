@@ -1,6 +1,6 @@
 # 0015 Windows Frontend: Thin TSF DLL Plus a Proxy Process
 
-Status: Accepted (2026-12-08). The first version contains only pinyin; voice, the UI helper process, and the 32-bit DLL are known follow-ups (see "Follow-ups"). The verification record is at the end.
+Status: Accepted (2026-12-08). The first version contains only pinyin; voice, the UI helper process, and the 32-bit DLL are known follow-ups (see "Follow-ups"). The verification record is at the end. Voice was added later ([0094](0094-windows-voice-in-the-proxy.md)).
 
 The implementation language is changed to Rust by [ADR 0016](0016-windows-frontend-in-rust.md). The architecture and behavior below still hold. However, the C++ files mentioned (`ipc.h`, `pipe-io.h`, `pinshuo_core`, `vcpkg`, `pipe-harness`) refer to the deleted C++ implementation, which is in git history; the current equivalents are the three crates `ipc`, `proxy`, and `dll` in `frontends/tsf/`.
 

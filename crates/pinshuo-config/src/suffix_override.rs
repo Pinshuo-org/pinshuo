@@ -6,7 +6,7 @@
 //! No file (or unrecognized contents) means no override; the default in settings applies.
 //!
 //! The frontend reads it before every final voice commit; a click on the toolbar writes it. If the result equals the default, the file is deleted directly, returning to "follow settings".
-//! Windows has no such runtime directory and no voice frontend, so there is no path here, and the toolbar button writes nothing there.
+//! Windows has no such runtime directory, so there is no path here, and the toolbar button writes nothing there.
 
 use std::path::{Path, PathBuf};
 

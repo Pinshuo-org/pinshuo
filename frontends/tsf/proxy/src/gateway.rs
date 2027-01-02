@@ -1,4 +1,4 @@
-//! Gateway client: the gRPC calls pinyin needs (OpenSession, CloseSession, PinyinKey, PinyinSelect, PinyinReset). Voice is not ported.
+//! Gateway client: the gRPC calls pinyin needs (OpenSession, CloseSession, PinyinKey, PinyinSelect, PinyinReset). Voice is in `voice.rs`.
 //! Corresponds to the C++ pinyin-client.* and gateway-connection.*.
 //!
 //! The interface is synchronous: the controller calls it sequentially on the main loop's single thread, and every call carries a deadline,

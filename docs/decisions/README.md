@@ -94,3 +94,4 @@ Each record contains: context, decision, and consequences (including what was gi
 | [0091](0091-fork-marks-and-confirmed-audio.md) | A confirmed sentence records where the results differed and what was picked by hand, and its audio can be kept longer (Proposed) |
 | [0092](0092-voiceprint-vote.md) | An optional local service votes at the forks from the sound of the person's voice, and the recommended route weighs engines by how often they are picked (Proposed) |
 | [0093](0093-macos-apple-speech.md) | A frontend can recognise a lane of its own; on macOS Apple's recognizer joins the other engines on the choice card (Proposed) |
+| [0094](0094-windows-voice-in-the-proxy.md) | Voice on Windows: the proxy records and runs the frontend core's voice controller, the DLL only reports the voice key; right Alt by default (Proposed) |
