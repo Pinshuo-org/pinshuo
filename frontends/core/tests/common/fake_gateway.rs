@@ -206,6 +206,9 @@ pub struct State {
     /// When true, `WatchStatus` returns `UNIMPLEMENTED` (simulates an older Gateway).
     pub watch_unimplemented: AtomicBool,
 
+    /// Audio received through `SpeechAudioUpload`, in bytes.
+    pub uploaded: std::sync::atomic::AtomicUsize,
+
     calls: Mutex<Vec<Call>>,
     capability_requests: AtomicI32,
     watch_streams: AtomicI32,
@@ -474,9 +477,13 @@ impl ClientService for Service {
 
     async fn speech_audio_upload(
         &self,
-        _request: tonic::Request<tonic::Streaming<pb::SpeechAudioUploadRequest>>,
+        request: tonic::Request<tonic::Streaming<pb::SpeechAudioUploadRequest>>,
     ) -> Result<tonic::Response<pb::SpeechAudioUploadResponse>, tonic::Status> {
-        Err(tonic::Status::unimplemented("SpeechAudioUpload"))
+        let mut audio = request.into_inner();
+        while let Some(chunk) = audio.message().await? {
+            self.0.uploaded.fetch_add(chunk.pcm.len(), Ordering::SeqCst);
+        }
+        Ok(tonic::Response::new(Default::default()))
     }
 
     async fn speech_cancel(

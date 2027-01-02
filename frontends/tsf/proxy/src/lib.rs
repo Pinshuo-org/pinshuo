@@ -7,6 +7,7 @@
 //! - `server`: main loop: all processing for all connections runs sequentially on one thread.
 //! - `transport`: abstraction for reading and writing frames; tests use TCP loopback, Windows uses named pipes (`winpipe`).
 pub mod addr;
+pub mod audio;
 pub mod conn;
 pub mod controller;
 pub mod gateway;
@@ -14,5 +15,8 @@ pub mod log;
 pub mod server;
 pub mod transport;
 pub mod ui;
+pub mod voice;
+#[cfg(windows)]
+mod wavein;
 #[cfg(windows)]
 pub mod winpipe;

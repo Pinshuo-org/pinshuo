@@ -73,6 +73,8 @@ fn run(gateway: TonicGateway, pipe_name: String, gateway_target: String) -> Exit
     use pinshuo_tsf_proxy::controller::default_symbol_source;
     use pinshuo_tsf_proxy::server::Server;
     use pinshuo_tsf_proxy::winpipe::{install_ctrl_handler, PipeListener};
+    use pinshuo_tsf_proxy::audio::SystemMicrophone;
+    use pinshuo_tsf_proxy::voice::VoiceSetup;
 
     let listener = match PipeListener::create(&pipe_name) {
         Ok(l) => l,
@@ -91,9 +93,10 @@ fn run(gateway: TonicGateway, pipe_name: String, gateway_target: String) -> Exit
     // The service status needed by the tray: continuously reads the Gateway's WatchStatus and hands it to the helper process. Lives as long as the process; not started when PINSHUO_UI_TRAY=off.
     let _watcher = ui.as_ref().filter(|_| !matches!(std::env::var("PINSHUO_UI_TRAY").ok().as_deref(), Some("off" | "0" | "false" | "no"))).and_then(|ui| {
         let ui = ui.clone();
-        StatusWatcher::new(&GatewayAddress { target: gateway_target }, move |overview| ui.set_service_overview(&overview), DEFAULT_RETRY_DELAY, DEFAULT_POLL_INTERVAL).ok()
+        StatusWatcher::new(&GatewayAddress { target: gateway_target.clone() }, move |overview| ui.set_service_overview(&overview), DEFAULT_RETRY_DELAY, DEFAULT_POLL_INTERVAL).ok()
     });
-    let mut server = Server::start_full(listener, std::sync::Arc::new(gateway), default_symbol_source(), ui);
+    let voice = VoiceSetup { address: GatewayAddress { target: gateway_target.clone() }, microphone: std::sync::Arc::new(SystemMicrophone) };
+    let mut server = Server::start_with_voice(listener, std::sync::Arc::new(gateway), default_symbol_source(), ui, Some(voice));
     install_ctrl_handler(server.quit_handle());
     eprintln!("pinshuo-proxy: listening");
     server.wait();

@@ -2,6 +2,7 @@
 //!
 //! All methods are only called on the main loop thread (the reader thread only hands frames over).
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
@@ -13,7 +14,8 @@ use pinshuo_frontend_core::types::{CaretRect, PinyinView as CoreView};
 use pinshuo_frontend_core::ui_client::UiClient;
 
 use pinshuo_frontend_core::ascii_mode::{self, SHIFT_L, SHIFT_R};
-use pinshuo_tsf_ipc::{encode_render, FromProxy, Msg, Reader, RenderState, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_SUPER, PROTOCOL_VERSION};
+use pinshuo_frontend_core::voice_key::VoiceKeyWatcher;
+use pinshuo_tsf_ipc::{encode_render, FromProxy, Msg, Reader, RenderState, FEATURE_VOICE, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_SUPER, PROTOCOL_VERSION};
 
 use pinshuo_symbols::is_symbol_keysym;
 use crate::controller::{default_symbol_source, map_key_sym, PinyinController, PinyinHost, PinyinView, PushNotifier, SymbolSource};
@@ -22,6 +24,7 @@ use crate::log;
 use crate::server::Job;
 use crate::transport::FrameWriter;
 use crate::ui::LoopHost;
+use crate::voice::{Voice, VoiceSetup};
 
 /// Effects collected while handling one request, sent together before replying with `KeyReply`.
 struct Effect {
@@ -42,11 +45,13 @@ pub struct EffectBuffer {
     /// Text committed during this request, handed to the card to append to the running line.
     pending_commit: String,
     last_view: PinyinView,
+    /// Voice reads whether pinyin is composing.
+    composing_flag: Rc<Cell<bool>>,
 }
 
 impl Default for EffectBuffer {
     fn default() -> Self {
-        EffectBuffer { effects: Vec::new(), card: None, caret: None, pending_commit: String::new(), last_view: PinyinView::default() }
+        EffectBuffer { effects: Vec::new(), card: None, caret: None, pending_commit: String::new(), last_view: PinyinView::default(), composing_flag: Rc::default() }
     }
 }
 
@@ -129,6 +134,7 @@ impl PinyinHost for EffectBuffer {
     fn render(&mut self, view: &PinyinView) {
         let first = view.composing && !self.last_view.composing;
         self.last_view = view.clone();
+        self.composing_flag.set(view.composing);
         if let Some(card) = &self.card {
             if first {
                 card.warm_up(); // First composition: have the helper process start connecting, without blocking
@@ -162,6 +168,12 @@ pub struct Connection {
     pinyin: Option<PinyinController<EffectBuffer>>,
     symbols: SymbolSource,
     ui: Option<(Rc<LoopHost>, Arc<UiClient>)>,
+    voice_setup: Option<(Rc<LoopHost>, VoiceSetup)>,
+    /// Only for a DLL that announced it speaks the voice messages.
+    voice: Option<Voice>,
+    voice_key: VoiceKeyWatcher,
+    voice_key_name: Option<String>,
+    composing: Rc<Cell<bool>>,
     caret_logged: bool,
     /// While the helper process has not connected yet, check every so often: once connected, redraw the ongoing composition as a card.
     helper_wait: Option<(pinshuo_frontend_core::host::TimerHandle, u32)>,
@@ -171,7 +183,7 @@ pub struct Connection {
 impl Connection {
     /// `jobs` is the main loop's submission port: after the pinyin event stream's background thread receives an event, it hands the event back to the main loop through this (`handle_push`).
     pub fn new(id: u64, writer: Box<dyn FrameWriter>, gateway: Arc<dyn Gateway>, jobs: Sender<Job>) -> Self {
-        Connection { id, jobs, writer, gateway, pinyin: None, symbols: default_symbol_source(), ui: None, caret_logged: false, helper_wait: None, closed: false }
+        Connection { id, jobs, writer, gateway, pinyin: None, symbols: default_symbol_source(), ui: None, voice_setup: None, voice: None, voice_key: VoiceKeyWatcher::new(), voice_key_name: None, composing: Rc::default(), caret_logged: false, helper_wait: None, closed: false }
     }
 
     /// Replaces the source of symbol mode (by default reads the settings file in the config directory). Must be called before the connection receives Hello.
@@ -182,6 +194,39 @@ impl Connection {
     /// Attaches the UI helper process (candidate card, floating toolbar). Must be called before receiving Hello.
     pub fn set_ui(&mut self, host: Rc<LoopHost>, ui: Arc<UiClient>) {
         self.ui = Some((host, ui));
+    }
+
+    /// Enables voice input. Must be called before receiving Hello.
+    pub fn set_voice(&mut self, host: Rc<LoopHost>, setup: VoiceSetup) {
+        self.voice_setup = Some((host, setup));
+    }
+
+    /// Sends what voice input produced since the last call; called after every job and timer of the main loop.
+    pub fn flush_voice(&mut self) {
+        self.send_voice(false);
+    }
+
+    fn send_voice(&mut self, force: bool) {
+        if self.closed {
+            return;
+        }
+        let frames = self.voice.as_mut().map(|v| v.frames(force)).unwrap_or_default();
+        for frame in frames {
+            self.send(&frame);
+        }
+    }
+
+    /// Tells the DLL which key is the voice key, when that changes in the settings.
+    fn send_voice_key_name(&mut self) {
+        if self.voice.is_none() {
+            return;
+        }
+        if let Some(name) = self.voice_key.changed() {
+            self.voice_key_name = Some(name);
+        }
+        if let Some(name) = self.voice_key_name.take() {
+            self.send(&FromProxy::VoiceKeyName(name).encode());
+        }
     }
 
     /// On the first composition the helper process may still be starting (Qt cold start takes several seconds): if not connected, check every 400 ms, up to 40 times,
@@ -257,12 +302,20 @@ impl Connection {
                 let version = r.u32();
                 r.u64(); // Instance number: for logs only, not recorded here
                 r.u32();
+                let features = if r.at_end() { 0 } else { r.u32() };
                 if !r.ok() || version != PROTOCOL_VERSION {
                     self.warn("hello: protocol mismatch");
                     return self.close_now();
                 }
                 self.open();
-                self.send(&FromProxy::HelloAck { version: PROTOCOL_VERSION, gateway_ok: true }.encode());
+                if features & FEATURE_VOICE != 0 && self.voice.is_none() {
+                    if let Some((host, setup)) = &self.voice_setup {
+                        let ui = self.ui.as_ref().map(|(_, ui)| ui.clone());
+                        self.voice = Voice::new(setup, host.clone(), ui, self.composing.clone());
+                    }
+                }
+                let features = if self.voice.is_some() { FEATURE_VOICE } else { 0 };
+                self.send(&FromProxy::HelloAck { version: PROTOCOL_VERSION, gateway_ok: true, features }.encode());
             }
             Msg::Key => {
                 let keysym = r.u32();
@@ -273,6 +326,7 @@ impl Connection {
                     return self.reply_and_flush(false);
                 }
                 let eaten = self.on_key(keysym, mods, release, probe);
+                self.send_voice_key_name();
                 self.reply_and_flush(eaten);
             }
             Msg::Focus => {
@@ -282,13 +336,22 @@ impl Connection {
                     p.host_mut().set_toolbar_active(focus_in);
                     if !focus_in {
                         p.release();
+                        self.composing.set(false);
                     }
+                }
+                if focus_in {
+                    self.send_voice_key_name();
+                } else if let Some(v) = self.voice.as_mut() {
+                    v.shutdown();
                 }
                 self.reply_and_flush(false);
             }
             Msg::Reset => {
                 if let Some(p) = self.pinyin.as_mut() {
                     p.reset_by_application();
+                }
+                if let Some(v) = &self.voice {
+                    v.reset_by_application();
                 }
                 self.reply_and_flush(false);
             }
@@ -310,9 +373,22 @@ impl Connection {
                     p.host_mut().set_caret(CaretRect { x: x as f32, y: y as f32, width: w as f32, height: h as f32 });
                 }
             }
+            Msg::VoiceKey => {
+                let (down, sensitive) = (r.u8() != 0, r.u8() != 0);
+                if let (Some(v), true) = (&self.voice, r.ok()) {
+                    v.key(down, sensitive);
+                    self.send_voice(true);
+                }
+            }
+            Msg::VoiceCancel => {
+                if let Some(v) = &self.voice {
+                    v.cancel();
+                    self.send_voice(true);
+                }
+            }
             Msg::Bye => self.close_now(),
             // A proxy-direction message type arrived from the DLL side: protocol error
-            Msg::HelloAck | Msg::Render | Msg::Commit | Msg::KeyReply => {
+            Msg::HelloAck | Msg::Render | Msg::Commit | Msg::KeyReply | Msg::Voice | Msg::VoiceKeyName => {
                 self.warn("unknown message type");
                 self.close_now();
             }
@@ -325,6 +401,7 @@ impl Connection {
             return;
         }
         self.closed = true;
+        self.voice = None; // Drops the recording and closes the voice session
         self.pinyin = None; // PinyinController's Drop: Reset (if composing), then CloseSession
         self.writer.shutdown();
     }
@@ -339,7 +416,7 @@ impl Connection {
             let notifier: PushNotifier = Arc::new(move |session, push| {
                 let _ = jobs.send(Job::Push(id, session, push));
             });
-            let host = match &self.ui {
+            let mut host = match &self.ui {
                 Some((loop_host, ui)) => {
                     let (jobs, id) = (self.jobs.clone(), self.id);
                     let card = CardView::new(loop_host.clone() as Rc<dyn UiHost>, Some(ui.clone()), move || {
@@ -349,6 +426,7 @@ impl Connection {
                 }
                 None => EffectBuffer::default(),
             };
+            host.composing_flag = self.composing.clone();
             let mut controller = PinyinController::with_events(self.gateway.clone(), host, notifier);
             controller.set_symbol_source(self.symbols.clone());
             self.pinyin = Some(controller);
@@ -382,6 +460,10 @@ impl Connection {
             }
             return false;
         }
+        let chord = mods & (MOD_CTRL | MOD_ALT | MOD_SUPER) != 0;
+        if let Some(taken) = self.voice.as_ref().and_then(|v| v.take_key(keysym, mods & MOD_SHIFT != 0, chord, probe)) {
+            return taken;
+        }
         // Keys with Ctrl, Alt or Super are handed back to the application; keys with Shift are too, unless they are symbols (`!`, `?`, `(`: full-width/half-width and Chinese punctuation conversion must see them).
         if mods & (MOD_CTRL | MOD_ALT | MOD_SUPER) != 0 || (mods & MOD_SHIFT != 0 && !is_symbol_keysym(keysym)) {
             return false;
@@ -406,6 +488,7 @@ impl Connection {
     }
 
     fn reply_and_flush(&mut self, eaten: bool) {
+        self.send_voice(false);
         self.flush_effects();
         self.send(&FromProxy::KeyReply { eaten }.encode());
     }

@@ -24,7 +24,7 @@ fn hello_with_wrong_version_closes_the_connection() {
     let env = Env::new();
     let mut s = std::net::TcpStream::connect(env.proxy_addr).unwrap();
     use std::io::Write;
-    s.write_all(&ToProxy::Hello { version: 99, instance: 1, pid: 1 }.encode()).unwrap();
+    s.write_all(&ToProxy::Hello { version: 99, instance: 1, pid: 1, features: 0 }.encode()).unwrap();
     let mut dll = DllClient { stream: s };
     assert!(closed_by_peer(&mut dll), "a version mismatch must close the connection");
 }

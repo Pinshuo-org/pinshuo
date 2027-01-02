@@ -20,6 +20,7 @@ use crate::client::{Effect, ProxyClient};
 use crate::keys::{is_modifier_keysym, keysym_from_key_with_shift};
 use pinshuo_symbols::is_symbol_keysym;
 use crate::text::{utf16_offset, widen};
+use crate::voice::{Action, Hold, VoiceKey, VK_MASK};
 use crate::window::CandidateWindow;
 
 /// Interval for polling frames the proxy pushes unprompted during composition. Background merging updates are not latency-sensitive; 80 ms is enough and does not use much CPU.
@@ -29,6 +30,8 @@ const PUSH_POLL_MS: u32 = 80;
 const SHIFT_L: u32 = 0xffe1;
 const SHIFT_R: u32 = 0xffe2;
 const TAP_MAX_HOLD: std::time::Duration = std::time::Duration::from_millis(500);
+/// How long the proxy is still polled after voice input last said anything: a short hint clears itself after 1.5 s.
+const VOICE_LINGER: std::time::Duration = std::time::Duration::from_millis(3000);
 
 thread_local! {
     /// Timer id → text service. The timer procedure is a bare function with no closure to carry state, so Core can only be found by id. STA: only used on the thread that created it.
@@ -139,6 +142,14 @@ struct Core {
     shift_armed: Cell<Option<(u32, std::time::Instant)>>,
     /// Last caret rectangle sent to the proxy (screen physical pixels: left, top, width, height); not resent if unchanged.
     last_caret: Cell<Option<(i32, i32, i32, i32)>>,
+    /// The voice key as held down (decision 0094). Recording and recognition happen in the proxy.
+    hold: RefCell<Hold>,
+    /// The input box voice input started in; `None` for a password field, which receives nothing.
+    voice_ctx: RefCell<Option<ITfContext>>,
+    voice_active: Cell<bool>,
+    /// The composition belongs to voice (its status line), not to pinyin.
+    voice_preedit: Cell<bool>,
+    voice_until: Cell<Option<std::time::Instant>>,
 }
 
 impl Core {
@@ -160,6 +171,11 @@ impl Core {
             eaten_keys: RefCell::new(HashSet::new()),
             shift_armed: Cell::new(None),
             last_caret: Cell::new(None),
+            hold: RefCell::new(Hold::default()),
+            voice_ctx: RefCell::new(None),
+            voice_active: Cell::new(false),
+            voice_preedit: Cell::new(false),
+            voice_until: Cell::new(None),
         })
     }
 
@@ -180,6 +196,9 @@ impl Core {
     }
 
     fn stop_poll(&self) {
+        if self.voice_busy() {
+            return; // Voice results arrive by polling too
+        }
         let id = self.push_timer.replace(0);
         if id != 0 {
             unsafe {
@@ -192,21 +211,127 @@ impl Core {
     /// Timer fired: takes frames the proxy pushed unprompted (background merging updates to candidates, composition drops) and applies them asynchronously to the input box where the current composition is.
     /// If there is no composition, stops the timer. If the proxy is busy (a request is in progress on the same thread), skips this time.
     fn poll_proxy(self: &Rc<Self>) {
-        if self.composition.borrow().is_none() && self.composition_ctx.borrow().is_none() {
+        let voice = self.voice_busy();
+        if !voice && self.composition.borrow().is_none() && self.composition_ctx.borrow().is_none() {
             self.stop_poll();
             return;
         }
         if self.polling.replace(true) {
             return;
         }
-        let effects = match self.proxy.try_borrow_mut() {
-            Ok(mut proxy) => proxy.poll(),
-            Err(_) => None,
+        self.check_voice_release();
+        let (effects, connected) = match self.proxy.try_borrow_mut() {
+            Ok(mut proxy) => (proxy.poll(), proxy.connected()),
+            Err(_) => (None, true),
         };
         self.polling.set(false);
-        let Some(effects) = effects else { return };
-        let Some(ctx) = self.composition_ctx.borrow().clone() else { return };
-        self.apply_effects(&ctx, effects, false);
+        if let Some(effects) = effects {
+            let ctx = self.composition_ctx.borrow().clone().or_else(|| self.voice_ctx.borrow().clone());
+            if let Some(ctx) = ctx {
+                self.apply_effects(&ctx, effects, false);
+            }
+        }
+        // The proxy went away in the middle of voice input: remove the status line; the next key starts a new proxy.
+        if voice && !connected {
+            self.cancel_composition();
+            self.voice_reset();
+        }
+    }
+
+    // ---- Voice input ----
+
+    fn voice_busy(&self) -> bool {
+        self.hold.borrow().held().is_some()
+            || self.voice_active.get()
+            || self.voice_preedit.get()
+            || self.voice_until.get().is_some_and(|until| std::time::Instant::now() < until)
+    }
+
+    /// Forgets the voice input without telling the proxy (it is told by the focus or reset message, or is gone).
+    fn voice_reset(&self) {
+        self.hold.borrow_mut().reset();
+        self.voice_active.set(false);
+        self.voice_preedit.set(false);
+        self.voice_until.set(None);
+        *self.voice_ctx.borrow_mut() = None;
+        if self.composition.borrow().is_none() && self.composition_ctx.borrow().is_none() {
+            self.stop_poll();
+        }
+    }
+
+    fn voice_key(&self) -> VoiceKey {
+        match self.proxy.try_borrow() {
+            Ok(proxy) => VoiceKey::from_name(proxy.voice_key_name()),
+            Err(_) => crate::voice::RIGHT_ALT,
+        }
+    }
+
+    /// Every key-down passes through here first. Returns whether the key is consumed (only a voice key that is not a modifier).
+    fn voice_key_down(self: &Rc<Self>, context: &ITfContext, vk: u32, lp: isize, mods: u32) -> bool {
+        let key = self.voice_key();
+        let action = self.hold.borrow_mut().key_down(key, vk, lp, mods);
+        match action {
+            Action::Press => {
+                let sensitive = self.is_password(context);
+                *self.voice_ctx.borrow_mut() = (!sensitive).then(|| context.clone());
+                if key.is_alt() {
+                    send_menu_mask();
+                }
+                let sent = self.proxy.borrow_mut().voice_key(true, sensitive);
+                if !sent {
+                    // No proxy, or one without voice: the key is an ordinary key.
+                    self.hold.borrow_mut().reset();
+                    return false;
+                }
+                self.voice_active.set(true);
+                self.voice_until.set(Some(std::time::Instant::now() + VOICE_LINGER));
+                self.start_poll();
+            }
+            Action::Cancel => self.proxy.borrow_mut().voice_cancel(),
+            Action::Release | Action::None => {}
+        }
+        !key.is_modifier() && key.matches(vk, lp) && self.hold.borrow().held().is_some()
+    }
+
+    fn voice_key_up(&self, vk: u32, lp: isize) {
+        if self.hold.borrow_mut().key_up(vk, lp) == Action::Release {
+            self.voice_released();
+        }
+    }
+
+    fn check_voice_release(&self) {
+        let Some(key) = self.hold.borrow().held() else { return };
+        let down = (unsafe { GetAsyncKeyState(key.state_vk as i32) } as u16) & 0x8000 != 0;
+        if self.hold.borrow_mut().check(down) == Action::Release {
+            self.voice_released();
+        }
+    }
+
+    fn voice_released(&self) {
+        self.voice_until.set(Some(std::time::Instant::now() + VOICE_LINGER));
+        if let Ok(mut proxy) = self.proxy.try_borrow_mut() {
+            proxy.voice_key(false, false);
+        }
+    }
+
+    /// Shows, updates or removes the voice status line in the application.
+    fn show_voice(self: &Rc<Self>, ec: u32, context: &ITfContext, preedit: &str) -> Result<()> {
+        // Nothing is drawn into a password field, and a pinyin composition is never overwritten.
+        let pinyin = self.composition.borrow().is_some() && !self.voice_preedit.get();
+        if self.voice_ctx.borrow().is_none() || pinyin {
+            return Ok(());
+        }
+        if preedit.is_empty() {
+            if self.voice_preedit.replace(false) {
+                let _ = self.end_composition(ec, true);
+            }
+            return Ok(());
+        }
+        let state = RenderState { composing: true, preedit: preedit.to_string(), cursor: preedit.len() as u32, ..Default::default() };
+        self.voice_preedit.set(true);
+        self.show_composition(ec, context, &state)?;
+        self.hide_window(); // The candidate window has no candidates to show
+        Ok(())
     }
 
     fn hide_window(&self) {
@@ -313,13 +438,14 @@ impl Core {
         if same {
             *self.composition.borrow_mut() = None;
             *self.composition_ctx.borrow_mut() = None;
-            self.stop_poll();
+            self.voice_reset(); // The reset below cancels voice input in the proxy too
         }
         self.hide_window();
         let _ = self.proxy.borrow_mut().reset();
     }
 
     fn release_focus(&self) {
+        self.voice_reset(); // The proxy drops the recording on the focus message below
         self.hide_window();
         let _ = self.proxy.borrow_mut().focus(false); // Resets the composition and releases the session; if it fails (proxy not running), ignore it
     }
@@ -327,11 +453,38 @@ impl Core {
     fn process_key(self: &Rc<Self>, context: &ITfContext, wp: usize, lp: isize, probe: bool) -> bool {
         let mods = current_mods();
         let keysym = keysym_from_key_with_shift(wp as u32, lp, mods & MOD_SHIFT != 0);
+        if wp as u32 == VK_MASK {
+            return false;
+        }
+        if self.voice_key_down(context, wp as u32, lp, mods) {
+            return true;
+        }
+        // The voice key is not a Shift tap.
+        if self.hold.borrow().held().is_some_and(|key| key.matches(wp as u32, lp)) {
+            return false;
+        }
         self.arm_shift(keysym, mods);
         // A password field gets every key untouched: no composition, no candidates, nothing sent to the proxy or learned.
         if self.is_password(context) {
             self.drop_for_password();
             return false;
+        }
+        if self.voice_busy() {
+            // Take in what is already waiting (the choice card may just have opened), then let the proxy decide: during voice input it owns
+            // Esc and, while the choice card is open, the whole keyboard.
+            let waiting = self.proxy.try_borrow_mut().ok().and_then(|mut proxy| proxy.poll());
+            if let Some(effects) = waiting {
+                self.apply_effects(context, effects, false);
+            }
+            let voice_active = self.voice_active.get();
+            if voice_active && keysym != 0 && !is_modifier_keysym(keysym) {
+                let reply = self.proxy.borrow_mut().key(keysym, mods, false, probe);
+                let Some(reply) = reply else { return false };
+                if !reply.effects.is_empty() {
+                    self.apply_effects(context, reply.effects, !probe);
+                }
+                return reply.eaten;
+            }
         }
         if keysym == 0 || is_modifier_keysym(keysym) {
             return false; // Unknown keys and standalone modifier keys (voice key to be decided once voice is wired up)
@@ -350,8 +503,10 @@ impl Core {
         *self.last_context.borrow_mut() = Some(context.clone());
         let reply = self.proxy.borrow_mut().key(keysym, mods, false, probe);
         let Some(reply) = reply else { return false };
-        if !probe && !reply.effects.is_empty() {
-            self.apply_effects(context, reply.effects, true);
+        // A probe draws nothing, but a voice result that happened to arrive with its reply must not be lost.
+        let voice = reply.effects.iter().any(|e| matches!(e, Effect::Voice { .. }));
+        if (!probe || voice) && !reply.effects.is_empty() {
+            self.apply_effects(context, reply.effects, !probe);
         }
         reply.eaten
     }
@@ -435,7 +590,14 @@ impl Core {
         for e in effects {
             match e {
                 Effect::Render(state) => self.show_composition(ec, context, &state)?,
+                // A voice result arrives later than the key press: never into a field that is a password field by now.
+                Effect::Commit(text) if unsafe { keyboard_disabled(context) || password_scope(ec, context).unwrap_or(false) } => drop(text),
                 Effect::Commit(text) => self.commit_text(ec, context, &widen(&text))?,
+                Effect::Voice { active, preedit } => {
+                    self.voice_active.set(active);
+                    self.voice_until.set(Some(std::time::Instant::now() + VOICE_LINGER));
+                    self.show_voice(ec, context, &preedit)?;
+                }
             }
         }
         Ok(())
@@ -583,6 +745,7 @@ impl Core {
     fn end_composition(&self, ec: u32, remove_text: bool) -> Result<()> {
         let comp = self.composition.borrow_mut().take();
         *self.composition_ctx.borrow_mut() = None;
+        self.voice_preedit.set(false);
         self.stop_poll();
         let Some(comp) = comp else { return Ok(()) };
         unsafe {
@@ -599,6 +762,7 @@ impl Core {
     fn cancel_composition(&self) {
         let comp = self.composition.borrow_mut().take();
         let ctx = self.composition_ctx.borrow_mut().take();
+        self.voice_preedit.set(false);
         self.stop_poll();
         let (Some(comp), Some(ctx)) = (comp, ctx) else { return };
         let session = EditSession::new(move |ec| unsafe {
@@ -637,6 +801,14 @@ unsafe fn password_scope(ec: u32, context: &ITfContext) -> Result<bool> {
     let found = std::slice::from_raw_parts(scopes, count as usize).iter().any(|s| secret.contains(s));
     CoTaskMemFree(Some(scopes as *const _));
     Ok(found)
+}
+
+/// Presses an unassigned key while the Alt voice key is down: Alt released after another key does not open the menu bar.
+fn send_menu_mask() {
+    let key = |flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(VK_MASK as u16), dwFlags: flags, ..Default::default() } } };
+    unsafe {
+        SendInput(&[key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)], std::mem::size_of::<INPUT>() as i32);
+    }
 }
 
 unsafe fn set_caret(ec: u32, context: &ITfContext, range: &ITfRange) {
@@ -751,6 +923,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             if let Some(ctx) = pic.as_ref() {
                 self.core.shift_released(ctx, wparam.0, lparam.0);
             }
+            self.core.voice_key_up(wparam.0 as u32, lparam.0);
         });
         Ok(BOOL(guard(false, || self.core.eaten_keys.borrow().contains(&wparam.0)) as i32))
     }
@@ -760,6 +933,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             if let Some(ctx) = pic.as_ref() {
                 self.core.shift_released(ctx, wparam.0, lparam.0);
             }
+            self.core.voice_key_up(wparam.0 as u32, lparam.0);
         });
         Ok(BOOL(guard(false, || self.core.eaten_keys.borrow_mut().remove(&wparam.0)) as i32))
     }

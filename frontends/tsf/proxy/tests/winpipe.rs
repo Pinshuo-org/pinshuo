@@ -236,8 +236,8 @@ impl Client {
     fn connect_with(name: &str, identification: bool) -> Client {
         let pipe = Pipe::connect(name, identification).unwrap_or_else(|e| panic!("cannot connect to {name}: Win32 error {e}"));
         let c = Client(pipe);
-        c.send(&ToProxy::Hello { version: PROTOCOL_VERSION, instance: 7, pid: std::process::id() });
-        check(c.read() == Some(FromProxy::HelloAck { version: PROTOCOL_VERSION, gateway_ok: true }), "Hello gets a HelloAck");
+        c.send(&ToProxy::Hello { version: PROTOCOL_VERSION, instance: 7, pid: std::process::id(), features: 0 });
+        check(c.read() == Some(FromProxy::HelloAck { version: PROTOCOL_VERSION, gateway_ok: true, features: 0 }), "Hello gets a HelloAck");
         c
     }
 
@@ -261,7 +261,7 @@ impl Client {
                     r.eaten = eaten;
                     return Some(r);
                 }
-                FromProxy::HelloAck { .. } => return None,
+                FromProxy::HelloAck { .. } | FromProxy::Voice { .. } | FromProxy::VoiceKeyName(_) => return None,
             }
         }
     }
@@ -541,12 +541,12 @@ fn malformed_input_closes_only_that_connection() {
     env.assert_still_serving("an unknown message type");
 
     // A proxy-direction message type sent from the DLL side
-    let p = raw(&FromProxy::HelloAck { version: PROTOCOL_VERSION, gateway_ok: true }.encode());
+    let p = raw(&FromProxy::HelloAck { version: PROTOCOL_VERSION, gateway_ok: true, features: 0 }.encode());
     check(p.closed_within(3000), "a proxy-to-DLL message type sent by the client closes the connection");
     env.assert_still_serving("a wrong-direction message");
 
     // Hello with the wrong protocol version
-    let p = raw(&ToProxy::Hello { version: PROTOCOL_VERSION + 1, instance: 1, pid: 1 }.encode());
+    let p = raw(&ToProxy::Hello { version: PROTOCOL_VERSION + 1, instance: 1, pid: 1, features: 0 }.encode());
     check(p.closed_within(3000), "a Hello with another protocol version closes the connection");
     env.assert_still_serving("a Hello with a wrong version");
 

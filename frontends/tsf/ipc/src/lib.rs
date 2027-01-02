@@ -20,6 +20,9 @@ pub const MOD_CTRL: u32 = 1 << 2;
 pub const MOD_ALT: u32 = 1 << 3;
 pub const MOD_SUPER: u32 = 1 << 6;
 
+/// Feature bit in `Hello` and `HelloAck`: this side speaks the voice messages. A side without it never receives one, so an older DLL or proxy keeps working.
+pub const FEATURE_VOICE: u32 = 1;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Msg {
@@ -31,11 +34,15 @@ pub enum Msg {
     PickRow = 0x05,
     Caret = 0x06,
     Bye = 0x07,
+    VoiceKey = 0x08,
+    VoiceCancel = 0x09,
     // Proxy → DLL
     HelloAck = 0x81,
     Render = 0x82,
     Commit = 0x83,
     KeyReply = 0x84,
+    Voice = 0x85,
+    VoiceKeyName = 0x86,
 }
 
 impl Msg {
@@ -48,10 +55,14 @@ impl Msg {
             0x05 => Msg::PickRow,
             0x06 => Msg::Caret,
             0x07 => Msg::Bye,
+            0x08 => Msg::VoiceKey,
+            0x09 => Msg::VoiceCancel,
             0x81 => Msg::HelloAck,
             0x82 => Msg::Render,
             0x83 => Msg::Commit,
             0x84 => Msg::KeyReply,
+            0x85 => Msg::Voice,
+            0x86 => Msg::VoiceKeyName,
             _ => return None,
         })
     }
@@ -214,19 +225,29 @@ pub fn decode_render(r: &mut Reader) -> Option<RenderState> {
 /// DLL → proxy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToProxy {
-    Hello { version: u32, instance: u64, pid: u32 },
+    /// `features` is written only when non-zero, so the frame without it is byte-identical to the older one.
+    Hello { version: u32, instance: u64, pid: u32, features: u32 },
     Key { keysym: u32, mods: u32, release: bool, probe: bool },
     Focus { focus_in: bool },
     Reset,
     PickRow(u32),
     Caret { x: i32, y: i32, w: i32, h: i32 },
     Bye,
+    /// The voice key went down or up. No reply is awaited; the proxy answers with pushed `Voice` frames. `sensitive`: the field is a password or PIN field.
+    VoiceKey { down: bool, sensitive: bool },
+    /// Another key was typed while the voice key was held: drop the recording. No reply.
+    VoiceCancel,
 }
 
 impl ToProxy {
     pub fn encode(&self) -> Vec<u8> {
         match *self {
-            ToProxy::Hello { version, instance, pid } => Writer::new(Msg::Hello).u32(version).u64(instance).u32(pid).frame(),
+            ToProxy::Hello { version, instance, pid, features } => {
+                let w = Writer::new(Msg::Hello).u32(version).u64(instance).u32(pid);
+                if features == 0 { w.frame() } else { w.u32(features).frame() }
+            }
+            ToProxy::VoiceKey { down, sensitive } => Writer::new(Msg::VoiceKey).u8(down as u8).u8(sensitive as u8).frame(),
+            ToProxy::VoiceCancel => Writer::new(Msg::VoiceCancel).frame(),
             ToProxy::Key { keysym, mods, release, probe } => Writer::new(Msg::Key).u32(keysym).u32(mods).u8(release as u8).u8(probe as u8).frame(),
             ToProxy::Focus { focus_in } => Writer::new(Msg::Focus).u8(focus_in as u8).frame(),
             ToProxy::Reset => Writer::new(Msg::Reset).frame(),
@@ -240,7 +261,13 @@ impl ToProxy {
         let mut r = Reader::new(payload);
         let m = r.msg()?;
         let v = match m {
-            Msg::Hello => ToProxy::Hello { version: r.u32(), instance: r.u64(), pid: r.u32() },
+            Msg::Hello => {
+                let (version, instance, pid) = (r.u32(), r.u64(), r.u32());
+                let features = if r.at_end() { 0 } else { r.u32() };
+                ToProxy::Hello { version, instance, pid, features }
+            }
+            Msg::VoiceKey => ToProxy::VoiceKey { down: r.u8() != 0, sensitive: r.u8() != 0 },
+            Msg::VoiceCancel => ToProxy::VoiceCancel,
             Msg::Key => ToProxy::Key { keysym: r.u32(), mods: r.u32(), release: r.u8() != 0, probe: r.u8() != 0 },
             Msg::Focus => ToProxy::Focus { focus_in: r.u8() != 0 },
             Msg::Reset => ToProxy::Reset,
@@ -256,16 +283,26 @@ impl ToProxy {
 /// Proxy → DLL.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FromProxy {
-    HelloAck { version: u32, gateway_ok: bool },
+    HelloAck { version: u32, gateway_ok: bool, features: u32 },
     Render(RenderState),
     Commit(String),
     KeyReply { eaten: bool },
+    /// Where voice input stands: `active` from the press until it ends, `choice` while the multi-engine choice card owns the keyboard,
+    /// `preedit` the voice line to show in the application (empty: remove it; the helper's panel draws it when it can).
+    Voice { active: bool, choice: bool, preedit: String },
+    /// The configured voice key (the `voice-key` setting, an X11 key name; empty is the default, right Alt).
+    VoiceKeyName(String),
 }
 
 impl FromProxy {
     pub fn encode(&self) -> Vec<u8> {
         match self {
-            FromProxy::HelloAck { version, gateway_ok } => Writer::new(Msg::HelloAck).u32(*version).u8(*gateway_ok as u8).frame(),
+            FromProxy::HelloAck { version, gateway_ok, features } => {
+                let w = Writer::new(Msg::HelloAck).u32(*version).u8(*gateway_ok as u8);
+                if *features == 0 { w.frame() } else { w.u32(*features).frame() }
+            }
+            FromProxy::Voice { active, choice, preedit } => Writer::new(Msg::Voice).u8(*active as u8).u8(*choice as u8).str(preedit).frame(),
+            FromProxy::VoiceKeyName(name) => Writer::new(Msg::VoiceKeyName).str(name).frame(),
             FromProxy::Render(s) => encode_render(s),
             FromProxy::Commit(t) => Writer::new(Msg::Commit).str(t).frame(),
             FromProxy::KeyReply { eaten } => Writer::new(Msg::KeyReply).u8(*eaten as u8).frame(),
@@ -276,7 +313,13 @@ impl FromProxy {
         let mut r = Reader::new(payload);
         let m = r.msg()?;
         let v = match m {
-            Msg::HelloAck => FromProxy::HelloAck { version: r.u32(), gateway_ok: r.u8() != 0 },
+            Msg::HelloAck => {
+                let (version, gateway_ok) = (r.u32(), r.u8() != 0);
+                let features = if r.at_end() { 0 } else { r.u32() };
+                FromProxy::HelloAck { version, gateway_ok, features }
+            }
+            Msg::Voice => FromProxy::Voice { active: r.u8() != 0, choice: r.u8() != 0, preedit: r.str() },
+            Msg::VoiceKeyName => FromProxy::VoiceKeyName(r.str()),
             Msg::Render => FromProxy::Render(decode_render(&mut r)?),
             Msg::Commit => FromProxy::Commit(r.str()),
             Msg::KeyReply => FromProxy::KeyReply { eaten: r.u8() != 0 },
@@ -329,7 +372,7 @@ mod tests {
     #[test]
     fn to_proxy_matches_cpp_bytes() {
         let cases: Vec<(ToProxy, &str)> = vec![
-            (ToProxy::Hello { version: 1, instance: 0x0102030405060708, pid: 4242 }, HELLO),
+            (ToProxy::Hello { version: 1, instance: 0x0102030405060708, pid: 4242, features: 0 }, HELLO),
             (ToProxy::Key { keysym: 0x6e, mods: MOD_SHIFT | MOD_CTRL, release: false, probe: true }, KEY),
             (ToProxy::Focus { focus_in: true }, FOCUS_IN),
             (ToProxy::Reset, RESET),
@@ -349,7 +392,7 @@ mod tests {
     fn from_proxy_matches_cpp_bytes() {
         let render = RenderState { composing: true, preedit: "ni hao".into(), cursor: 6, highlight: 1, candidates: vec!["你好".into(), "你".into(), "尼".into()], card: false };
         let cases: Vec<(FromProxy, &str)> = vec![
-            (FromProxy::HelloAck { version: 1, gateway_ok: true }, HELLO_ACK),
+            (FromProxy::HelloAck { version: 1, gateway_ok: true, features: 0 }, HELLO_ACK),
             (FromProxy::Render(render), RENDER),
             (FromProxy::Commit("你好".into()), COMMIT),
             (FromProxy::KeyReply { eaten: true }, KEYREPLY),
@@ -382,6 +425,25 @@ mod tests {
         assert!(read_frame(&mut &hex("00 00 00 00")[..]).is_err());
         assert!(read_frame(&mut &hex("01 00 10 00 04")[..]).is_err());
         assert!(read_frame(&mut &hex("05 00 00 00 04")[..]).is_err());
+    }
+
+    #[test]
+    fn voice_messages_round_trip_and_old_handshakes_still_decode() {
+        for msg in [
+            ToProxy::Hello { version: 1, instance: 7, pid: 8, features: FEATURE_VOICE },
+            ToProxy::VoiceKey { down: true, sensitive: false },
+            ToProxy::VoiceKey { down: false, sensitive: true },
+            ToProxy::VoiceCancel,
+        ] {
+            assert_eq!(ToProxy::decode(&msg.encode()[4..]), Some(msg.clone()), "{msg:?}");
+        }
+        for msg in [
+            FromProxy::HelloAck { version: 1, gateway_ok: true, features: FEATURE_VOICE },
+            FromProxy::Voice { active: true, choice: false, preedit: "正在聆听...".into() },
+            FromProxy::VoiceKeyName("Pause".into()),
+        ] {
+            assert_eq!(FromProxy::decode(&msg.encode()[4..]), Some(msg.clone()), "{msg:?}");
+        }
     }
 
     #[test]

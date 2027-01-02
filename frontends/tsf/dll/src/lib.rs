@@ -4,6 +4,7 @@
 
 pub mod keys;
 pub mod text;
+pub mod voice;
 
 #[cfg(windows)]
 mod client;

@@ -108,6 +108,9 @@ impl ClientService for Fake {
     async fn speech_release(&self, _r: Request<cpb::SpeechReleaseRequest>) -> Result<Response<cpb::SpeechReleaseResponse>, Status> {
         Err(Status::unimplemented("SpeechRelease"))
     }
+    async fn speech_client_result(&self, _r: Request<cpb::SpeechClientResultRequest>) -> Result<Response<cpb::SpeechClientResultResponse>, Status> {
+        Err(Status::unimplemented("SpeechClientResult"))
+    }
     async fn speech_audio_upload(
         &self,
         _request: tonic::Request<tonic::Streaming<cpb::SpeechAudioUploadRequest>>,
@@ -364,9 +367,9 @@ impl DllClient {
         stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         stream.set_nodelay(true).unwrap();
         let mut c = DllClient { stream };
-        c.send(&ToProxy::Hello { version: PROTOCOL_VERSION, instance: 7, pid: 1 });
+        c.send(&ToProxy::Hello { version: PROTOCOL_VERSION, instance: 7, pid: 1, features: 0 });
         let ack = c.read();
-        assert_eq!(ack, Some(FromProxy::HelloAck { version: PROTOCOL_VERSION, gateway_ok: true }), "HelloAck");
+        assert_eq!(ack, Some(FromProxy::HelloAck { version: PROTOCOL_VERSION, gateway_ok: true, features: 0 }), "HelloAck");
         c
     }
 
@@ -401,7 +404,7 @@ impl DllClient {
                 FromProxy::Render(r) => effects.push(Effect::Render(r)),
                 FromProxy::Commit(t) => effects.push(Effect::Commit(t)),
                 FromProxy::KeyReply { eaten } => return Some(Reply { effects, eaten }),
-                FromProxy::HelloAck { .. } => return None,
+                FromProxy::HelloAck { .. } | FromProxy::Voice { .. } | FromProxy::VoiceKeyName(_) => return None,
             }
         }
     }

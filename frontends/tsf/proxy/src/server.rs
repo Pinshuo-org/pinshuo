@@ -20,6 +20,7 @@ use crate::gateway::{Gateway, PinyinPush};
 use crate::log;
 use crate::transport::{FrameWriter, Listener};
 use crate::ui::LoopHost;
+use crate::voice::VoiceSetup;
 use pinshuo_frontend_core::ui_client::UiClient;
 
 pub enum Job {
@@ -45,11 +46,14 @@ pub struct Server {
     looper: Option<JoinHandle<()>>,
 }
 
-fn run_loop(rx: Receiver<Job>, tx: Sender<Job>, gateway: Arc<dyn Gateway>, symbols: SymbolSource, ui: Option<Arc<UiClient>>) {
+fn run_loop(rx: Receiver<Job>, tx: Sender<Job>, gateway: Arc<dyn Gateway>, symbols: SymbolSource, ui: Option<Arc<UiClient>>, voice: Option<VoiceSetup>) {
     let mut conns: HashMap<u64, Connection> = HashMap::new();
     let host = LoopHost::new(tx.clone());
     loop {
         host.run_due();
+        // Voice input changes on its own (Gateway events, timers): send what the last job or timer produced.
+        conns.values_mut().for_each(Connection::flush_voice);
+        conns.retain(|_, c| !c.is_closed());
         let job = match host.next_timeout() {
             Some(wait) => match rx.recv_timeout(wait) {
                 Ok(job) => job,
@@ -67,6 +71,9 @@ fn run_loop(rx: Receiver<Job>, tx: Sender<Job>, gateway: Arc<dyn Gateway>, symbo
                 conn.set_symbol_source(symbols.clone());
                 if let Some(ui) = &ui {
                     conn.set_ui(host.clone(), ui.clone());
+                }
+                if let Some(voice) = &voice {
+                    conn.set_voice(host.clone(), voice.clone());
                 }
                 conns.insert(id, conn);
             }
@@ -139,13 +146,18 @@ impl Server {
     }
 
     /// With the UI helper process: the candidate card and floating toolbar are shown via `ui`. When `None`, everything is as before (the system candidate window).
-    pub fn start_full(mut listener: impl Listener, gateway: Arc<dyn Gateway>, symbols: SymbolSource, ui: Option<Arc<UiClient>>) -> Server {
+    pub fn start_full(listener: impl Listener, gateway: Arc<dyn Gateway>, symbols: SymbolSource, ui: Option<Arc<UiClient>>) -> Server {
+        Self::start_with_voice(listener, gateway, symbols, ui, None)
+    }
+
+    /// With voice input as well: the recording is made here and sent to the Gateway at `voice.address`.
+    pub fn start_with_voice(mut listener: impl Listener, gateway: Arc<dyn Gateway>, symbols: SymbolSource, ui: Option<Arc<UiClient>>, voice: Option<VoiceSetup>) -> Server {
         let (tx, rx) = channel::<Job>();
         let stopping = Arc::new(AtomicBool::new(false));
         let stop_accept = listener.stopper();
 
         let loop_tx = tx.clone();
-        let looper = std::thread::Builder::new().name("pinshuo-main".into()).spawn(move || run_loop(rx, loop_tx, gateway, symbols, ui)).expect("spawn main loop");
+        let looper = std::thread::Builder::new().name("pinshuo-main".into()).spawn(move || run_loop(rx, loop_tx, gateway, symbols, ui, voice)).expect("spawn main loop");
 
         let acc_tx = tx.clone();
         let acc_stopping = stopping.clone();

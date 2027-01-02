@@ -3,7 +3,7 @@
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
-use pinshuo_tsf_ipc::{FromProxy, RenderState, ToProxy, MAX_FRAME_PAYLOAD, PROTOCOL_VERSION};
+use pinshuo_tsf_ipc::{FromProxy, RenderState, ToProxy, FEATURE_VOICE, MAX_FRAME_PAYLOAD, PROTOCOL_VERSION};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
@@ -26,6 +26,7 @@ const PUSH_READ_TIMEOUT_MS: u32 = 500;
 pub enum Effect {
     Render(RenderState),
     Commit(String),
+    Voice { active: bool, preedit: String },
 }
 
 #[derive(Default)]
@@ -238,11 +239,14 @@ pub struct ProxyClient {
     last_launch: Option<Instant>,
     retry_after: Option<Instant>,
     instance: u64,
+    /// The connected proxy speaks the voice messages.
+    voice: bool,
+    voice_key_name: String,
 }
 
 impl ProxyClient {
     pub fn new(instance: u64) -> Self {
-        ProxyClient { io: None, last_launch: None, retry_after: None, instance }
+        ProxyClient { io: None, last_launch: None, retry_after: None, instance, voice: false, voice_key_name: String::new() }
     }
 
     /// Already connected. Notifications such as focus loss and reset are only sent while connected: if not connected, this application has not used Pinshuo yet, so the proxy must not be started for it.
@@ -309,12 +313,12 @@ impl ProxyClient {
             }
         }
         let Some(io) = io else { return self.fail() };
-        let hello = ToProxy::Hello { version: PROTOCOL_VERSION, instance: self.instance, pid: unsafe { GetCurrentProcessId() } }.encode();
+        let hello = ToProxy::Hello { version: PROTOCOL_VERSION, instance: self.instance, pid: unsafe { GetCurrentProcessId() }, features: FEATURE_VOICE }.encode();
         if !io.write(&hello, 2000) {
             return self.fail();
         }
         match io.read_frame(REPLY_TIMEOUT_MS).ok().and_then(|p| FromProxy::decode(&p)) {
-            Some(FromProxy::HelloAck { version, .. }) if version == PROTOCOL_VERSION => {}
+            Some(FromProxy::HelloAck { version, features, .. }) if version == PROTOCOL_VERSION => self.voice = features & FEATURE_VOICE != 0,
             _ => return self.fail(),
         }
         self.io = Some(io);
@@ -343,6 +347,8 @@ impl ProxyClient {
             match FromProxy::decode(&payload) {
                 Some(FromProxy::Render(s)) => reply.effects.push(Effect::Render(s)),
                 Some(FromProxy::Commit(t)) => reply.effects.push(Effect::Commit(t)),
+                Some(FromProxy::Voice { active, preedit, .. }) => reply.effects.push(Effect::Voice { active, preedit }),
+                Some(FromProxy::VoiceKeyName(name)) => self.voice_key_name = name,
                 Some(FromProxy::KeyReply { eaten }) => {
                     reply.eaten = eaten;
                     return Some(reply);
@@ -377,6 +383,8 @@ impl ProxyClient {
             match FromProxy::decode(&payload) {
                 Some(FromProxy::Render(s)) => effects.push(Effect::Render(s)),
                 Some(FromProxy::Commit(t)) => effects.push(Effect::Commit(t)),
+                Some(FromProxy::Voice { active, preedit, .. }) => effects.push(Effect::Voice { active, preedit }),
+                Some(FromProxy::VoiceKeyName(name)) => self.voice_key_name = name,
                 _ => {
                     self.close();
                     break;
@@ -411,6 +419,33 @@ impl ProxyClient {
         if !io.write(&ToProxy::Caret { x, y, w, h }.encode(), 200) {
             self.close();
         }
+    }
+
+    /// The configured voice key (`voice-key`), as the proxy last reported it; empty means right Alt.
+    pub fn voice_key_name(&self) -> &str {
+        &self.voice_key_name
+    }
+
+    /// The voice key went down or up, or the hold was cancelled. Notifications: no reply is awaited, so a slow Gateway never stalls the application.
+    /// Returns whether it was sent (a press connects to the proxy, starting it if needed).
+    fn notify_voice(&mut self, msg: &ToProxy, connect: bool) -> bool {
+        if (connect && !self.ensure_connected()) || !self.voice {
+            return false;
+        }
+        let Some(io) = self.io.as_ref() else { return false };
+        if !io.write(&msg.encode(), 200) {
+            self.close();
+            return false;
+        }
+        true
+    }
+
+    pub fn voice_key(&mut self, down: bool, sensitive: bool) -> bool {
+        self.notify_voice(&ToProxy::VoiceKey { down, sensitive }, down)
+    }
+
+    pub fn voice_cancel(&mut self) {
+        self.notify_voice(&ToProxy::VoiceCancel, false);
     }
 
     pub fn close(&mut self) {
