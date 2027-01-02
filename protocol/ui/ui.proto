@@ -397,6 +397,9 @@ message ForkMark {
   uint32 start = 1;
   uint32 len = 2;
   bool by_hand = 3; // the person picked the reading here; false means it was left as it was offered
+  // How the fork was offered (decision 0095), as bits: 1 measured, 2 not the suggested reading, 4 the rule holds (chained in advance unless 16),
+  // 8 not the reading first offered, 16 trial card. 0 from a sender that does not measure.
+  uint32 flags = 4;
 }
 
 // Whether the choice card shows forks (decision 0088). While it does, the frontend sends arrow keys as `VoiceChoice.fork_key`; otherwise they move the highlight.

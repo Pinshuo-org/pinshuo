@@ -17,6 +17,8 @@
 //!   An engine's attempts are `lanes + no_speech + failed + timeout + blank`: a lane is either in a decision (it gave text) or in a miss (it did not), never both.
 //! - **Undo** (decision 0064 step 9): a voice text whose first key afterwards was Backspace is exported as an `undone_by_backspace` correction. Such a decision is counted in `undone` (and in `undone` of the engines that
 //!   produced the chosen text) and in nothing else here. The undo rate is `undone / (decisions + undone)`, and for an engine `undone / (chosen + undone)`. Only the first key after the commit counts, so it is a floor.
+//! - **Offers** (decision 0095): for cards confirmed from the fork view, how often the final reading differs from the suggested one and from the one first offered, with
+//!   trial cards apart from the usual ones. A card left to Enter or the countdown without touching the fork view says nothing and is not in it.
 //! - **Timing** (decision 0054): how long the key was held and the wait after release, over the decisions and misses that say (a zero means "not said" and is left out), and for each engine
 //!   how long after release its text arrived (`answered`). They are summarised as a count, the median and the 90th percentile (nearest rank). `timeout` is an engine that did not answer
 //!   before the Gateway's time limit; before decision 0054 these were counted as `failed`, and old events still are.
@@ -107,6 +109,54 @@ pub struct EngineReport {
     pub undone: u64,
 }
 
+/// What people did with what the fork view offered (decision 0095), over the decisions whose card was confirmed from the fork view.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct OfferTally {
+    /// Decisions, not undone.
+    pub decisions: u64,
+    /// Decisions undone by Backspace.
+    pub undone: u64,
+    /// Forks of the decisions not undone.
+    pub forks: u64,
+    /// Forks that ended on another reading than the suggested one.
+    pub off_suggestion: u64,
+    /// Forks that ended on another reading than the one first offered.
+    pub changed: u64,
+    /// Forks the chaining rule holds for.
+    pub qualified: u64,
+    /// Of those, the ones changed.
+    pub qualified_changed: u64,
+    /// Time the card took.
+    pub deliberation: Spread,
+}
+
+/// `usual` cards against `trial` ones (nothing chained in advance, readings in reverse order): the difference between the two
+/// `qualified_changed / qualified` rates is how much the offer sways the pick.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct OfferReport {
+    pub usual: OfferTally,
+    pub trial: OfferTally,
+}
+
+/// Counts one measured decision; returns whether it was a trial card, or `None` when it was not measured.
+fn note_offer(report: &mut OfferReport, offers: &[u32], undone: bool) -> Option<bool> {
+    let trial = offers.first()? & 16 != 0;
+    let tally = if trial { &mut report.trial } else { &mut report.usual };
+    if undone {
+        tally.undone += 1;
+        return Some(trial);
+    }
+    tally.decisions += 1;
+    for flags in offers {
+        tally.forks += 1;
+        tally.off_suggestion += u64::from(flags & 2 != 0);
+        tally.changed += u64::from(flags & 8 != 0);
+        tally.qualified += u64::from(flags & 4 != 0);
+        tally.qualified_changed += u64::from(flags & 12 == 12);
+    }
+    Some(trial)
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
 pub struct SpeechReport {
     pub from: String,
@@ -140,6 +190,7 @@ pub struct SpeechReport {
     /// The wait from release until the Gateway could go on: every engine finished, or the person gave up (decision 0054).
     pub wait: Spread,
     pub engines: BTreeMap<String, EngineReport>,
+    pub offers: OfferReport,
 }
 
 /// Text key for comparing lanes: letters and digits only, lower-cased.
@@ -187,6 +238,7 @@ pub fn speech_report(
     let (mut holds, mut waits) = (Vec::new(), Vec::new());
     let mut answered: BTreeMap<String, Vec<u32>> = BTreeMap::new();
     let mut by_hold: BTreeMap<String, [Vec<u32>; HOLDS.len()]> = BTreeMap::new();
+    let mut took: [Vec<u32>; 2] = Default::default();
     let mut note = |timing: &Timing| {
         holds.push(timing.hold_ms);
         waits.push(timing.wait_ms);
@@ -196,7 +248,8 @@ pub fn speech_report(
             continue;
         }
         if d.undone {
-            if let Kind::Speech { engines, .. } = &d.kind {
+            if let Kind::Speech { engines, offers, .. } = &d.kind {
+                note_offer(&mut r.offers, offers, true);
                 r.undone += 1;
                 for engine in engines {
                     r.engines.entry(engine.clone()).or_default().undone += 1;
@@ -209,12 +262,16 @@ pub fn speech_report(
             engines,
             lanes,
             timing,
-            ..
+            offers,
+            deliberation_ms,
         } = &d.kind
         else {
             continue;
         };
         r.decisions += 1;
+        if let Some(trial) = note_offer(&mut r.offers, offers, false) {
+            took[usize::from(trial)].push(*deliberation_ms);
+        }
         for engine in engines {
             r.engines.entry(engine.clone()).or_default().chosen += 1;
         }
@@ -258,6 +315,9 @@ pub fn speech_report(
     }
     r.hold = Spread::of(holds);
     r.wait = Spread::of(waits);
+    let [usual, trial] = took;
+    r.offers.usual.deliberation = Spread::of(usual);
+    r.offers.trial.deliberation = Spread::of(trial);
     for (engine, values) in answered {
         r.engines.entry(engine).or_default().answered = Spread::of(values);
     }
@@ -348,6 +408,7 @@ mod tests {
             kind: Kind::Speech {
                 selection,
                 engines: chosen.iter().map(|s| s.to_string()).collect(),
+                offers: Vec::new(),
                 deliberation_ms: 0,
                 timing: Default::default(),
                 lanes: lanes
@@ -543,6 +604,7 @@ mod tests {
             kind: Kind::Speech {
                 selection: Selection::AutoAgreed,
                 engines: vec![],
+                offers: Vec::new(),
                 deliberation_ms: 0,
                 timing: Timing { hold_ms, wait_ms },
                 lanes: lanes
@@ -723,5 +785,22 @@ mod tests {
         ]);
         assert_eq!((r.decisions, r.comparable), (2, 0));
         assert_eq!(r.engines["a"].lanes, 1);
+    }
+
+    #[test]
+    fn offers_are_tallied_apart_for_trial_cards() {
+        let with = |seq, offers: &[u32], deliberation| {
+            let Row::Decision(mut d) = speech(seq, Selection::HumanConfirm, &["a"], &[("a", "x"), ("b", "y")]) else { unreachable!() };
+            if let Kind::Speech { offers: o, deliberation_ms, .. } = &mut d.kind {
+                *o = offers.to_vec();
+                *deliberation_ms = deliberation;
+            }
+            Row::Decision(d)
+        };
+        let r = report([with(1, &[5, 15], 900), with(2, &[21, 29], 1500), with(3, &[], 100)]).offers;
+        assert_eq!((r.usual.decisions, r.usual.forks, r.usual.off_suggestion, r.usual.changed), (1, 2, 1, 1));
+        assert_eq!((r.usual.qualified, r.usual.qualified_changed), (2, 1));
+        assert_eq!((r.trial.decisions, r.trial.qualified, r.trial.qualified_changed), (1, 2, 1));
+        assert_eq!((r.usual.deliberation.p50_ms, r.trial.deliberation.p50_ms), (900, 1500));
     }
 }

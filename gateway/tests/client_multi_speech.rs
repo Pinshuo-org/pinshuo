@@ -2914,7 +2914,7 @@ mod export_rpc {
                 engine_id: String::new(),
                 text: choice.items[0].text.clone(),
                 translate: None,
-                forks: vec![pb::ForkMark { start: 9, len: 1, by_hand: true }],
+                forks: vec![pb::ForkMark { start: 9, len: 1, by_hand: true, flags: 1 }],
             })
             .await
             .expect("confirm should be answered");

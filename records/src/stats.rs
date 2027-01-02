@@ -273,6 +273,7 @@ mod tests {
             kind: Kind::Speech {
                 selection,
                 engines: vec!["a".into(), "b".into()],
+                offers: Vec::new(),
                 deliberation_ms: ms,
                 lanes: vec![],
                 timing: Default::default(),

@@ -51,6 +51,8 @@ pub enum Kind {
         lanes: Vec<Lane>,
         /// How long the key was held and how long the wait after release was (decision 0054); zero when the event does not say.
         timing: Timing,
+        /// How each fork of the card was offered and left (decision 0095), as the `flags` of the event's `forks`; only the measured ones.
+        offers: Vec<u32>,
     },
 }
 
@@ -226,6 +228,17 @@ fn text_and_chars(value: &Value, key: &str) -> (String, u32) {
     (text, chars)
 }
 
+/// The `flags` of the measured forks (bit 1 set); empty for older events and for cards confirmed without the fork view.
+fn offers_of(value: &Value) -> Vec<u32> {
+    let forks = value.get("forks").and_then(Value::as_array);
+    forks
+        .into_iter()
+        .flatten()
+        .map(|fork| count_of(fork, "flags"))
+        .filter(|flags| flags & 1 != 0)
+        .collect()
+}
+
 /// Parses one line. A line that cannot be understood (unknown type, missing field) returns `None`: the records center does not stop because of one bad line.
 pub fn parse_row(value: &Value) -> Option<Row> {
     let kind = value.get("type")?.as_str()?;
@@ -261,6 +274,7 @@ pub fn parse_row(value: &Value) -> Option<Row> {
                     deliberation_ms: count_of(value, "deliberation_ms"),
                     lanes: lanes_of(value),
                     timing: timing_of(value),
+                    offers: offers_of(value),
                 }
             };
             let (text, chars) = text_and_chars(value, "text");

@@ -46,7 +46,7 @@ static PICK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 fn fork_marks(marks: &str) -> Vec<ForkMark> {
     marks.split(';').filter_map(|mark| {
         let mut parts = mark.split(',').map(str::parse::<u32>);
-        Some(ForkMark { start: parts.next()?.ok()?, len: parts.next()?.ok()?, by_hand: parts.next()?.ok()? == 1 })
+        Some(ForkMark { start: parts.next()?.ok()?, len: parts.next()?.ok()?, by_hand: parts.next()?.ok()? == 1, flags: parts.next()?.ok()? })
     }).collect()
 }
 

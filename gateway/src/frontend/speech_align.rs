@@ -176,6 +176,13 @@ pub(crate) struct Alignment {
 }
 
 impl Alignment {
+    /// What lane `lane` wrote in `slot`, as it wrote it.
+    pub(crate) fn spelled(&self, slot: &Slot, lane: usize) -> String {
+        let (start, end) = slot.ranges[lane];
+        let raw = &self.raws[lane];
+        raw[start.min(raw.len())..end.clamp(start.min(raw.len()), raw.len())].iter().collect()
+    }
+
     /// Slots that still need a person, sorted by entropy, high to low.
     pub fn open_slots(&self) -> Vec<&Slot> {
         let mut open: Vec<&Slot> = self.slots.iter().filter(|slot| !slot.confident()).collect();

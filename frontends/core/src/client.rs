@@ -452,7 +452,7 @@ impl Client {
             engine_id: String::new(),
             text,
             translate,
-            forks: forks.into_iter().map(|mark| pb::ForkMark { start: mark.start, len: mark.len, by_hand: mark.by_hand }).collect(),
+            forks: forks.into_iter().map(|mark| pb::ForkMark { start: mark.start, len: mark.len, by_hand: mark.by_hand, flags: mark.flags }).collect(),
         })
     }
 

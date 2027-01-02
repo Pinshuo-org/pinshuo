@@ -170,7 +170,7 @@ fn fork_marks(request: &pb::SpeechChooseRequest) -> Vec<ForkMark> {
     if !fits {
         return Vec::new();
     }
-    request.forks.iter().map(|mark| ForkMark { start: mark.start, len: mark.len, by_hand: mark.by_hand }).collect()
+    request.forks.iter().map(|mark| ForkMark { start: mark.start, len: mark.len, by_hand: mark.by_hand, flags: mark.flags }).collect()
 }
 
 /// Keeps the audio of a confirmed utterance for its own, longer time (decision 0091), off the session lock.

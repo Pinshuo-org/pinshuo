@@ -51,7 +51,7 @@ Item {
     readonly property var options: (interactive && choice && choice.options) || []
     property var set: []
     readonly property bool allSet: {
-        if (!chained || options.length === 0) return false
+        if (!ready || options.length === 0) return false
         for (var i = 0; i < options.length; ++i) if (set[i] !== true && set[i] !== false) return false
         return true
     }
@@ -66,7 +66,7 @@ Item {
     // Where the first button and the columns after it stand on the track
     readonly property real commitX: pad + cols.width + linkW
     function optionX(i) { return commitX + commitNode.width + linkW + i * (optionW + optionGap) }
-    readonly property real optionsW: chained && options.length ? linkW + options.length * (optionW + optionGap) - optionGap + linkW + commitNode.width : 0
+    readonly property real optionsW: ready && options.length ? linkW + options.length * (optionW + optionGap) - optionGap + linkW + commitNode.width : 0
     function choose(i, on) {
         if (set[i] === on) return false
         var s = set.slice(); s[i] = on; set = s
@@ -85,10 +85,38 @@ Item {
         return true
     }
     function commitDefaults() { forget(-1); view.committed(view.sentence) }
-    // Every column is chained: the chain gets its end button
+    // The chain has its end button from the start: no column has to be visited first
+    readonly property bool ready: interactive && !stray && columns.length > 0
+
+    // Columns chained in advance (decision 0095): the reading committed by default holds this share of the weight behind every fork of
+    // the column. Only that reading is chained, so the sentence shown is still the one Enter and the countdown commit. Nothing is chained
+    // once another row is highlighted or a sentence comes back, and on a trial card.
+    readonly property real sureShare: 0.8
+    // Every `trialEvery`-th card, by a hash of its readings, is a trial: nothing chained in advance and the readings in reverse order, to
+    // measure how much the offer sways the pick (0: never)
+    property int trialEvery: 10
+    property bool trial: false
+    // Whether the rule holds for each column, and the columns it actually chains
+    readonly property var qualified: {
+        var auto = choice ? choice.autoIndex : -1, no = {}
+        var own = forks.map(function (f) {
+            var at = auto >= 0 && auto < f.of.length ? f.of[auto] : -1, total = 0
+            for (var i = 0; i < f.r.length; ++i) total += weightOf(f.r[i])
+            return !!f.r[at] && total > 0 && weightOf(f.r[at]) >= sureShare * total - 1e-9
+        })
+        for (var i = 0; i < forks.length; ++i) if (!own[i]) no[forks[i].link] = true
+        return forks.map(function (f) { return !no[f.link] })
+    }
+    readonly property var sure: {
+        var on = interactive && !trial && !!choice && choice.highlight === choice.autoIndex && !choice.picks
+        return qualified.map(function (q) { return on && q })
+    }
+    // Whether fork `f` is on the chain
+    function linked(f) { return touched[f] === true || sure[f] === true }
+    // Every column is chained: the chain reaches its end button
     readonly property bool chained: {
-        if (!interactive || stray || columns.length === 0) return false
-        for (var i = 0; i < columns.length; ++i) if (touched[columns[i]] !== true) return false
+        if (!ready) return false
+        for (var i = 0; i < columns.length; ++i) if (!linked(columns[i])) return false
         return true
     }
     readonly property real linkW: 24          // Length of the last stroke, from the last column to the button
@@ -127,7 +155,7 @@ Item {
             var it = cellRep.itemAt(c)
             if (it && x >= pad + it.x - half && x < pad + it.x + it.width + half) return { x: pad + it.x - half - camX, width: it.width + half * 2, link: it.fork ? it.fork.link : -1 }
         }
-        for (var o = 0; chained && o < options.length; ++o) {
+        for (var o = 0; ready && o < options.length; ++o) {
             var left = optionX(o) - optionGap / 2
             if (x >= left && x < left + optionW + optionGap) return { x: left - camX, width: optionW + optionGap, link: -1 }
         }
@@ -155,7 +183,7 @@ Item {
             var r = p[i].r[drawn[f] < p[i].r.length ? drawn[f] : 0].t
             var lit = p[i].link === hoverLink || p[i].link === laneLink || p[i].link === cursorLink
             var changes = previewing && recommendedPicks[f] !== picks[f]     // What the recommended route would alter
-            out += '<span style="color:' + (landing[f] ? "transparent" : lit || changes ? ink : touched[f] ? good : warn) + (changes ? ';background-color:' + good : lit ? ';background-color:' + warn : '') + '"><u>' + esc(r || "·") + '</u></span>'
+            out += '<span style="color:' + (landing[f] ? "transparent" : lit || changes ? ink : linked(f) ? good : warn) + (changes ? ';background-color:' + good : lit ? ';background-color:' + warn : '') + '"><u>' + esc(r || "·") + '</u></span>'
             var mark = numberOf(p[i].link)
             if (mark) out += '<sup style="color:' + mute + '">' + mark + '</sup>'
             ++f
@@ -164,7 +192,12 @@ Item {
     }
     readonly property int maxReadings: { var n = minReadings; for (var i = 0; i < forks.length; ++i) n = Math.max(n, Math.min(maxShown, forks[i].r.length)); return n }
     // The place in the column of the picked reading: one past the shown ones takes the last place
-    function placeOf(f, i) { return Math.min(i, maxShown - 1) }
+    function placeOf(f, i) { return Math.min(flipped(f, i), maxShown - 1) }
+    // On a trial card the readings stand in reverse order; the same call turns a place back into a reading
+    function flipped(f, i) {
+        var n = forks[f] ? forks[f].r.length : 0
+        return trial && n <= maxShown && i < n ? n - 1 - i : i
+    }
     readonly property int above: Math.floor(maxReadings / 2)
     readonly property int below: Math.floor((maxReadings - 1) / 2)
     readonly property real nodeH: Math.round(textPx * 1.4) + 14
@@ -189,20 +222,25 @@ Item {
     // The recommended route: at every fork the reading with the most behind it (`w`, decision 0092: engines weighted by how often they were
     // picked, and the voiceprint vote). A tie goes to the one committed by default, else the first listed.
     // Forks picked by hand keep their reading.
-    readonly property var recommendedPicks: {
+    readonly property var recommendedPicks: forks.map(function (f, n) { return handPicked[n] === true ? picks[n] : suggestedAt(f) })
+    function weightOf(r) { return r.w !== undefined ? r.w : r.names.length }
+    function suggestedAt(f) {
         var auto = choice ? choice.autoIndex : -1
-        return forks.map(function (f, n) {
-            if (handPicked[n] === true) return picks[n]
-            var best = auto >= 0 && auto < f.of.length ? f.of[auto] : 0
-            var weigh = function (r) { return r.w !== undefined ? r.w : r.names.length }
-            for (var i = 0; i < f.r.length; ++i) if (weigh(f.r[i]) > weigh(f.r[best]) + 1e-9) best = i
-            return best
-        })
+        var best = auto >= 0 && auto < f.of.length ? f.of[auto] : 0
+        for (var i = 0; i < f.r.length; ++i) if (weightOf(f.r[i]) > weightOf(f.r[best]) + 1e-9) best = i
+        return best
     }
     readonly property string recommended: sentenceOf(recommendedPicks)
     // The sentence with reading `at[n]` taken at the n-th fork
     function sentenceOf(at) { return walk(at).text }
-    // Decision 0091: "start,length,byHand;…" for every fork of that sentence, counted in Unicode characters
+    // Decision 0091: "start,length,byHand,flags;…" for every fork of that sentence, counted in Unicode characters. `flags` (decision 0095):
+    // 1 measured, 2 not the suggested reading, 4 the rule holds (chained in advance unless 16), 8 not the reading first offered, 16 trial card
+    function flagsOf(n, i) {
+        var f = forks[n], auto = choice ? choice.autoIndex : -1
+        if (!interactive || !f) return 0
+        var offered = auto >= 0 && auto < f.of.length ? f.of[auto] : 0
+        return 1 + (i !== suggestedAt(f) ? 2 : 0) + (qualified[n] === true ? 4 : 0) + (i !== offered ? 8 : 0) + (trial ? 16 : 0)
+    }
     function marksOf(at) { return stray ? "" : walk(at).marks.join(";") }
     function walk(at) {
         var p = (choice && choice.forks) || [], out = "", f = 0, marks = []
@@ -211,7 +249,7 @@ Item {
             if (fork) next = next.r[at[f] < next.r.length ? at[f] : 0].t
             // Two English words must not run together when a reading is put where the base text had nothing.
             if (/[A-Za-z0-9]$/.test(out) && /^[A-Za-z0-9]/.test(next)) out += " "
-            if (fork) { marks.push(Array.from(out).length + "," + Array.from(next).length + "," + (handPicked[f] === true ? 1 : 0)); ++f }
+            if (fork) { marks.push(Array.from(out).length + "," + Array.from(next).length + "," + (handPicked[f] === true ? 1 : 0) + "," + flagsOf(f, at[f] || 0)); ++f }
             out += next
         }
         return { text: out, marks: marks }
@@ -287,7 +325,7 @@ Item {
     onCamXChanged: chain.requestPaint()
     onChainedChanged: {
         chain.requestPaint()
-        if (chained && !area.sweeping) Qt.callLater(function () { view.moveCam(view.maxCam, true) })
+        if (chained && picked && !area.sweeping) Qt.callLater(function () { view.moveCam(view.maxCam, true) })
     }
 
     function forksOf(c) {
@@ -318,6 +356,9 @@ Item {
             for (var m = 0; m < now.length; ++m) if (hl >= 0 && hl < now[m].of.length && now[m].of[hl] !== picks[m]) moved.push(m)
         if (key !== seenForks) landing = ({})
         seenForks = key; seenHighlight = hl
+        var hash = 0
+        for (var q = 0; q < key.length; ++q) hash = (hash * 31 + key.charCodeAt(q)) % 1000003
+        trial = interactive && trialEvery > 0 && now.length > 0 && hash % trialEvery === 0
         held = false
         picked = false
         set = []
@@ -487,7 +528,7 @@ Item {
 
     // The switch at (x, y): { index, on }, or null
     function optionAt(x, y, offscreen) {
-        if (!chained || (!offscreen && (x < 0 || x > width))) return null
+        if (!ready || (!offscreen && (x < 0 || x > width))) return null
         for (var i = 0; i < options.length; ++i) {
             var left = optionX(i) - camX
             if (x < left || x > left + optionW) continue
@@ -533,7 +574,7 @@ Item {
                 readonly property int f: index >= 0 && index < view.columns.length ? view.columns[index] : -1
                 readonly property var fork: f >= 0 && f < view.forks.length ? view.forks[f] : null
                 // The reading standing in the i-th place; a pick past the shown ones takes the last place
-                function readingAt(i) { return i === view.maxShown - 1 && view.picks[f] >= view.maxShown ? view.picks[f] : i }
+                function readingAt(i) { return i === view.maxShown - 1 && view.picks[f] >= view.maxShown ? view.picks[f] : view.flipped(f, i) }
                 readonly property real selY: view.yOf(view.placeOf(f, view.picks[f] || 0))
                 property real slideY: selY
                 Behavior on slideY { enabled: cell.settled; NumberAnimation { duration: view.dur(240); easing.type: Easing.OutBack; easing.overshoot: 1.2 } }
@@ -593,7 +634,7 @@ Item {
                         readonly property var reading: shown && readingIndex < cell.fork.r.length ? cell.fork.r[readingIndex] : ({ t: "", names: [], colors: [] })
                         readonly property string word: reading ? reading.t : ""
                         readonly property bool on: shown && !view.stray && view.picks[cell.f] === readingIndex
-                        readonly property bool taken: on && view.touched[cell.f] === true
+                        readonly property bool taken: on && view.linked(cell.f)
                         x: 0
                         y: view.yOf(index)
                         opacity: shown ? 1 : 0
@@ -660,7 +701,7 @@ Item {
                     width: cell.width; height: view.nodeH; radius: 10
                     color: "transparent"
                     border.width: 1.5
-                    border.color: view.touched[cell.f] === true ? view.good : view.paper
+                    border.color: view.linked(cell.f) ? view.good : view.paper
                     Behavior on border.color { ColorAnimation { duration: view.dur(160) } }
                 }
             }
@@ -695,7 +736,7 @@ Item {
             var prev = null, last = 0
             for (var i = 0; i < cellRep.count; ++i) {
                 var cell = cellRep.itemAt(i)
-                if (!cell || view.touched[cell.f] !== true) continue
+                if (!cell || !view.linked(cell.f)) continue
                 var left = view.pad + cell.x
                 var here = { x0: left, x1: left + cell.width, y: cell.slideY + view.nodeH / 2 }
                 last = here.x0
@@ -708,6 +749,7 @@ Item {
                 }
                 prev = here
             }
+            if (view.ready && !view.chained) commitNode.y = view.yOf(0)
             if (view.chained && prev) {
                 // With switches behind it the button stands on the default row, so a straight sweep through them keeps every default
                 var by = view.options.length ? view.yOf(0) + view.nodeH / 2 : prev.y
@@ -750,20 +792,20 @@ Item {
         height: view.nodeH
         radius: 10
         color: area.overFirst ? Qt.lighter(view.good, 1.15) : view.good
-        opacity: view.chained ? 1 : 0
+        opacity: view.ready ? 1 : 0
         visible: opacity > 0.01
-        scale: !view.chained ? 0.7 : area.arming && area.overFirst ? 0.95 : 1
+        scale: !view.ready ? 0.7 : area.arming && area.overFirst ? 0.95 : 1
         Behavior on opacity { NumberAnimation { duration: view.dur(200) } }
         Behavior on scale { NumberAnimation { duration: view.dur(260); easing.type: Easing.OutBack } }
         Accessible.role: Accessible.Button
         Accessible.name: "上屏"
-        Accessible.ignored: !view.chained
-        Accessible.onPressAction: if (view.chained) view.commitDefaults()
+        Accessible.ignored: !view.ready
+        Accessible.onPressAction: if (view.ready) view.commitDefaults()
         Text { id: commitText; anchors.centerIn: parent; text: "上屏"; color: view.ink; font.family: view.family; font.pixelSize: Math.round(view.textPx * 0.75); font.weight: Font.Bold }
     }
 
     Repeater {   // The switches after the first button
-        model: view.chained ? view.options.length : 0
+        model: view.ready ? view.options.length : 0
         delegate: Item {
             id: column
             required property int index

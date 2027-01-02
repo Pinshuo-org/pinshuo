@@ -259,6 +259,7 @@ mod tests {
             kind: Kind::Speech {
                 selection: Selection::AutoAgreed,
                 engines: vec!["azure".into()],
+                offers: Vec::new(),
                 deliberation_ms: 0,
                 lanes: vec![],
                 timing: Default::default(),

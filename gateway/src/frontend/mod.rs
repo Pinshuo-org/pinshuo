@@ -32,6 +32,7 @@ mod session;
 mod speech;
 mod speech_align;
 mod speech_corpus;
+mod speech_fill;
 mod speech_history;
 mod speech_merge;
 mod speech_multi;

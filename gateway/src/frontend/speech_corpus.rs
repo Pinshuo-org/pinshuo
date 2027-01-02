@@ -22,6 +22,7 @@ use pinshuo_proto::client as pb;
 use serde_json::{json, Value};
 
 use super::speech_align::{self, LaneText};
+use super::speech_fill;
 use super::speech_history;
 use super::speech_merge::{self, normalize, Item};
 
@@ -202,6 +203,8 @@ pub struct EvalReport {
     wait_baseline: f64,
     wait_new: f64,
     align_micros: Vec<u128>,
+    /// Filling forks in, in shadow (decision 0095).
+    fill: String,
 }
 
 impl fmt::Display for EvalReport {
@@ -226,13 +229,13 @@ impl fmt::Display for EvalReport {
             let at = |q: f64| sorted[((sorted.len() - 1) as f64 * q).round() as usize];
             writeln!(f, "alignment time (us): median {}, p95 {}, max {}", at(0.5), at(0.95), sorted[sorted.len() - 1])?;
         }
-        Ok(())
+        f.write_str(&self.fill)
     }
 }
 
 /// Replays all samples. Engine weights use leave-one-out: each sample's weight looks only at the picks in the other samples, and does not peek at its own answer.
 pub(crate) fn evaluate(samples: &[Sample], skipped: usize) -> EvalReport {
-    let mut report = EvalReport { samples: samples.len(), skipped, ..EvalReport::default() };
+    let mut report = EvalReport { samples: samples.len(), skipped, fill: speech_fill::report(samples), ..EvalReport::default() };
     // Each engine's (places, points), for leave-one-out, scored as the choice record scores a card.
     let mut totals: Vec<(String, u32, u32)> = Vec::new();
     let tally = |sample: &Sample| -> Vec<speech_history::EngineScore> {

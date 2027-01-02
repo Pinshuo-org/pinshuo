@@ -104,7 +104,7 @@ pub fn event_to_json(boot_id: &str, event: &DecisionEvent) -> Value {
                 object.insert("voiceprint_forks".into(), forks.into());
             }
             if !s.forks.is_empty() {
-                let forks: Vec<Value> = s.forks.iter().map(|f| json!({"start": f.start, "len": f.len, "by_hand": f.by_hand})).collect();
+                let forks: Vec<Value> = s.forks.iter().map(|f| json!({"start": f.start, "len": f.len, "by_hand": f.by_hand, "flags": f.flags})).collect();
                 object.insert("forks".into(), forks.into());
             }
             object.insert(
@@ -217,7 +217,7 @@ mod tests {
                 hold_ms: 2100,
                 wait_ms: 640,
                 utterance_id: "20261219T114900Z-0a1b2c3d".into(),
-                forks: vec![ForkMark { start: 1, len: 2, by_hand: true }],
+                forks: vec![ForkMark { start: 1, len: 2, by_hand: true, flags: 9 }],
                 voiceprint_ms: 120,
                 voiceprint_timeout: false,
                 voiceprint_forks: vec![VoiceFork {
@@ -228,7 +228,7 @@ mod tests {
         let line = event_to_json("b", &event);
         assert_eq!((line["hold_ms"].as_u64(), line["wait_ms"].as_u64()), (Some(2100), Some(640)));
         assert_eq!(line["utterance_id"].as_str(), Some("20261219T114900Z-0a1b2c3d"));
-        assert_eq!(line["forks"], json!([{"start": 1, "len": 2, "by_hand": true}]));
+        assert_eq!(line["forks"], json!([{"start": 1, "len": 2, "by_hand": true, "flags": 9}]));
         assert_eq!(line["voiceprint_ms"], json!(120));
         assert_eq!(line["voiceprint_forks"], json!([[{"engine_id": "a", "start": 1, "len": 2, "remembered": 3, "similarity": 0.5}]]));
         // Without retained audio the key is absent, not an empty string.

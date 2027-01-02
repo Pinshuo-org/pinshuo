@@ -520,6 +520,7 @@ mod tests {
             kind: Kind::Speech {
                 selection: Selection::AutoAgreed,
                 engines: vec![],
+                offers: Vec::new(),
                 deliberation_ms: 0,
                 lanes: vec![],
                 timing: Default::default(),
@@ -572,6 +573,7 @@ mod tests {
             kind: Kind::Speech {
                 selection: Selection::AutoAgreed,
                 engines: vec![],
+                offers: Vec::new(),
                 deliberation_ms: 0,
                 lanes: vec![],
                 timing: Default::default(),

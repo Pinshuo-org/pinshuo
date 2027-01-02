@@ -203,6 +203,7 @@ mod tests {
             kind: Kind::Speech {
                 selection: crate::model::Selection::AutoAgreed,
                 engines: vec!["a".into()],
+                offers: Vec::new(),
                 deliberation_ms: 0,
                 lanes: vec![],
                 timing: Default::default(),

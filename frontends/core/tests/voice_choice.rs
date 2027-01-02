@@ -434,7 +434,7 @@ fn a_sentence_put_together_on_the_card_is_committed_by_enter() {
         "the helper gets the choice scene"
     );
     // Picking readings stops the countdown with a MOVE that keeps the highlight; Enter then confirms with the sentence.
-    let composed = ChoiceComposed { scene_seq: choice_seq, text: "你浩".to_string(), suffix: None, translate: None, forks: vec![ForkMark { start: 1, len: 1, by_hand: true }] };
+    let composed = ChoiceComposed { scene_seq: choice_seq, text: "你浩".to_string(), suffix: None, translate: None, forks: vec![ForkMark { start: 1, len: 1, by_hand: true, flags: 11 }] };
     assert!(ui.helper().push_message(HelperBody::ChoiceComposed(composed)), "a sentence put together on the choice scene");
     assert!(r.pump_until(|| choose_calls(&r).len() == 1), "composing stops the countdown once");
     assert!(r.voice.handle_choice_key(kind_of(0xff0d, false, false)));
@@ -442,7 +442,7 @@ fn a_sentence_put_together_on_the_card_is_committed_by_enter() {
     let calls = choose_calls(&r);
     assert_eq!((calls[0].action, calls[0].index, calls[0].text.as_str()), (pb::ChooseAction::Move as i32, 0, ""));
     assert_eq!((calls[1].action, calls[1].index, calls[1].text.as_str()), (pb::ChooseAction::Confirm as i32, 0, "你浩"));
-    assert_eq!(calls[1].forks, [pb::ForkMark { start: 1, len: 1, by_hand: true }], "where the forks stand goes with it");
+    assert_eq!(calls[1].forks, [pb::ForkMark { start: 1, len: 1, by_hand: true, flags: 11 }], "where the forks stand goes with it");
 }
 
 // Arrow keys move between items until the helper says the card shows forks; from then on they go to the forks, and the countdown stops.
