@@ -28,9 +28,13 @@ use tonic::transport::Server;
     after_help = "Exit codes: 0 normal exit; 1 run failed; 2 invalid argument or value (not started)."
 )]
 struct Cli {
-    /// Listen address: unix:/absolute/path, or tcp:127.0.0.1:port
+    /// Listen address: unix:/absolute/path, or tcp:ip:port (loopback only unless --listen-any-interface is set)
     #[arg(long, value_name = "ADDR")]
-    listen: ListenAddr,
+    listen: String,
+
+    /// Allow --listen to bind a non-loopback TCP address (e.g. a LAN IP); only use on a trusted network with firewall rules
+    #[arg(long)]
+    listen_any_interface: bool,
 
     /// Engine id, written into the capability declaration (e.g. sensevoice, azure, xunfei, qwen, funasr)
     #[arg(long, value_name = "ID")]
@@ -78,7 +82,11 @@ async fn shutdown_signal() {
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
-    if let Err(message) = cli.listen.check_available() {
+    let listen = match ListenAddr::parse_with(&cli.listen, cli.listen_any_interface) {
+        Ok(addr) => addr,
+        Err(message) => return usage(message),
+    };
+    if let Err(message) = listen.check_available() {
         return usage(message);
     }
     let mut config = Config::new(cli.engine_id.clone(), cli.socket.clone());
@@ -100,12 +108,12 @@ async fn main() -> ExitCode {
     };
     eprintln!(
         "pinshuo-backend-asr: listening on {} engine {} service {}",
-        cli.listen,
+        listen,
         cli.engine_id,
         cli.socket.display()
     );
     let router = Server::builder().add_service(EngineServiceServer::new(service));
-    let result = match &cli.listen {
+    let result = match &listen {
         ListenAddr::Tcp(addr) => match TcpListener::bind(addr).await {
             Ok(listener) => {
                 router

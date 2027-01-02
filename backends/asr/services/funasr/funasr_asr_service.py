@@ -12,7 +12,7 @@ Usage:
   funasr_asr_service.py listen [SECONDS]      record the microphone for a few seconds through the running service and print the result (default 5 seconds)
   funasr_asr_service.py transcribe FILE.wav   recognize one 16 kHz mono WAV directly, without the service, and print the result
 
-Environment variables: FUNASR_ASR_MODEL_DIR (model directory), FUNASR_ASR_THREADS (default 4), FUNASR_ASR_LANGUAGE (default empty, auto-detect),
+Environment variables: FUNASR_ASR_BACKEND (sherpa or mlx, default sherpa), FUNASR_ASR_MODEL_DIR (model directory), FUNASR_ASR_THREADS (default 4, sherpa only), FUNASR_ASR_LANGUAGE (default empty, auto-detect),
 FUNASR_ASR_DRAFT_INTERVAL (draft recognition interval in seconds, default 0 meaning no drafts), FUNASR_ASR_SOCKET, FUNASR_ASR_SOURCE (microphone device).
 """
 import json
@@ -21,8 +21,9 @@ import sys
 import time
 from pathlib import Path
 
-# When run on its own (python -I), this file's directory is not added to sys.path automatically; to reuse local_asr_service.py from the same directory, add it first
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# When run on its own (python -I), this file's directory is not added to sys.path automatically; to reuse local_asr_service.py from the same directory (container) or ../common (source tree), add both first
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [_HERE, os.path.join(_HERE, "..", "common")]
 
 import local_asr_service as base  # noqa: E402
 from local_asr_service import BYTES_PER_SECOND, SAMPLE_RATE, SpeechError  # noqa: E402
@@ -32,6 +33,14 @@ from local_asr_service import BYTES_PER_SECOND, SAMPLE_RATE, SpeechError  # noqa
 LONG_AUDIO_S = base.LONG_AUDIO_S
 MODEL_FILES = ("encoder_adaptor.int8.onnx", "llm.int8.onnx", "embedding.int8.onnx",
                "Qwen3-0.6B/tokenizer.json", "Qwen3-0.6B/vocab.json", "Qwen3-0.6B/merges.txt")
+MLX_MODEL_FILES = ("config.json", "model.safetensors", "tokenizer.json")
+
+
+def backend_kind():
+    kind = os.environ.get("FUNASR_ASR_BACKEND", "sherpa").strip().lower() or "sherpa"
+    if kind not in ("sherpa", "mlx"):
+        raise SpeechError("invalid_backend", f"FUNASR_ASR_BACKEND must be sherpa or mlx, got {kind!r}")
+    return kind
 
 
 def socket_path():
@@ -41,12 +50,14 @@ def socket_path():
     return Path(os.environ["XDG_RUNTIME_DIR"]) / "funasr-asr-service" / "api.sock"
 
 
-def model_dir():
+def model_dir(backend=None):
     override = os.environ.get("FUNASR_ASR_MODEL_DIR", "").strip()
     if override:
         return Path(override)
     data = os.environ.get("XDG_DATA_HOME", "").strip() or str(Path.home() / ".local" / "share")
-    return Path(data) / "funasr-asr-service" / "models" / "funasr-nano-int8"
+    kind = backend or os.environ.get("FUNASR_ASR_BACKEND", "sherpa").strip().lower() or "sherpa"
+    subdir = "funasr-nano-mlx-4bit" if kind == "mlx" else "funasr-nano-int8"
+    return Path(data) / "funasr-asr-service" / "models" / subdir
 
 
 def num_threads():
@@ -113,8 +124,65 @@ class FunAsrEngine:
         return base.join_pieces(self._chunk(samples[a:b]) for a, b in zip(edges, edges[1:]))
 
 
+def make_engine():
+    kind = backend_kind()
+    if kind == "mlx":
+        return FunAsrMlxEngine()
+    return FunAsrEngine()
+
+
+def prompt():
+    return os.environ.get("FUNASR_ASR_PROMPT", "").strip()
+
+
+class FunAsrMlxEngine:
+    """MLX (Apple Silicon Metal GPU) pipeline for Fun-ASR-Nano. Input is 16 kHz mono s16le bytes; output is text."""
+
+    def __init__(self, directory=None, lang=_FROM_ENV, initial_prompt=_FROM_ENV):
+        self.directory = Path(directory) if directory else model_dir("mlx")
+        self.language = language() if lang is _FROM_ENV else lang
+        self.prompt = prompt() if initial_prompt is _FROM_ENV else initial_prompt
+        self.model = None
+
+    def missing_files(self):
+        return [name for name in MLX_MODEL_FILES if not (self.directory / name).is_file()]
+
+    def load(self):
+        missing = self.missing_files()
+        if missing:
+            raise SpeechError("model_missing", f"{self.directory} lacks {', '.join(missing)}")
+        try:
+            from mlx_audio.stt.models.funasr import Model
+        except ImportError as error:
+            raise SpeechError("mlx_missing", str(error)) from None
+        self.model = Model.from_pretrained(str(self.directory))
+        # Work around mlx-audio adding fragmented pieces of "<|endofspeech|>" / "</s>" (e.g. "<" and "</") as EOS tokens.
+        tok = getattr(self.model, "_tokenizer", None)
+        if tok is not None:
+            added = tok.get_added_vocab()
+            safe_eos = {added[t] for t in ("<|endoftext|>", "<|im_end|>") if t in added}
+            if safe_eos:
+                self.model._eos_token_ids = safe_eos
+        self.transcribe(b"\0\0" * SAMPLE_RATE)  # warm up once so the first sentence is not slow
+
+    def _chunk(self, samples):
+        kwargs = {"language": self.language or "auto"}
+        if self.prompt:
+            kwargs["initial_prompt"] = self.prompt
+        res = self.model.generate(samples, **kwargs)
+        return (res.text or "").strip()
+
+    def transcribe(self, pcm):
+        import numpy as np
+        samples = np.frombuffer(pcm, dtype="<i2").astype("float32") / 32768.0
+        if len(samples) <= LONG_AUDIO_S * SAMPLE_RATE:
+            return self._chunk(samples)
+        edges = [0] + base.split_points(samples) + [len(samples)]
+        return base.join_pieces(self._chunk(samples[a:b]) for a, b in zip(edges, edges[1:]))
+
+
 def make_service():
-    return base.Service(engine=FunAsrEngine(), recorder_factory=base.default_recorder_factory("FUNASR_ASR_SOURCE"),
+    return base.Service(engine=make_engine(), recorder_factory=base.default_recorder_factory("FUNASR_ASR_SOURCE"),
                         draft_interval=draft_interval(), backend="funasr")
 
 
@@ -129,7 +197,7 @@ def transcribe_file(path):
             print("needs a 16 kHz mono 16-bit WAV", file=sys.stderr)
             return 2
         pcm = wav.readframes(wav.getnframes())
-    engine = FunAsrEngine()
+    engine = make_engine()
     engine.load()
     started = time.monotonic()
     text = engine.transcribe(pcm)
@@ -140,14 +208,22 @@ def transcribe_file(path):
 
 def probe():
     import shutil
-    parec = shutil.which("parec")
-    engine = FunAsrEngine()
+    parec = "not needed (audio is pushed by the Gateway)" if base.audio_push_enabled() else shutil.which("parec")
+    engine = make_engine()
     missing = engine.missing_files()
-    try:
-        import sherpa_onnx
-        runtime = f"sherpa-onnx {sherpa_onnx.__version__}" + ("" if hasattr(sherpa_onnx.OfflineRecognizer, "from_funasr_nano") else "(too old, no Fun-ASR-Nano support)")
-    except ImportError:
-        runtime = "sherpa-onnx missing"
+    if backend_kind() == "mlx":
+        try:
+            import mlx.core as mx
+            import mlx_audio.stt.models.funasr  # noqa: F401
+            runtime = f"mlx {mx.__version__} ({mx.default_device()})"
+        except ImportError as error:
+            runtime = f"mlx missing ({error})"
+    else:
+        try:
+            import sherpa_onnx
+            runtime = f"sherpa-onnx {sherpa_onnx.__version__}" + ("" if hasattr(sherpa_onnx.OfflineRecognizer, "from_funasr_nano") else "(too old, no Fun-ASR-Nano support)")
+        except ImportError:
+            runtime = "sherpa-onnx missing"
     print(f"parec: {parec or 'missing'}\nmodel: {engine.directory} ({'ready' if not missing else 'missing ' + ', '.join(missing)})\n"
           f"runtime: {runtime}\nlanguage: {engine.language or 'auto'}")
     return 0 if (parec and not missing and "missing" not in runtime and "too old" not in runtime) else 1

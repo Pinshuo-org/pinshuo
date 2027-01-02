@@ -1,4 +1,4 @@
-//! Listen address. Only two forms are accepted: `unix:/absolute/path` and `tcp:127.0.0.1:port` (loopback addresses only).
+//! Listen address. Two forms are accepted: `unix:/absolute/path` and `tcp:host:port` (loopback only unless explicitly opted in with `--listen-any-interface`).
 //! Any other form is an error; there is no fallback to another transport.
 
 use std::fmt;
@@ -11,11 +11,39 @@ use std::str::FromStr;
 pub enum ListenAddr {
     /// Unix socket path. Must be absolute; the parent directory must exist; the path itself must not exist (existing files are never overwritten).
     Unix(PathBuf),
-    /// Loopback TCP address.
+    /// TCP address (loopback only unless `allow_non_loopback` is enabled).
     Tcp(SocketAddr),
 }
 
 impl ListenAddr {
+    /// Parse a listen address. Non-loopback TCP addresses require `allow_non_loopback = true`.
+    pub fn parse_with(text: &str, allow_non_loopback: bool) -> Result<Self, String> {
+        let addr = if let Some(path) = text.strip_prefix("unix:") {
+            ListenAddr::Unix(PathBuf::from(path))
+        } else if let Some(socket) = text.strip_prefix("tcp:") {
+            let addr: SocketAddr = socket
+                .parse()
+                .map_err(|_| format!("invalid tcp address (need tcp:ip:port): {text}"))?;
+            if !allow_non_loopback && !addr.ip().is_loopback() {
+                return Err(format!(
+                    "tcp listen only allows loopback addresses (pass --listen-any-interface to opt in), got {}",
+                    addr.ip()
+                ));
+            }
+            ListenAddr::Tcp(addr)
+        } else {
+            return Err(format!(
+                "invalid listen address, only unix:/path or tcp:ip:port is accepted, got: {text}"
+            ));
+        };
+        if let ListenAddr::Unix(path) = &addr {
+            if !path.is_absolute() {
+                return Err("unix listen path must be absolute (unix:/path)".to_string());
+            }
+        }
+        Ok(addr)
+    }
+
     /// Check the Unix socket path before running: absolute path, parent directory exists, path itself does not exist. TCP addresses need no check.
     pub fn check_available(&self) -> Result<(), String> {
         match self {
@@ -61,27 +89,7 @@ impl FromStr for ListenAddr {
     type Err = String;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let addr = if let Some(path) = text.strip_prefix("unix:") {
-            ListenAddr::Unix(PathBuf::from(path))
-        } else if let Some(socket) = text.strip_prefix("tcp:") {
-            let addr: SocketAddr = socket
-                .parse()
-                .map_err(|_| format!("invalid tcp address (need tcp:127.0.0.1:port): {text}"))?;
-            if !addr.ip().is_loopback() {
-                return Err(format!("tcp listen only allows loopback addresses, got {}", addr.ip()));
-            }
-            ListenAddr::Tcp(addr)
-        } else {
-            return Err(format!(
-                "invalid listen address, only unix:/path or tcp:127.0.0.1:port is accepted, got: {text}"
-            ));
-        };
-        if let ListenAddr::Unix(path) = &addr {
-            if !path.is_absolute() {
-                return Err("unix listen path must be absolute (unix:/path)".to_string());
-            }
-        }
-        Ok(addr)
+        Self::parse_with(text, false)
     }
 }
 
@@ -128,5 +136,19 @@ mod stale_socket_tests {
         assert!(check_unix_path(&plain).is_err());
         assert!(plain.exists());
         std::fs::remove_file(&plain).unwrap();
+    }
+
+    #[test]
+    fn non_loopback_tcp_requires_opt_in() {
+        assert!("tcp:192.168.50.199:50160".parse::<ListenAddr>().is_err());
+        assert!("tcp:0.0.0.0:50160".parse::<ListenAddr>().is_err());
+        assert_eq!(
+            ListenAddr::parse_with("tcp:192.168.50.199:50160", true).unwrap(),
+            ListenAddr::Tcp("192.168.50.199:50160".parse().unwrap())
+        );
+        assert_eq!(
+            "tcp:127.0.0.1:50160".parse::<ListenAddr>().unwrap(),
+            ListenAddr::Tcp("127.0.0.1:50160".parse().unwrap())
+        );
     }
 }
