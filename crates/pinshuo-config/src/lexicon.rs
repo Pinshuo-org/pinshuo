@@ -179,6 +179,16 @@ fn invalid(what: &'static str, reason: String) -> ConfigError {
     ConfigError::InvalidEntry { what, reason }
 }
 
+/// The held advisory lock. Dropping it unlocks explicitly: closing alone keeps the lock while a child process being
+/// spawned elsewhere in this program still has a copy of the descriptor (until its `exec`).
+struct Locked(File);
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// One lexicon file.
 #[derive(Debug, Clone)]
 pub struct Lexicon {
@@ -311,8 +321,8 @@ impl Lexicon {
         Ok(result)
     }
 
-    /// Advisory lock `<file>.lock`. If someone else (the Gateway) holds it, this is `InUse`. Released by dropping the `File`.
-    fn lock(&self) -> Result<File, ConfigError> {
+    /// Advisory lock `<file>.lock`. If someone else (the Gateway) holds it, this is `InUse`. Released when the guard is dropped.
+    fn lock(&self) -> Result<Locked, ConfigError> {
         let mut name = self.path.as_os_str().to_owned();
         name.push(".lock");
         let mut options = OpenOptions::new();
@@ -327,7 +337,7 @@ impl Lexicon {
             fs::TryLockError::WouldBlock => ConfigError::InUse(self.path.clone()),
             fs::TryLockError::Error(e) => self.io(e),
         })?;
-        Ok(file)
+        Ok(Locked(file))
     }
 
     /// First writes a temporary `<file>.tmp` in the same directory (0600), then renames it over the target. Same as the Gateway's `write_file`, so the bytes are equivalent.
@@ -541,6 +551,18 @@ mod tests {
         assert_eq!(lexicon.remove("拼说", None).unwrap(), 0);
         assert_eq!(lexicon.clear().unwrap(), 1);
         assert!(lexicon.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn dropping_the_guard_unlocks_even_with_a_copy_of_the_descriptor_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let lexicon = Lexicon::new(dir.path().join("lexicon.jsonl"));
+        let guard = lexicon.lock().unwrap();
+        // What a child process holds between fork and exec.
+        let inherited = guard.0.try_clone().unwrap();
+        drop(guard);
+        assert!(lexicon.lock().is_ok());
+        drop(inherited);
     }
 
     #[test]

@@ -201,7 +201,7 @@ pub(crate) struct Lexicon {
     /// The file on disk; `None` means memory only.
     path: Option<PathBuf>,
     /// The advisory lock held. `None`: no file, or the file is held by another process (then nothing is written, so neither overwrites the other).
-    lock: Option<File>,
+    lock: Option<Locked>,
     wake: Arc<tokio::sync::Notify>,
 }
 
@@ -767,7 +767,17 @@ fn ensure_dir(path: &Path) -> io::Result<()> {
     builder.create(dir)
 }
 
-fn acquire_lock(path: &Path) -> io::Result<File> {
+/// The held advisory lock. Dropping it unlocks explicitly: closing alone keeps the lock while a child process being
+/// spawned elsewhere in this program still has a copy of the descriptor (until its `exec`).
+struct Locked(File);
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+fn acquire_lock(path: &Path) -> io::Result<Locked> {
     let mut options = OpenOptions::new();
     options.create(true).write(true).truncate(false);
     #[cfg(unix)]
@@ -780,7 +790,7 @@ fn acquire_lock(path: &Path) -> io::Result<File> {
         fs::TryLockError::WouldBlock => io::Error::new(io::ErrorKind::WouldBlock, "locked"),
         fs::TryLockError::Error(error) => error,
     })?;
-    Ok(file)
+    Ok(Locked(file))
 }
 
 /// Reads the file. Missing is `Ok(None)`; readable but malformed (header, line, version, too large) is `Err(())` (the caller keeps it renamed).
@@ -1418,6 +1428,18 @@ mod tests {
         let lex = Lexicon::open(settings(), Some(path));
         assert_eq!(lex.len(), 2);
         assert_eq!(lex.count_for("pinshuo", "拼说"), Some(9));
+    }
+
+    #[test]
+    fn dropping_the_lexicon_unlocks_even_with_a_copy_of_the_descriptor_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lexicon.jsonl");
+        let lex = Lexicon::open(settings(), Some(path.clone()));
+        // What a child process holds between fork and exec.
+        let inherited = lex.lock.as_ref().unwrap().0.try_clone().unwrap();
+        drop(lex);
+        assert!(acquire_lock(&path).is_ok());
+        drop(inherited);
     }
 
     #[test]

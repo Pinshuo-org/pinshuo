@@ -3584,9 +3584,9 @@ mod tests {
             }
             assert!(matches!(e.preview, "" | "voice-size" | "voice-position"));
         }
-        // Size and position have three levels each, nine timbres, three volume levels.
+        // Four sizes, three positions, nine timbres, three volume levels.
         let find = |k: &str| entries.iter().find(|e| e.key == k).unwrap();
-        assert_eq!(find("size").choices.len(), 3);
+        assert_eq!(find("size").choices.len(), 4);
         assert_eq!(find("position").choices.len(), 3);
         assert_eq!(find("sound_style").choices.len(), 9);
         assert_eq!(find("sound_volume").choices.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["low", "medium", "high"]);

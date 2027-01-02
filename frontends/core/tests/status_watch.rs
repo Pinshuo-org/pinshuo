@@ -157,9 +157,12 @@ fn gateway_restarts() {
     let mut after = healthy();
     after.backends[0].connected = false;
     gateway.push_status(after);
-    assert!(wait_for(|| got.count(GatewayLink::Connected) >= 2, WAIT), "the watcher reconnects by itself");
-    let last = got.last();
-    assert!(last.gateway == GatewayLink::Connected as i32 && !last.backends[0].connected, "and shows the new state, not the old one");
+    // The reconnect can beat the push above and first receive the old state, so wait for the new one rather than count connections.
+    assert!(
+        wait_for(|| got.last().backends.first().is_some_and(|b| !b.connected), WAIT),
+        "the watcher reconnects by itself and shows the new state"
+    );
+    assert_eq!(got.last().gateway, GatewayLink::Connected as i32);
 }
 
 /// An older Gateway has no WatchStatus: falls back to polling GetCapabilities, and the capabilities are still shown.
@@ -260,7 +263,8 @@ fn end_to_end() {
     rig.client().warm_up();
     assert!(wait_for(|| rig.client().usable(), WAIT), "the helper connects");
     let client = rig.client().clone();
-    let _watcher = StatusWatcher::new(&address(gateway.target()), move |o| client.set_service_overview(&o), FAST_RETRY, SLOW_POLL)
+    // A slow retry, so that "unreachable" stays the latest state after the stream closes below.
+    let _watcher = StatusWatcher::new(&address(gateway.target()), move |o| client.set_service_overview(&o), SLOW_POLL, SLOW_POLL)
         .expect("watcher starts");
     assert!(wait_for(|| !rig.helper().overviews().is_empty(), WAIT), "the helper gets the Gateway's state");
     let last = rig.helper().overviews().pop().unwrap();
