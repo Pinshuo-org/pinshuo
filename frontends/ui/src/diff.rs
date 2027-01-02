@@ -414,6 +414,10 @@ fn words(toks: &Toks) -> Vec<(usize, usize)> {
     out
 }
 
+/// Keys of the base that another text's word may join into one fork. Longer borrowed words chained with the neighboring differences into
+/// long readings.
+const MAX_BORROWED: usize = 2;
+
 /// The key ranges of `toks[anchor]` that are one word in any of the texts, so that a fork reads as a word ("发布/发步") and not a lone character.
 /// The base text's own split is not enough: a misheard word usually falls apart into single characters there.
 fn anchor_words(toks: &[Toks], anchor: usize, pairs: &[Vec<(usize, usize)>]) -> Vec<(usize, usize)> {
@@ -428,7 +432,7 @@ fn anchor_words(toks: &[Toks], anchor: usize, pairs: &[Vec<(usize, usize)>]) -> 
             // Far longer than the word means the text has a hole or ends there, not that the word covers it all.
             // Another text may only join keys the base leaves loose: a misheard one holds words that straddle the base's own ("开平").
             let straddles = own.iter().any(|&(a, b)| a < hi && lo < b && !(lo <= a && b <= hi));
-            if hi > lo + 1 && hi - lo <= e - s + 1 && !straddles {
+            if hi > lo + 1 && hi - lo <= (e - s + 1).min(MAX_BORROWED) && !straddles {
                 out.push((lo, hi));
             }
         }
@@ -1322,6 +1326,12 @@ mod tests {
         // A finished short lane stays out; one still speaking is only behind.
         let forks = live_forks(&[(long, true), (other, true), (short, true)]).expect("text");
         assert!(forks_of(&forks).iter().all(|f| f.of[2] == 0 && f.readings.iter().all(|r| !r.1.contains(&2))));
+    }
+
+    #[test]
+    fn a_long_word_of_another_text_does_not_join_neighboring_differences() {
+        let (pieces, _) = choice_forks(&["我要去电视气看一看", "我要去电视机看一看", "我要去电视气和一看"], 0).expect("aligned");
+        assert!(forks_of(&pieces).iter().all(|f| f.readings.iter().all(|r| r.0.chars().count() <= 3)));
     }
 
     #[test]
