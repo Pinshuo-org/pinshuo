@@ -66,6 +66,41 @@ class SpeechError(Exception):
         self.detail = detail
 
 
+# SenseVoice given a long recording in one piece drops most of it (a 60 s sentence came back as its first few clauses), so it is
+# split at silences too; CHUNK_S + SEARCH_S must not exceed LONG_AUDIO_S.
+LONG_AUDIO_S = 20.0  # longer recordings are split at silences and recognized piece by piece
+CHUNK_S = 15.0
+SEARCH_S = 5.0       # look in the window before each target length for the quietest stretch to cut at
+FRAME = 320          # 20 ms at 16 kHz
+
+
+def split_points(samples, target_s=CHUNK_S, search_s=SEARCH_S):
+    """Split a long recording into pieces no longer than target_s: each piece is cut at the lowest-energy 20 ms point within the last search_s of it. Returns the cut points (sample indices)."""
+    import numpy as np
+    points = []
+    start = 0
+    target = int(target_s * SAMPLE_RATE)
+    window = int(search_s * SAMPLE_RATE)
+    while len(samples) - start > target + window:
+        lo = start + target - window
+        count = window // FRAME
+        frames = np.abs(samples[lo:lo + count * FRAME]).reshape(count, FRAME)
+        cut = lo + int(frames.mean(axis=1).argmin()) * FRAME + FRAME // 2
+        points.append(cut)
+        start = cut
+    return points
+
+
+def join_pieces(texts):
+    """Join the pieces' texts. A space goes only between two ASCII characters, so Chinese does not get one at each cut."""
+    joined = ""
+    for text in filter(None, texts):
+        if joined and joined[-1].isascii() and text[0].isascii():
+            joined += " "
+        joined += text
+    return joined
+
+
 class SenseVoiceEngine:
     """Offline SenseVoice (int8) recognizer for sherpa-onnx. Input is 16 kHz mono s16le bytes; output is text."""
 
@@ -92,6 +127,12 @@ class SenseVoiceEngine:
     def transcribe(self, pcm):
         import numpy as np
         samples = np.frombuffer(pcm, dtype="<i2").astype("float32") / 32768.0
+        if len(samples) <= LONG_AUDIO_S * SAMPLE_RATE:
+            return self._chunk(samples)
+        edges = [0] + split_points(samples) + [len(samples)]
+        return join_pieces(self._chunk(samples[a:b]) for a, b in zip(edges, edges[1:]))
+
+    def _chunk(self, samples):
         stream = self.recognizer.create_stream()
         stream.accept_waveform(SAMPLE_RATE, samples)
         self.recognizer.decode_stream(stream)

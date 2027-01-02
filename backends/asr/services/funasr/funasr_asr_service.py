@@ -27,10 +27,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import local_asr_service as base  # noqa: E402
 from local_asr_service import BYTES_PER_SECOND, SAMPLE_RATE, SpeechError  # noqa: E402
 
-LONG_AUDIO_S = 30.0  # longer recordings are split at silences and recognized piece by piece
-CHUNK_S = 25.0
-SEARCH_S = 5.0       # look in the window before each target length for the quietest stretch to cut at
-FRAME = SAMPLE_RATE // 50  # 20 ms
+# The model holds 512 positions for the prompt, the audio (about 17 per second) and the text it writes: around 28 s the
+# text is cut short and at 30 s it comes back empty. Keep every piece well under that; CHUNK_S + SEARCH_S must not exceed LONG_AUDIO_S.
+LONG_AUDIO_S = base.LONG_AUDIO_S
 MODEL_FILES = ("encoder_adaptor.int8.onnx", "llm.int8.onnx", "embedding.int8.onnx",
                "Qwen3-0.6B/tokenizer.json", "Qwen3-0.6B/vocab.json", "Qwen3-0.6B/merges.txt")
 
@@ -67,23 +66,6 @@ def draft_interval():
         return max(0.0, float(os.environ.get("FUNASR_ASR_DRAFT_INTERVAL", "0")))
     except ValueError:
         return 0.0
-
-
-def split_points(samples, target_s=CHUNK_S, search_s=SEARCH_S):
-    """Split a long recording into pieces no longer than target_s: each piece is cut at the lowest-energy 20 ms point within the last search_s of it. Returns the cut points (sample indices)."""
-    import numpy as np
-    points = []
-    start = 0
-    target = int(target_s * SAMPLE_RATE)
-    window = int(search_s * SAMPLE_RATE)
-    while len(samples) - start > target + window:
-        lo = start + target - window
-        count = window // FRAME
-        frames = np.abs(samples[lo:lo + count * FRAME]).reshape(count, FRAME)
-        cut = lo + int(frames.mean(axis=1).argmin()) * FRAME + FRAME // 2
-        points.append(cut)
-        start = cut
-    return points
 
 
 _FROM_ENV = object()  # default for the lang argument: read FUNASR_ASR_LANGUAGE; only an explicitly passed string overrides it
@@ -127,9 +109,8 @@ class FunAsrEngine:
         samples = np.frombuffer(pcm, dtype="<i2").astype("float32") / 32768.0
         if len(samples) <= LONG_AUDIO_S * SAMPLE_RATE:
             return self._chunk(samples)
-        edges = [0] + split_points(samples) + [len(samples)]
-        texts = [self._chunk(samples[edges[i]:edges[i + 1]]) for i in range(len(edges) - 1)]
-        return " ".join(text for text in texts if text)
+        edges = [0] + base.split_points(samples) + [len(samples)]
+        return base.join_pieces(self._chunk(samples[a:b]) for a, b in zip(edges, edges[1:]))
 
 
 def make_service():
