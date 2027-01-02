@@ -715,6 +715,16 @@ message SpeechChoice {
   // The voiceprint vote (decision 0092), when the Gateway has one and it is sure: at these stretches the sound is closer to what this item says.
   // The card is sent without it first and again with it; only this field differs.
   repeated VoiceVote voice_votes = 12;
+  // How likely each reading of a fork is to be the one confirmed (decision 0095), fitted by the Gateway on its evaluation corpus;
+  // absent when it keeps none or has too little. The UI applies it to its own forks.
+  ForkModel fork_model = 13;
+}
+
+// A softmax over a fork's readings and one more candidate, "none of them". Numbers only.
+message ForkModel {
+  // In order: share of weight, fraction of the engines, is the default, is empty, one engine only; then for "none": constant, readings / 4.
+  repeated double weights = 1;
+  map<string, double> engine_bias = 2; // added once per engine that gave the reading
 }
 
 // One stretch of an item's text, counted in letters and digits so punctuation and spaces do not move it.

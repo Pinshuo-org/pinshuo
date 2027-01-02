@@ -1,6 +1,6 @@
 //! Turns the interface protocol's `Scene` into the flat state the UI displays. Pure logic, does not depend on Qt, and can be tested on its own.
 
-use pinshuo_proto::client::{Capability, CapabilityStatus, LaneState, ServiceState, StatusReason};
+use pinshuo_proto::client::{Capability, CapabilityStatus, ForkModel, LaneState, ServiceState, StatusReason};
 use pinshuo_proto::ui::{CommitOption, CommitOptionKind, ExitStyle, Scene, VoiceChoice, VoiceLane};
 use serde_json::{json, Value};
 
@@ -300,10 +300,12 @@ fn piece_json<'a>(
     ids: impl Fn(usize) -> &'a [String],
     record: &[pinshuo_proto::client::EngineRecord],
     vote: Option<usize>,
+    model: Option<(&ForkModel, usize)>, // with the row committed by default
 ) -> Value {
     match piece {
         diff::Piece::Same(text) => json!(text),
         diff::Piece::Fork(fork) => {
+            let chances = model.and_then(|(model, auto)| reading_chances(model, fork, fork.of.get(auto).copied(), &ids, record));
             let readings: Vec<Value> = fork
                 .readings
                 .iter()
@@ -319,12 +321,43 @@ fn piece_json<'a>(
                         names.push(VOICEPRINT.0.into());
                         colors.push(VOICEPRINT.1.into());
                     }
-                    json!({"t": text, "s": sounds(text), "names": names, "colors": colors, "w": weight})
+                    let mut reading = json!({"t": text, "s": sounds(text), "names": names, "colors": colors, "w": weight});
+                    if let Some(chances) = &chances {
+                        reading["p"] = json!(chances[n]);
+                    }
+                    reading
                 })
                 .collect();
             json!({"r": readings, "of": fork.of, "link": fork.link})
         }
     }
+}
+
+/// How likely each reading of `fork` is to be the one confirmed, by the Gateway's model (decision 0095); None for a model of another shape.
+/// The features and their order are those of `gateway/src/frontend/speech_fill.rs`. The voiceprint vote is not in them.
+fn reading_chances<'a>(model: &ForkModel, fork: &diff::Fork, default: Option<usize>, ids: &impl Fn(usize) -> &'a [String], record: &[pinshuo_proto::client::EngineRecord]) -> Option<Vec<f64>> {
+    let [share, fraction, by_default, empty, single, none, none_many] = <[f64; 7]>::try_from(model.weights.as_slice()).ok()?;
+    let readings: Vec<(&str, Vec<&String>)> = fork.readings.iter().map(|(text, rows)| (text.as_str(), rows.iter().flat_map(|&r| ids(r).iter()).collect())).collect();
+    let said: usize = readings.iter().map(|(_, ids)| ids.len()).sum();
+    let total: f64 = readings.iter().flat_map(|(_, ids)| ids).map(|id| weight_of(record, id)).sum();
+    let mut scores: Vec<f64> = readings
+        .iter()
+        .enumerate()
+        .map(|(n, (text, ids))| {
+            let weight: f64 = ids.iter().map(|id| weight_of(record, id)).sum();
+            share * weight / total.max(f64::MIN_POSITIVE)
+                + fraction * ids.len() as f64 / said.max(1) as f64
+                + if default == Some(n) { by_default } else { 0.0 }
+                + if text.chars().any(char::is_alphanumeric) { 0.0 } else { empty }
+                + if ids.len() == 1 { single } else { 0.0 }
+                + ids.iter().map(|id| model.engine_bias.get(*id).copied().unwrap_or(0.0)).sum::<f64>()
+        })
+        .collect();
+    scores.push(none + none_many * readings.len() as f64 / 4.0);
+    let top = scores.iter().copied().fold(f64::MIN, f64::max);
+    let exps: Vec<f64> = scores.iter().map(|s| (s - top).exp()).collect();
+    let sum: f64 = exps.iter().sum();
+    Some(exps.into_iter().take(readings.len()).map(|e| e / sum).collect())
 }
 
 /// The reading to take at every fork so that the pieces read `sentence`, spaces aside (the view puts them between English words); None when
@@ -362,7 +395,7 @@ pub fn live_forks_json(lanes: &[VoiceLane]) -> String {
         .map(|l| (l.text.as_str(), !matches!(LaneState::try_from(l.state), Ok(LaneState::Listening | LaneState::Recognizing))))
         .collect();
     let Some(pieces) = diff::live_forks(&texts) else { return String::new() };
-    let forks: Vec<Value> = pieces.iter().map(|p| piece_json(p, |row| std::slice::from_ref(&lanes[row].engine_id), &[], None)).collect();
+    let forks: Vec<Value> = pieces.iter().map(|p| piece_json(p, |row| std::slice::from_ref(&lanes[row].engine_id), &[], None, None)).collect();
     json!({"forks": forks, "highlight": 0, "autoIndex": 0}).to_string()
 }
 
@@ -483,7 +516,7 @@ pub fn choice_json(choice: &VoiceChoice, record: &[pinshuo_proto::client::Engine
                     }
                     diff::Piece::Same(_) => None,
                 };
-                piece_json(piece, |row| &choice.items[row].engine_ids, record, vote)
+                piece_json(piece, |row| &choice.items[row].engine_ids, record, vote, choice.fork_model.as_ref().map(|m| (m, auto_row)))
             })
             .collect::<Vec<_>>()
     });
@@ -1005,5 +1038,19 @@ mod multi_tests {
         let record = vec![EngineRecord { engine_id: "doubao".into(), places: 90, won: 85 }, EngineRecord { engine_id: "xunfei".into(), places: 90, won: 25 }];
         let weighted = column(&choice, &record);
         assert!(reading(&weighted, "她")["w"].as_f64() > reading(&weighted, "他")["w"].as_f64().map(|w| 2.0 * w));
+    }
+
+    #[test]
+    fn readings_carry_the_models_chance_only_when_there_is_a_model() {
+        let mut choice = VoiceChoice { items: vec![item(&["doubao", "azure"], "今天天气很好"), item(&["xunfei"], "今天天汽很好")], ..Default::default() };
+        let readings = |choice: &VoiceChoice| {
+            let shown: Value = serde_json::from_str(&choice_json(choice, &[])).unwrap();
+            shown["forks"].as_array().unwrap().iter().find(|p| p.is_object()).unwrap()["r"].clone()
+        };
+        assert!(readings(&choice)[0].get("p").is_none());
+        // Only the default counts here, against "none of them" at even odds with the other reading.
+        choice.fork_model = Some(ForkModel { weights: vec![0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0], ..Default::default() });
+        let both = readings(&choice);
+        assert!(both[0]["p"].as_f64().unwrap() > 0.99 && both[1]["p"].as_f64().unwrap() < 0.01, "{both}");
     }
 }

@@ -16,6 +16,7 @@ use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Once, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use pinshuo_proto::client as pb;
@@ -34,17 +35,34 @@ const MAX_BYTES: u64 = 4 * 1024 * 1024;
 #[derive(Debug, Clone)]
 pub(crate) struct SpeechCorpus {
     path: Option<PathBuf>,
+    /// The fork model fitted on the file (decision 0095): fitted once per process, off the request path.
+    fit: Arc<Once>,
+    model: Arc<OnceLock<Option<pb::ForkModel>>>,
 }
 
 impl SpeechCorpus {
     /// `setting` is the config's `speech_corpus`: None, an empty string, or `"off"` all mean disabled.
     pub fn from_setting(setting: Option<&str>) -> Self {
         let path = setting.map(str::trim).filter(|s| !s.is_empty() && *s != "off").map(PathBuf::from);
-        Self { path }
+        Self { path, fit: Arc::new(Once::new()), model: Arc::default() }
     }
 
     pub fn enabled(&self) -> bool {
         self.path.is_some()
+    }
+
+    /// The fork model, once it is fitted. The first call starts fitting and returns None, as do all calls until it is done.
+    pub fn fork_model(&self) -> Option<pb::ForkModel> {
+        let path = self.path.clone()?;
+        self.fit.call_once(|| {
+            let cell = self.model.clone();
+            std::thread::spawn(move || {
+                let model = fs::read_to_string(path).ok().and_then(|text| speech_fill::train(&parse(&text).0));
+                eprintln!("multi-engine speech: fork model {}", if model.is_some() { "fitted" } else { "not fitted" });
+                let _ = cell.set(model);
+            });
+        });
+        self.model.get().cloned().flatten()
     }
 
     /// Appends one person-confirmed choice card. `lanes` are each engine's own results, `chosen` is the chosen engine, and `text` is the committed text.

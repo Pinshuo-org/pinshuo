@@ -1,5 +1,6 @@
 //! Which forks could be filled in for the person, replayed over the evaluation corpus (decision 0095): simple rules in shadow, and a
-//! per-fork probability model next to them. Nothing here changes what anyone sees; the report is counts and shares, never text.
+//! per-fork probability model next to them. The report is counts and shares, never text.
+//! [`train`] fits the same model on the whole corpus for the card (the UI applies it in `view.rs`).
 //!
 //! Cards are replayed in the order they were confirmed. The engines' records are those of the earlier cards only, the model is fitted
 //! on the oldest [`TRAIN_PERCENT`] of the cards, and every row of the report is measured on the rest.
@@ -8,6 +9,8 @@
 //! The card's own forks come from the helper's alignment and may be cut a little differently, and the corpus holds no voiceprint vote.
 
 use std::fmt::Write as _;
+
+use pinshuo_proto::client as pb;
 
 use super::speech_align::{self, LaneText};
 use super::speech_corpus::Sample;
@@ -18,6 +21,8 @@ const TRAIN_PERCENT: usize = 70;
 const SHARES: [f64; 3] = [0.7, 0.8, 0.9];
 /// The engine the "one engine plus two others" rule is about.
 const LEAD: &str = "doubao";
+/// Fewer forks than this and no model is handed out: the card keeps its share rule.
+const MIN_FORKS: usize = 500;
 const EPOCHS: usize = 400;
 const RATE: f64 = 0.5;
 const L2: f64 = 1e-3;
@@ -173,6 +178,17 @@ fn fit(forks: &[&Fork], engines: usize) -> Vec<f64> {
     weights
 }
 
+/// The model the card uses, from every fork of `samples`. Its weights are [`features`] in order, then one per engine.
+pub(super) fn train(samples: &[Sample]) -> Option<pb::ForkModel> {
+    let (forks, engines) = forks_of(samples);
+    if forks.len() < MIN_FORKS {
+        return None;
+    }
+    let mut weights = fit(&forks.iter().collect::<Vec<_>>(), engines.len());
+    let biases = weights.split_off(7);
+    Some(pb::ForkModel { weights, engine_bias: engines.into_iter().zip(biases).collect() })
+}
+
 /// (filled, right) of a rule over `forks`.
 fn tally(forks: &[&Fork], rule: impl Fn(&Fork) -> Option<usize>) -> (usize, usize) {
     forks.iter().fold((0, 0), |(filled, right), f| match rule(f) {
@@ -215,18 +231,20 @@ pub(crate) fn report(samples: &[Sample]) -> String {
 
     let weights = fit(&train, engines.len());
     // Each test fork's most probable reading, most confident first.
-    let mut guesses: Vec<(f64, bool)> = test
+    let mut guesses: Vec<(f64, bool, bool)> = test
         .iter()
         .map(|f| {
             let p = odds(&weights, &rows_of(f, engines.len()));
             let best = (0..f.readings.len()).max_by(|&a, &b| p[a].total_cmp(&p[b])).unwrap_or(0);
-            (p[best], f.readings[best].right)
+            (p[best], f.readings[best].right, f.readings[best].by_default)
         })
         .collect();
     guesses.sort_by(|a, b| b.0.total_cmp(&a.0));
     let sure = |t: f64| guesses.iter().filter(|g| g.0 >= t).fold((0, 0), |(n, r), g| (n + 1, r + usize::from(g.1)));
     for t in [0.9, 0.95, 0.98] {
         line(&format!("model, probability at least {t}"), sure(t));
+        let chained = guesses.iter().filter(|g| g.0 >= t && g.2).fold((0, 0), |(n, r), g| (n + 1, r + usize::from(g.1)));
+        line(&format!("model, probability at least {t}, default only"), chained);
     }
     // The fair comparison with a rule: how much the model fills while staying at least as right as the rule is.
     if shipped.0 > 0 {
@@ -278,5 +296,14 @@ mod tests {
         assert!(shown.contains("model, probability at least 0.9"), "{shown}");
         assert!(!shown.contains('天'), "{shown}");
         assert_eq!(report(&[]), "");
+    }
+
+    #[test]
+    fn a_model_is_handed_out_only_with_enough_forks() {
+        let card = sample("今天天汽很好", "今天天气很好", "今天天汽很好", "今天天气很好");
+        assert!(train(&vec![card.clone(); MIN_FORKS - 1]).is_none());
+        let model = train(&vec![card; MIN_FORKS]).expect("enough forks");
+        assert_eq!(model.weights.len(), 7);
+        assert!(model.engine_bias["b"] > model.engine_bias["c"], "the engine that is right counts for more");
     }
 }

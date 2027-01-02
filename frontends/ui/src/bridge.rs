@@ -104,6 +104,7 @@ pub mod qobject {
         #[qproperty(QString, fork_frame, cxx_name = "forkFrame")]
         #[qproperty(QString, fork_frame_color, cxx_name = "forkFrameColor")]
         #[qproperty(bool, fork_homophone, cxx_name = "forkHomophone")]
+        #[qproperty(bool, fork_prechain, cxx_name = "forkPrechain")]
         #[qproperty(QString, voice_screens, cxx_name = "voiceScreens")]
         #[qproperty(bool, list_screens, cxx_name = "listScreens")]
         #[qproperty(QString, snapshot_dir, cxx_name = "snapshotDir")]
@@ -220,6 +221,7 @@ pub struct UiBridgeRust {
     fork_frame: QString,
     fork_frame_color: QString,
     fork_homophone: bool,
+    fork_prechain: bool,
     voice_screens: QString,
     list_screens: bool,
     snapshot_dir: QString,
@@ -396,6 +398,10 @@ impl qobject::UiBridge {
         let color = settings::fork_frame_word(dir.as_deref(), "voice-fork-frame-color", &settings::FORK_FRAME_COLORS);
         if self.fork_frame_color().to_string() != color {
             self.as_mut().set_fork_frame_color(QString::from(color.as_str()));
+        }
+        let prechain = settings::fork_prechain(dir.as_deref());
+        if *self.fork_prechain() != prechain {
+            self.as_mut().set_fork_prechain(prechain);
         }
         let homophone = settings::fork_homophone(dir.as_deref());
         if *self.fork_homophone() != homophone {

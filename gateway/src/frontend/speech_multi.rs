@@ -125,6 +125,8 @@ pub(crate) struct Choice {
     pub composed: String,
     /// What the voiceprint service said about the forks (decision 0092); empty until it answers, and on a reopened card.
     pub voice_votes: Vec<pb::VoiceVote>,
+    /// The fork probability model of decision 0095, when one is fitted.
+    pub fork_model: Option<pb::ForkModel>,
 }
 
 /// A vote that arrives later than this after the card appeared is not shown.
@@ -1110,6 +1112,7 @@ async fn try_finish(core: &Arc<Core>, session: &Arc<Session>, st: &mut SessionSt
                 can_translate: can_translate(core),
                 composed: String::new(),
                 voice_votes: Vec::new(),
+                fork_model: core.corpus.fork_model(),
             };
             let deadline = choice.deadline;
             let choice_id = choice.id;
@@ -1467,6 +1470,7 @@ fn choice_event(choice: &Choice, record: Vec<pb::EngineRecord>) -> pb::SpeechCho
         can_translate: choice.can_translate,
         composed: choice.composed.clone(),
         voice_votes: choice.voice_votes.clone(),
+        fork_model: choice.fork_model.clone(),
     }
 }
 
@@ -1527,6 +1531,7 @@ pub(crate) async fn reopen(core: &Arc<Core>, session: &Arc<Session>) -> Result<(
         can_translate: can_translate(core),
         composed: last.composed,
         voice_votes: Vec::new(),
+        fork_model: core.corpus.fork_model(),
     };
     let event = choice_event(&choice, last.record);
     st.reopened = Some(choice);

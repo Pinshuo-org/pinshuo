@@ -8,6 +8,7 @@
 //! | `voice-size` | `PINSHUO_VOICE_SIZE` | `small` (default), `medium`, `large`, `xlarge` (70% of the screen width) |
 //! | `voice-fork-frame` | — | Frame around the fork column under the pointer: `blink` (default), `slow`, `fast`, `steady`, `off` |
 //! | `voice-fork-frame-color` | — | `yellow` (default), `green`, `blue`, `red`, `white` |
+//! | `voice-fork-prechain` | — | `on` (default), `off`: the fork view chains the columns it is sure of in advance, and keeps one card in ten as a comparison (decision 0095) |
 //! | `voice-fork-homophone` | — | `off` (default), `on`: a click on a homophone reading in the fork view also picks it at the other unpicked places |
 //! | `voice-position` | `PINSHUO_VOICE_POSITION` | `upper-middle` (default, 12% of the screen height from the top), `middle`, `lower-middle` |
 //! | `voice-screen` | `PINSHUO_VOICE_SCREENS` | Screen preference: comma-separated. A number is the screen's position (from 1, see `--list-screens`); anything else is an output name. The first one that is connected is used |
@@ -84,6 +85,11 @@ pub const FORK_FRAME_COLORS: [(&str, &str); 5] = [("yellow", "黄"), ("green", "
 /// The value of one of those two files; the default when it is missing or unknown.
 pub fn fork_frame_word(base: Option<&Path>, name: &str, choices: &[(&str, &str)]) -> String {
     choice_word(base, name, &choices.iter().map(|c| c.0).collect::<Vec<_>>(), choices[0].0)
+}
+
+/// `voice-fork-prechain`: on unless the file says `off`.
+pub fn fork_prechain(base: Option<&Path>) -> bool {
+    choice_word(base, "voice-fork-prechain", &["on", "off"], "on") == "on"
 }
 
 /// `voice-fork-homophone`: off unless the file says `on`.

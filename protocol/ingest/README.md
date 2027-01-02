@@ -22,6 +22,7 @@ The contract by which the collection service pulls "decision events" from the Ga
 
 - **Decision 0056 addition** (field only added): `SpeechDecision.utterance_id` (8) and `SpeechMiss.utterance_id` (5), the id of the retained audio file `<yyyy-mm-dd>/<id>.opus` in the Gateway's audio store. Empty when audio retention is off or the Gateway did not capture the utterance; non-empty means retention was attempted, not that the file still exists. Audio itself is still never in an event.
 - **Decision 0091 addition** (field only added): `SpeechDecision.forks` (9), for a person's confirmation from the fork view: where the results differed in `text`, and whether each reading was picked by hand. Positions only, no text.
+- **Decision 0095 addition** (field only added): `ForkMark.flags` (4), how each fork was offered and left, as bits (see `ingest.proto`). 0 from a sender that does not measure.
 - **Decision 0092 addition** (fields only added): `SpeechDecision.voiceprint_ms` (10) and `voiceprint_timeout` (11): how long the voiceprint vote of the card took, and whether it was too late to show or did not come. `voiceprint_forks` (12): per fork, each reading's place in an engine's text, how many confirmed cuts the service had of it and how close this utterance was, for replaying the vote. No text.
 
 ## Status panel

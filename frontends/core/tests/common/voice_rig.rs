@@ -554,6 +554,7 @@ pub fn ev_choice(id: u64, items: &[ItemSpec], highlight: u32, countdown_ms: u32,
         can_translate: false,
         composed: String::new(),
         voice_votes: Vec::new(),
+        fork_model: None,
         record: records(record),
     }))
 }

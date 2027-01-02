@@ -90,4 +90,6 @@ The helper sends `ChoiceForks{scene_seq, shown}` when the choice card starts or 
 
 `VoiceChoice.voice_votes` (decision 0092) is `SpeechChoice.voice_votes` passed on; the helper shows each vote on the reading it names.
 
-`ChoicePicked.forks` and `ChoiceComposed.forks` say where the forks of `text` stand and which readings the user picked (decision 0091).
+`VoiceChoice.fork_model` (decision 0095) is `SpeechChoice.fork_model` passed on; the helper applies it to the forks it cuts.
+
+`ChoicePicked.forks` and `ChoiceComposed.forks` say where the forks of `text` stand and which readings the user picked (decision 0091), with `flags` saying how each was offered (decision 0095).

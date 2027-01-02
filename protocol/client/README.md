@@ -134,6 +134,8 @@ This is only a scope description; the contract body will be filled in once the `
 
 ## Where the confirmed sentence differed (decision 0091)
 
-`SpeechChooseRequest.forks` (field 8) goes with a CONFIRM that carries `text`: for each place the results differed, `start` and `len` in Unicode characters of `text`, and `by_hand`. The Gateway only records it (`SpeechDecision.forks`), and drops the whole list when a mark does not fit.
+`SpeechChooseRequest.forks` (field 8) goes with a CONFIRM that carries `text`: for each place the results differed, `start` and `len` in Unicode characters of `text`, `by_hand`, and `flags` (how the fork was offered, decision 0095). The Gateway only records it (`SpeechDecision.forks`), and drops the whole list when a mark does not fit.
 
 `SpeechChoice.voice_votes` (field 12, decision 0092): what the voiceprint service says, each naming an item and a stretch of its text counted in letters and digits. The card is pushed without it first and again, with the same `choice_id`, when the answer arrives; a frontend keeps what the user has picked.
+
+`SpeechChoice.fork_model` (field 13, decision 0095): the weights of the Gateway's model of which reading of a fork gets confirmed. Numbers only; absent without a fitted model.

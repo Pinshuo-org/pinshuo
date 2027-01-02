@@ -141,6 +141,7 @@ For all settings, valid values and when they take effect, see [references/settin
 | "别用你们的候选卡片" (don't use your candidate cards) | `config set candidate-ui system` |
 | "关掉分歧点的滑动音" (silence the fork ticks) | `config set voice-sound-fork off`; other values are timbres |
 | "点一个她，别的他/她也一起选上 / 同音字连选" (fork view) | `config set voice-fork-homophone on`; `off` (default) picks place by place |
+| "分歧点别自动连好 / 不要预连线" (do not chain forks in advance) | `config set voice-fork-prechain off`; `on` (default) |
 | "分歧点的甬道框别闪 / 不要框 / 换成绿色" (the frame around the fork column) | `config set voice-fork-frame steady` or `off`; `config set voice-fork-frame-color green` |
 | "换个提示音" (change the prompt sound) | `config set voice-sound-style <name>`; the names are in `references/settings.md` |
 | "只用某个语音引擎" (use only one speech engine) | `config set speech-engines <id>`; if the user does not say which id, ask first and do not guess |

@@ -901,6 +901,15 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
     );
     fork_frame_color.choices = choices(&settings::FORK_FRAME_COLORS);
 
+    let fork_prechain = entry(
+        "fork_prechain",
+        "分歧点预连线",
+        Control::Switch,
+        "",
+        "分歧视图里有把握的列预先连好，只需点拿不准的列；默认读法和回车上屏的内容不变。开启时每十张卡有一张对照卡：不预连，读法倒序排列，用来比较效果。默认开启，下次说话时生效。",
+        "语音 分歧 分歧点 预连 连线 推荐 自动 选择卡 fork chain prechain",
+    );
+
     let fork_homophone = entry(
         "fork_homophone",
         "同音字连选",
@@ -1505,7 +1514,7 @@ fn pages_with_themes(engines: &[String], pinyin_engines: &[String], gateway_know
                 hotwords_group,
                 terms_group,
                 node_group("merging", "vocab", "词表文件", vec![vocab_dir]),
-                stage_group("selecting", "选择 · Selecting", vec![selecting_info, fork_homophone, sound_fork, fork_frame, fork_frame_color]),
+                stage_group("selecting", "选择 · Selecting", vec![selecting_info, fork_prechain, fork_homophone, sound_fork, fork_frame, fork_frame_color]),
                 node_group("selecting", "decision-log", "决策导出", vec![tap_decision_log]),
                 node_group("selecting", "eval-corpus", "评测语料", vec![tap_eval_corpus]),
                 stage_group("finalizing", "定稿 · Finalizing", vec![finalizing_info]),
@@ -2078,6 +2087,7 @@ impl Model {
             "sound_fork" => (settings::choice_word(base, "voice-sound-fork", &sound::fork_styles().map(|(n, _)| n).collect::<Vec<_>>(), sound::DEFAULT_FORK_STYLE), false),
             "fork_frame" => (settings::fork_frame_word(base, "voice-fork-frame", &settings::FORK_FRAMES), false),
             "fork_frame_color" => (settings::fork_frame_word(base, "voice-fork-frame-color", &settings::FORK_FRAME_COLORS), false),
+            "fork_prechain" => ((if settings::fork_prechain(base) { "on" } else { "off" }).to_owned(), false),
             "fork_homophone" => ((if settings::fork_homophone(base) { "on" } else { "off" }).to_owned(), false),
             "sound_volume" => (settings::choice_word(base, "voice-sound-volume", &sound::VOLUMES.map(|(n, _)| n), sound::DEFAULT_VOLUME), false),
             "candidate_ui" => (settings::choice_word(base, settings::CANDIDATE_UI_FILE, &CANDIDATE_UI_CHOICES.map(|(n, _)| n), CANDIDATE_UI_CHOICES[0].0), false),
@@ -2917,6 +2927,7 @@ impl Model {
             }
             "fork_frame" => self.write_file("voice-fork-frame", &format!("{value}\n")),
             "fork_frame_color" => self.write_file("voice-fork-frame-color", &format!("{value}\n")),
+            "fork_prechain" => self.write_file("voice-fork-prechain", &format!("{value}\n")),
             "fork_homophone" => self.write_file("voice-fork-homophone", &format!("{value}\n")),
             "candidate_ui" => self.write_file(settings::CANDIDATE_UI_FILE, &format!("{value}\n")),
             "candidate_theme" => self.write_file(settings::CARD_THEME_FILE, &format!("{value}\n")),
@@ -4028,6 +4039,7 @@ mod tests {
             ("sound_fork", "voice-sound-fork"),
             ("fork_frame", "voice-fork-frame"),
             ("fork_homophone", "voice-fork-homophone"),
+            ("fork_prechain", "voice-fork-prechain"),
             ("fork_frame_color", "voice-fork-frame-color"),
             ("sound_volume", "voice-sound-volume"),
             ("candidate_ui", "candidate-ui"),
@@ -4055,7 +4067,7 @@ mod tests {
         }
         assert_eq!(m.value("sc_voice_key"), Some(find("voice-key").unwrap().default_value()));
         // The switch file names and values are also in the shared table: the panel writes on/off to voice-sound-start, which the command line accepts.
-        for setting_key in ["voice-sound-start", "voice-sound-done", "voice-fork-homophone", "voice-suffix-enabled", "toolbar", "pinyin-lexicon", "pinyin-context-rerank", "pinyin-lexicon-correct"] {
+        for setting_key in ["voice-sound-start", "voice-sound-done", "voice-fork-homophone", "voice-fork-prechain", "voice-suffix-enabled", "toolbar", "pinyin-lexicon", "pinyin-context-rerank", "pinyin-lexicon-correct"] {
             let Kind::Choice { choices, .. } = find(setting_key).unwrap().kind else { panic!() };
             assert_eq!(choices, ["on", "off"], "{setting_key}");
         }

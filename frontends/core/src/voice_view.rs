@@ -361,6 +361,7 @@ impl Shared {
                 fork_key: content.fork_key.1 as i32,
                 fork_column: content.fork_key.2,
                 voice_votes: choice.voice_votes.clone(),
+                fork_model: choice.fork_model.clone(),
             });
         }
         Scene { voice: Some(panel), ..Default::default() }

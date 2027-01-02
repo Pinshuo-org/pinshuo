@@ -608,6 +608,16 @@ pub const SETTINGS: &[Setting] = &[
         summary: "Clicking a homophone reading on the voice choice card also picks it at the other unpicked places (on, off)",
     },
     Setting {
+        key: "voice-fork-prechain",
+        env: None,
+        kind: Kind::Choice {
+            choices: ON_OFF,
+            default: "on",
+            ignore_case: true,
+        },
+        summary: "The voice choice card chains the forks it is sure of in advance, with one card in ten left as a comparison (on, off)",
+    },
+    Setting {
         key: "voice-sound-volume",
         env: None,
         kind: Kind::Choice {

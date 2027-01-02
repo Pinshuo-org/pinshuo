@@ -2578,6 +2578,7 @@ Window {
             frameStyle: ui.forkFrame
             frameColor: ui.forkFrameColor
             homophones: ui.forkHomophone
+            prechain: ui.forkPrechain
             x: root.cardPad
             y: root.headH + root.recordBlockH
             width: root.baseCardW - 2 * root.cardPad

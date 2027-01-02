@@ -22,6 +22,7 @@ Item {
     property string frameColor: "yellow"      // Settings `voice-fork-frame-color`; yellow and green are the theme's
     readonly property color frameInk: ({ green: good, blue: "#4da3ff", red: "#ff5f57", white: paper })[frameColor] || warn
     property bool homophones: false           // Settings `voice-fork-homophone`: a click on a homophone picks it at the other unpicked places too
+    property bool prechain: true              // Settings `voice-fork-prechain`: chain sure columns in advance, and hold trial cards
     property int minReadings: 1               // Rows kept free, so the panel does not jump while forks appear and go
     property bool reserve: false              // Keep the room for the columns even before there is any
     readonly property int maxShown: 5         // Readings per column; the rest are only in the row list
@@ -88,10 +89,11 @@ Item {
     // The chain has its end button from the start: no column has to be visited first
     readonly property bool ready: interactive && !stray && columns.length > 0
 
-    // Columns chained in advance (decision 0095): the reading committed by default holds this share of the weight behind every fork of
-    // the column. Only that reading is chained, so the sentence shown is still the one Enter and the countdown commit. Nothing is chained
+    // Columns chained in advance (decision 0095): at every fork of the column the reading committed by default is at least `sureChance`
+    // likely by the Gateway's model (`p`), or without a model holds `sureShare` of the weight. Only that reading is chained, so the sentence shown is still the one Enter and the countdown commit. Nothing is chained
     // once another row is highlighted or a sentence comes back, and on a trial card.
     readonly property real sureShare: 0.8
+    readonly property real sureChance: 0.95
     // Every `trialEvery`-th card, by a hash of its readings, is a trial: nothing chained in advance and the readings in reverse order, to
     // measure how much the offer sways the pick (0: never)
     property int trialEvery: 10
@@ -101,6 +103,7 @@ Item {
         var auto = choice ? choice.autoIndex : -1, no = {}
         var own = forks.map(function (f) {
             var at = auto >= 0 && auto < f.of.length ? f.of[auto] : -1, total = 0
+            if (f.r[at] && f.r[at].p !== undefined) return f.r[at].p >= sureChance
             for (var i = 0; i < f.r.length; ++i) total += weightOf(f.r[i])
             return !!f.r[at] && total > 0 && weightOf(f.r[at]) >= sureShare * total - 1e-9
         })
@@ -108,7 +111,7 @@ Item {
         return forks.map(function (f) { return !no[f.link] })
     }
     readonly property var sure: {
-        var on = interactive && !trial && !!choice && choice.highlight === choice.autoIndex && !choice.picks
+        var on = prechain && interactive && !trial && !!choice && choice.highlight === choice.autoIndex && !choice.picks
         return qualified.map(function (q) { return on && q })
     }
     // Whether fork `f` is on the chain
@@ -239,7 +242,7 @@ Item {
         var f = forks[n], auto = choice ? choice.autoIndex : -1
         if (!interactive || !f) return 0
         var offered = auto >= 0 && auto < f.of.length ? f.of[auto] : 0
-        return 1 + (i !== suggestedAt(f) ? 2 : 0) + (qualified[n] === true ? 4 : 0) + (i !== offered ? 8 : 0) + (trial ? 16 : 0)
+        return 1 + (i !== suggestedAt(f) ? 2 : 0) + (qualified[n] === true ? 4 : 0) + (i !== offered ? 8 : 0) + (trial ? 16 : 0) + (f.r[offered] && f.r[offered].p !== undefined ? 32 : 0)
     }
     function marksOf(at) { return stray ? "" : walk(at).marks.join(";") }
     function walk(at) {
@@ -358,7 +361,7 @@ Item {
         seenForks = key; seenHighlight = hl
         var hash = 0
         for (var q = 0; q < key.length; ++q) hash = (hash * 31 + key.charCodeAt(q)) % 1000003
-        trial = interactive && trialEvery > 0 && now.length > 0 && hash % trialEvery === 0
+        trial = interactive && prechain && trialEvery > 0 && now.length > 0 && hash % trialEvery === 0
         held = false
         picked = false
         set = []
