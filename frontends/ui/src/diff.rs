@@ -26,6 +26,10 @@ pub const FOLD_LEVELS: [(usize, usize); 3] = [(CONTEXT, MIN_FOLD), (1, 2), (0, 2
 pub const MIN_TOTAL: usize = 14;
 /// If the two texts share fewer than this fraction of the shorter one's characters, no differences are marked (they are not the same sentence at all; marking would only be noise).
 const MIN_SHARE: f64 = 0.4;
+/// A text with under this fraction of the base's characters, and more than `MIN_MISSING` short of it, takes no part in the forks: it missed
+/// a chunk of the sentence, which would become one long difference and swallow the small ones inside it.
+const MIN_LENGTH: f64 = 0.6;
+const MIN_MISSING: usize = 8;
 /// Texts longer than this are not compared (the UI does no diffing and shows only the original text).
 const MAX_CHARS: usize = 1500;
 /// Maximum number of cells in the LCS table; above this, no comparison.
@@ -122,6 +126,12 @@ pub fn matches(a: &Toks, b: &Toks) -> Option<Vec<(usize, usize)>> {
 fn share_enough(a: &Toks, b: &Toks, pairs: &[(usize, usize)]) -> bool {
     let shared: usize = pairs.iter().map(|&(i, _)| a.keys[i].chars().count()).sum();
     shared as f64 >= MIN_SHARE * a.size().min(b.size()) as f64
+}
+
+/// Whether `t` is so much shorter than `base` that it stays out of the forks built on it.
+fn too_short(base: &Toks, t: &Toks) -> bool {
+    let (long, short) = (base.size(), t.size());
+    long.saturating_sub(short) > MIN_MISSING && (short as f64) < MIN_LENGTH * long as f64
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -629,7 +639,7 @@ pub fn fork_base(texts: &[&str], auto: usize, highlight: usize) -> usize {
         return auto;
     }
     let toks: Vec<Toks> = texts.iter().map(|t| Toks::new(t)).collect();
-    let shares = |i: usize, j: usize| !toks[j].keys.is_empty() && matches(&toks[i], &toks[j]).is_some_and(|found| share_enough(&toks[i], &toks[j], &found));
+    let shares = |i: usize, j: usize| !toks[j].keys.is_empty() && matches(&toks[i], &toks[j]).is_some_and(|found| share_enough(&toks[i], &toks[j], &found) && !too_short(&toks[i], &toks[j]) && !too_short(&toks[j], &toks[i]));
     let peers: Vec<usize> = (0..texts.len()).map(|i| (0..texts.len()).filter(|&j| j != i && shares(i, j)).count()).collect();
     let most = peers.iter().copied().max().unwrap_or(0);
     let auto = auto.min(texts.len() - 1);
@@ -641,7 +651,7 @@ pub fn fork_base(texts: &[&str], auto: usize, highlight: usize) -> usize {
 }
 
 /// The sentence of `texts[base]` with the places where the texts differ marked out. Joining every piece's reading 0 gives `texts[base]` exactly.
-/// Texts with too little in common with the base take no part and are returned as the second value (their readings are 0 in `of`), so that one stray
+/// Texts with too little in common with the base, or much shorter than it (`too_short`), take no part and are returned as the second value (their readings are 0 in `of`), so that one stray
 /// result does not take the fork view away from the others. None when fewer than two texts take part or those that do read the same.
 pub fn choice_forks(texts: &[&str], base: usize) -> Option<(Vec<Piece>, Vec<usize>)> {
     if texts.iter().any(|t| t.chars().count() > MAX_CHARS) {
@@ -653,7 +663,7 @@ pub fn choice_forks(texts: &[&str], base: usize) -> Option<(Vec<Piece>, Vec<usiz
     let mut pairs = Vec::new();
     for (i, t) in toks.iter().enumerate() {
         let found = matches(&toks[base], t)?;
-        if i == base || (!t.keys.is_empty() && share_enough(&toks[base], t, &found)) {
+        if i == base || (!t.keys.is_empty() && share_enough(&toks[base], t, &found) && !too_short(&toks[base], t)) {
             used.push(i);
             pairs.push(found);
         }
@@ -688,7 +698,7 @@ fn renumber(pieces: &mut [Piece], used: &[usize], n: usize) {
 
 /// The fork view while recognition is still going on: `lanes` are (text so far, whether that lane is finished).
 /// The base text is the one most lanes have something in common with, the longest of those (a stray lane that runs long must not become the base). A lane still speaking has not said what comes after the last thing it shares with the base, so it takes no part there
-/// (no fork appears just because it lags behind); a lane with no text, or too little in common with the base, takes no part at all.
+/// (no fork appears just because it lags behind); a lane with no text, too little in common with the base, or finished much shorter than it, takes no part at all.
 /// Reading 0 is the one most lanes give. Row numbers are positions in `lanes`. With one lane taking part the text is shown as it is; None only while no
 /// lane has any text.
 pub fn live_forks(lanes: &[(&str, bool)]) -> Option<Vec<Piece>> {
@@ -715,6 +725,10 @@ pub fn live_forks(lanes: &[(&str, bool)]) -> Option<Vec<Piece>> {
             Some(&(bk, tk)) if i != base && !lanes[i].1 => (Toks::new(&(t.text(0, t.ends[tk]) + &b.text(b.ends[bk], b.chars.len()))), bk + 1),
             _ => (t.clone(), b.keys.len()),
         };
+        // After padding, so that a lane still speaking is not taken as short
+        if i != base && too_short(b, &row) {
+            continue;
+        }
         pairs.push(matches(b, &row)?);
         used.push((i, row, reached));
     }
@@ -1293,6 +1307,21 @@ mod tests {
         assert_eq!(fork_base(&two, 0, 4), 4, "the highlight moved to the smaller group");
         assert_eq!(fork_base(&two, 0, 1), 0, "the base does not move within a group");
         assert_eq!(fork_base(&["甲乙丙丁", "戊己庚辛"], 1, 1), 1, "nothing agrees: no change");
+    }
+
+    #[test]
+    fn a_much_shorter_text_takes_no_part_in_the_forks() {
+        let long = "这个格式是正确的，但是我们希望添加一个新的约定，让它默认折叠";
+        let other = "这个格式是正确的，但是我们希望添加一个新的约定，让它默认展开";
+        let short = "这个格式";
+        let (pieces, left_out) = choice_forks(&[long, other, short], 0).expect("aligned");
+        assert_eq!(left_out, vec![2]);
+        assert!(forks_of(&pieces).iter().all(|f| f.readings.iter().all(|r| r.0.chars().count() <= 4)));
+        // A short text that is highlighted does not take the others over as the base.
+        assert_eq!(fork_base(&[long, other, short], 0, 2), 0);
+        // A finished short lane stays out; one still speaking is only behind.
+        let forks = live_forks(&[(long, true), (other, true), (short, true)]).expect("text");
+        assert!(forks_of(&forks).iter().all(|f| f.of[2] == 0 && f.readings.iter().all(|r| !r.1.contains(&2))));
     }
 
     #[test]
