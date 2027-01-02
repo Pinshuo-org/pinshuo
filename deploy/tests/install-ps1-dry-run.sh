@@ -82,10 +82,10 @@ a=$(sed -n 's/^WANXIANG_VERSION="\(.*\)"/\1/p' "$SH_SCRIPT")
 b=$(sed -n "s/^\$WanxiangVersion = '\(.*\)'/\1/p" "$PS1_SCRIPT")
 [ -n "$a" ] && [ "$a" = "$b" ] && ok "Wanxiang version ($a)" || bad "Wanxiang version differs (sh '$a', ps1 '$b')"
 a=$(sed -n 's/^WANXIANG_ZIP_SHA256=.*:-\([0-9a-f]\{64\}\)}".*/\1/p' "$SH_SCRIPT")
-b=$(grep -o "else { '[0-9a-f]\{64\}' }" "$PS1_SCRIPT" | sed -n 1p | grep -o '[0-9a-f]\{64\}')
+b=$(grep '^\$WanxiangZipSha256 = ' "$PS1_SCRIPT" | grep -o '[0-9a-f]\{64\}')
 [ -n "$a" ] && [ "$a" = "$b" ] && ok "schema package SHA-256" || bad "schema package SHA-256 differs (sh '$a', ps1 '$b')"
 a=$(sed -n 's/^WANXIANG_GRAM_SHA256=.*:-\([0-9a-f]\{64\}\)}".*/\1/p' "$SH_SCRIPT")
-b=$(grep -o "else { '[0-9a-f]\{64\}' }" "$PS1_SCRIPT" | sed -n 2p | grep -o '[0-9a-f]\{64\}')
+b=$(grep '^\$WanxiangGramSha256 = ' "$PS1_SCRIPT" | grep -o '[0-9a-f]\{64\}')
 [ -n "$a" ] && [ "$a" = "$b" ] && ok "grammar model SHA-256" || bad "grammar model SHA-256 differs (sh '$a', ps1 '$b')"
 MAC_SCRIPT="$HERE/../macos/pinshuo-install.sh"
 a=$(sed -n 's/^SENSEVOICE_NAME=//p' "$MAC_SCRIPT")
