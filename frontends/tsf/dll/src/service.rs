@@ -15,7 +15,7 @@ use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::TextServices::*;
-use windows::Win32::UI::WindowsAndMessaging::{CallNextHookEx, KillTimer, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, HC_ACTION, HHOOK, WH_KEYBOARD};
+use windows::Win32::UI::WindowsAndMessaging::{CallNextHookEx, KillTimer, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, WH_KEYBOARD, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN};
 
 use crate::client::{Effect, ProxyClient};
 use crate::keys::{is_modifier_keysym, keysym_from_key_with_shift};
@@ -39,6 +39,8 @@ thread_local! {
     static PUSH_POLLERS: RefCell<Vec<(usize, Weak<Core>)>> = const { RefCell::new(Vec::new()) };
     /// The thread's keyboard hook and the text service it reports to; a hook procedure carries no state either.
     static KEY_HOOK: RefCell<Option<(HHOOK, Weak<Core>)>> = const { RefCell::new(None) };
+    /// The low-level hook that catches Esc while a modifier voice key is held.
+    static ESC_HOOK: RefCell<Option<(HHOOK, Weak<Core>)>> = const { RefCell::new(None) };
 }
 
 /// TSF does not give the Alt keys to the key event sink (seen in Notepad), so the voice key is also watched with a keyboard hook on this thread only:
@@ -62,6 +64,22 @@ unsafe extern "system" fn push_poll_proc(_hwnd: HWND, _msg: u32, id: usize, _tim
             PUSH_POLLERS.with(|p| p.borrow_mut().retain(|(i, _)| *i != id));
         }
     }
+}
+
+/// Windows takes Alt+Esc (next window) and Ctrl+Esc (Start menu) before a thread hook or the key sink sees them, so while a modifier
+/// voice key is held a low-level hook turns Esc into "cancel". Installed on press and removed on release; every other key passes on.
+unsafe extern "system" fn esc_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        // SAFETY: for WH_KEYBOARD_LL, lparam points to a KBDLLHOOKSTRUCT for the duration of the call.
+        let vk = (*(lparam.0 as *const KBDLLHOOKSTRUCT)).vkCode;
+        if vk == VK_ESCAPE.0 as u32 {
+            let core = ESC_HOOK.with(|h| h.borrow().as_ref().and_then(|(_, w)| w.upgrade()));
+            if core.is_some_and(|core| guard(false, || core.hooked_escape(wparam.0 as u32))) {
+                return LRESULT(1);
+            }
+        }
+    }
+    CallNextHookEx(None, code, wparam, lparam)
 }
 
 /// A panic must not cross the COM boundary into the host application: wrap every entry point.
@@ -264,6 +282,7 @@ impl Core {
 
     /// Forgets the voice input without telling the proxy (it is told by the focus or reset message, or is gone).
     fn voice_reset(&self) {
+        self.unhook_escape();
         self.hold.borrow_mut().reset();
         self.voice_active.set(false);
         self.voice_preedit.set(false);
@@ -301,6 +320,9 @@ impl Core {
                 self.voice_active.set(true);
                 self.voice_until.set(Some(std::time::Instant::now() + VOICE_LINGER));
                 self.start_poll();
+                if key.is_modifier() {
+                    self.hook_escape();
+                }
             }
             Action::Cancel => self.proxy.borrow_mut().voice_cancel(),
             Action::Release | Action::None => {}
@@ -336,7 +358,42 @@ impl Core {
         }
     }
 
+    fn hook_escape(self: &Rc<Self>) {
+        self.unhook_escape();
+        // SAFETY: the procedure is in this DLL, which stays loaded while the hook is installed (released with the hold or on deactivation).
+        let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(esc_hook_proc), Some(HINSTANCE(crate::com::module_handle().0)), 0) };
+        if let Ok(hook) = hook {
+            ESC_HOOK.with(|h| *h.borrow_mut() = Some((hook, Rc::downgrade(self))));
+        }
+    }
+
+    fn unhook_escape(&self) {
+        if let Some((hook, _)) = ESC_HOOK.with(|h| h.borrow_mut().take()) {
+            // SAFETY: a hook this thread installed and has not removed yet.
+            unsafe {
+                let _ = UnhookWindowsHookEx(hook);
+            }
+        }
+    }
+
+    /// Esc while the voice key is held. Returns whether to swallow it.
+    fn hooked_escape(&self, message: u32) -> bool {
+        if self.hold.borrow().held().is_none() {
+            return false;
+        }
+        if message == WM_KEYDOWN || message == WM_SYSKEYDOWN {
+            let action = self.hold.borrow_mut().key_down(self.voice_key(), VK_ESCAPE.0 as u32, 0, 0);
+            if action == Action::Cancel {
+                if let Ok(mut proxy) = self.proxy.try_borrow_mut() {
+                    proxy.voice_cancel();
+                }
+            }
+        }
+        true
+    }
+
     fn voice_released(&self) {
+        self.unhook_escape();
         self.voice_until.set(Some(std::time::Instant::now() + VOICE_LINGER));
         if let Ok(mut proxy) = self.proxy.try_borrow_mut() {
             proxy.voice_key(false, false);

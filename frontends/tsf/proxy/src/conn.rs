@@ -471,7 +471,17 @@ impl Connection {
         if probe {
             return self.would_eat(keysym);
         }
-        self.pinyin.as_mut().is_some_and(|p| p.key(keysym))
+        let composing = self.pinyin.as_ref().is_some_and(|p| p.composing());
+        if self.pinyin.as_mut().is_some_and(|p| p.key(keysym)) {
+            return true;
+        }
+        // The probe already told the DLL this key is ours, and a host drops a key it was told that about: when the backend
+        // cannot take it after all (Gateway down, stale session), type it ourselves instead of losing it.
+        if !composing && (0x21..=0x7e).contains(&keysym) && self.would_eat(keysym) {
+            self.send(&FromProxy::Commit(char::from(keysym as u8).to_string()).encode());
+            return true;
+        }
+        false
     }
 
     fn flush_effects(&mut self) {

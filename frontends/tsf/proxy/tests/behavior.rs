@@ -157,7 +157,7 @@ fn stopping_the_server_cleans_up_open_compositions() {
 
 #[test]
 fn a_slow_gateway_times_out_instead_of_hanging_the_loop() {
-    // No script and no Gateway: connection refused; the call should fail within the timeout, the key is handed back to the application, and the proxy keeps answering
+    // No script and no Gateway: connection refused; the call should fail within the timeout, the letter is typed as it is, and the proxy keeps answering
     let gw_port = {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         l.local_addr().unwrap().port()
@@ -169,7 +169,7 @@ fn a_slow_gateway_times_out_instead_of_hanging_the_loop() {
     let mut dll = DllClient::connect(addr);
     let t = std::time::Instant::now();
     let r = dll.key(KEY_N, 0, false, false).unwrap();
-    assert!(!r.eaten);
+    assert!(r.eaten, "typed by the proxy: a host drops a key the probe claimed");
     assert!(t.elapsed() < std::time::Duration::from_secs(2), "took {:?}", t.elapsed());
     assert!(dll.key(KEY_N, 0, false, true).is_some_and(|r| r.eaten), "still answering");
     server.stop();

@@ -184,7 +184,7 @@ fn gateway_failure() {
     env.gw.push_open_session("tsf-fail");
     let mut dll = env.client();
     let r = dll.key(KEY_N, 0, false, false);
-    check(r.as_ref().is_some_and(|r| !r.eaten), "a failed Gateway call hands the key back");
+    check(r.as_ref().is_some_and(|r| r.eaten), "a failed Gateway call types the letter itself instead of dropping it");
     let r = dll.key(KEY_SPACE, 0, false, true);
     check(r.is_some(), "the proxy still answers afterwards");
 }
