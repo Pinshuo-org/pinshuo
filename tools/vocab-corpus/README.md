@@ -18,6 +18,9 @@ It answers one question: **how many of the expected hotwords does the recognitio
 | `gen_corpus.py` | Deterministically generates sentences: each term is placed in 12 Chinese and 4 English carrier sentences, plus concatenated sentences of two terms, plus negative examples without hotwords (including sound-alike traps such as `压缩文件` and `作用于`). Writes to standard output. |
 | `synth.py` | Synthesizes speech (`--tts melo` for local MeloTTS, or `--tts edge` for online edge-tts). |
 | `recognize.py` | Recognizes with local sherpa-onnx models (`sensevoice`, `funasr`) and writes `results-<engine>.jsonl`. |
+| `ondevice.py` | Recognizes with models small enough to embed in an app (`sensevoice`, `zh14m`, `ctczh`, `bilingual`, `tinyasr`), with `--hotwords` where the model supports it. Also records model size, peak memory and real-time factor. |
+| `apple_recognize.swift` | The same over Apple's on-device recognizers (macOS 26 or later): `SpeechTranscriber` and `DictationTranscriber`. |
+| `score.py` | Prints one Markdown table row per engine from what the two programs above wrote. |
 | `../../gateway/src/vocabulary_replay.rs` | Ignored test `vocab_replay`: applies four treatments in turn to each recognition result (as-is / exact / fuzzy / multi-engine comparison) and tabulates by engine and category. |
 
 ## Run it
@@ -45,6 +48,62 @@ PINSHUO_VOCAB_DIR=$PWD/$T/vocabulary PINSHUO_REPLAY_DIR=$D/edge PINSHUO_REPLAY_O
 ```
 
 `PINSHUO_REPLAY_OUT` is optional; it writes each entry's as-is, exact, fuzzy and comparison text (including the recognized text, local only).
+
+## Compare on-device models
+
+This compares recognizers a phone app could use, on the same clips and hotword list. It needs `corpus.jsonl` and the `edge/` audio from the steps above. Results go to `edge/ondevice/`, outside the Gateway replay, which would otherwise count each file as another engine.
+
+Setup (once):
+
+```sh
+D=~/.local/share/pinshuo/vocab-corpus
+$D/venv/bin/pip install sentencepiece   # hotwords for the bilingual model
+
+base=https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models
+for n in sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17 \
+         sherpa-onnx-streaming-zipformer-zh-14M-2023-02-23 \
+         sherpa-onnx-streaming-zipformer-small-ctc-zh-int8-2025-04-01 \
+         sherpa-onnx-streaming-zipformer-small-bilingual-zh-en-2023-02-16; do
+  mkdir -p $D/models/$n && curl -fL $base/$n.tar.bz2 | tar -xj -C $D/models/$n
+done
+
+# TinyASR: its decoder (GPL-3.0-or-later) and Chinese model
+backends/tinyasr/scripts/fetch-tinyasr.sh --models
+(cd backends/tinyasr && cargo build --release)
+
+swiftc -O -parse-as-library tools/vocab-corpus/apple_recognize.swift -o $D/apple_recognize
+```
+
+`fetch-tinyasr.sh` downloads the models for every language, more than 1 GB. To get only the Chinese one, run this first:
+
+```sh
+git clone --filter=blob:none --no-checkout --depth 1 https://github.com/dkaraush/tinyasr.git backends/tinyasr-src
+git -C backends/tinyasr-src sparse-checkout set --no-cone '/*' '!/models/*' /models/zh.tzf.gz /models/silero_vad.onnx.gz
+```
+
+Run:
+
+```sh
+D=~/.local/share/pinshuo/vocab-corpus; T=tools/vocab-corpus; PY="$D/venv/bin/python -I"
+for e in sensevoice zh14m ctczh bilingual; do $PY $T/ondevice.py --engine $e --dir $D/edge --models $D/models; done
+for e in zh14m bilingual; do $PY $T/ondevice.py --engine $e --hotwords --dir $D/edge --models $D/models; done
+M=~/.local/share/pinshuo/tinyasr-models
+$PY $T/ondevice.py --engine tinyasr --dir $D/edge --models $M
+$PY $T/ondevice.py --engine tinyasr --hotwords --dir $D/edge --models $M
+
+$D/apple_recognize $D/edge apple
+$D/apple_recognize $D/edge apple-dictation
+$D/apple_recognize $D/edge apple-dictation --hotwords $T/vocabulary/hotwords/corpus.txt
+
+$PY $T/score.py --dir $D/edge
+```
+
+Things to know when reading the numbers:
+
+- The two zipformer transducers use the int8 encoder with the full-precision decoder and joiner. With the int8 decoder and joiner, the bilingual model cut sentences off midway (sherpa-onnx 2.0.4); longer trailing silence did not help.
+- `zh14m` and `ctczh` are Chinese-only, so they miss every English term.
+- The bilingual model cannot spell some hotwords (ones with digits, for example). `ondevice.py` leaves them out and prints how many it used; sherpa-onnx would otherwise drop the whole list.
+- Memory and speed are those of the Python process on a Mac, not of an app on a phone. Apple's models run in a system service, so no size or memory is reported for them.
 
 ## Privacy
 
