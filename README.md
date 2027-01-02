@@ -2,7 +2,7 @@
 
 English · [简体中文](README.zh-CN.md)
 
-Pinshuo is a Chinese input method that combines pinyin typing and voice dictation. With voice configured on Linux, you can type and dictate in the same input session. The default pinyin setup uses Wanxiang Pinyin. The Windows edition has pinyin and voice; Windows voice has not been tried on real hardware. The macOS edition has pinyin and voice, and has only been partly verified on real hardware.
+Pinshuo is a Chinese input method that combines pinyin typing and voice dictation. With voice configured on Linux, you can type and dictate in the same input session. The default pinyin setup uses Wanxiang Pinyin. The Windows edition has pinyin and voice; The macOS edition has pinyin and voice, and has only been partly verified on real hardware.
 
 **[Try it in your browser](https://pinshuo-demo.hagicode.com/)** (nothing to install; voice and data are made up) · [Documentation](https://pinshuo.hagicode.com/en-US/)
 

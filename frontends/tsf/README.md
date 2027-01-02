@@ -2,7 +2,7 @@
 
 The input method's frontend on Windows: a thin TSF DLL plus a proxy process. The architecture is in decision [0015](../../docs/decisions/0015-windows-tsf-thin-dll-and-proxy.md), and the switch to Rust is in [0016](../../docs/decisions/0016-windows-frontend-in-rust.md). There is no C++ here: the original C++ implementation (about 2800 lines plus a CMake and vcpkg build) has been deleted and remains in git history.
 
-It does pinyin and voice; voice has not been run on real Windows yet (see "Voice"). The candidate card, floating toolbar and tray are drawn by the UI helper process `pinshuo-ui.exe` (`frontends/ui`, Rust + Qt Quick). The proxy talks to it over gRPC on a named pipe (`UiService.Session`), with the same protocol as on Linux. When the helper process is unavailable, it falls back to the GDI candidate window (see "UI helper process" below).
+It does pinyin and voice (see "Voice" and the voice acceptance record). The candidate card, floating toolbar and tray are drawn by the UI helper process `pinshuo-ui.exe` (`frontends/ui`, Rust + Qt Quick). The proxy talks to it over gRPC on a named pipe (`UiService.Session`), with the same protocol as on Linux. When the helper process is unavailable, it falls back to the GDI candidate window (see "UI helper process" below).
 
 ## Keys
 
@@ -10,17 +10,20 @@ Tapping Shift on its own switches between Chinese and English, as on Linux (`fro
 
 ## Voice
 
-Hold right Alt, speak, release. Esc cancels. With one engine the text is committed directly; when several engines disagree, a choice card appears and a digit picks. The proxy records and runs the same `VoiceController` as Linux and macOS (decision [0094](../../docs/decisions/0094-windows-voice-in-the-proxy.md)). The status is shown as a preedit, and in the voice panel when the UI helper is available.
+Hold right Alt, speak, release. Esc, or any other key that is not a modifier, cancels while the key is held. With one engine the text is committed directly; when several engines disagree, a choice card appears and a digit picks. The proxy records and runs the same `VoiceController` as Linux and macOS (decision [0094](../../docs/decisions/0094-windows-voice-in-the-proxy.md)). The status is shown as a preedit, and in the voice panel when the UI helper is available.
 
 The Gateway needs a speech engine: `pinshuo-install.ps1 install -Voice` downloads the SenseVoice model and starts its container next to the Gateway and Wanxiang.
 
 - **Voice key**: the `voice-key` file in `%APPDATA%\pinshuo`, default `Alt_R`. Also `Alt_L`, `Control_L`, `Control_R`, `Shift_L`, `Shift_R`, `Pause`, `Menu` and `F1` to `F24`. Anything else falls back to right Alt. Modifiers pass through to the application; the other keys are consumed.
 - **Alt**: the DLL sends the unassigned key `0xE8` so that releasing Alt does not open the menu bar. On layouts where right Alt is AltGr it arrives as Ctrl+Alt and does not start voice; set another voice key there.
+- **Esc while holding**: Windows takes Alt+Esc (next window) and Ctrl+Esc (Start menu) before TSF or a thread hook sees them, so while a modifier voice key is held the DLL installs a low-level keyboard hook that swallows Esc and cancels. It passes every other key on and is removed on release.
 - **A lost release** is picked up within the next timer tick by reading the key state.
 - **Password and PIN fields**: nothing is recorded and nothing is committed into them.
 - **Deadlines**: the DLL sends the voice key without waiting for a reply. The proxy's calls keep the 700 ms limit.
 
 **Test audio** (testing only, off by default): write the path of a WAV file (16 kHz, 16-bit, mono PCM) into `%APPDATA%\pinshuo\voice-test-wav`, or set `PINSHUO_VOICE_TEST_WAV` for the proxy. Each press then plays that file at real speed, followed by silence, in place of the microphone. The file setting is read on every press; delete it to go back to the microphone.
+
+**Letters when the backend cannot take them**: TSF asks first (`OnTestKeyDown`) and drops a key it was told would be taken. If the proxy said so and then cannot use a letter (Gateway down, stale session), it commits the letter itself.
 
 ## Layout
 
@@ -150,6 +153,35 @@ Also seen: for about a second after a commit the card keeps the height of the ca
 
 Installing from an SSH session works, but `pinshuo-install.ps1 install` fails there at `docker pull` (the Docker credential helper needs a desktop session).
 
+## Voice acceptance record
+
+2027-01-01 and 02, on win01. Gateway, Wanxiang and SenseVoice images `0.22.0` in Docker Desktop, with Fun-ASR-Nano (`0.22.0`) added as a second engine for the choice card. DLL and proxy built from the commit that adds this record, UI helper built on win01 (Qt 6.10.3, MSVC) from the same. Audio was synthetic speech through `voice-test-wav`; keys were sent with `SendInput`, and the text was read back from Notepad and an Edge page.
+
+| Case | Result |
+| --- | --- |
+| Hold right Alt, release, one engine | The sentence is committed in Notepad and in Edge; pinyin works right after |
+| Voice panel | Shown by the UI helper while recording |
+| Two engines that differ in one character | Choice card. Enter commits the highlighted sentence; up or down, then Enter, commits the other reading (the first arrow only shows the column, decision 0088); Tab walks items; Esc commits nothing; without input the countdown commits |
+| Esc while holding | Nothing committed, the window stays in front (Notepad, Edge) |
+| Another key while holding; a short tap | Nothing committed, typing works |
+| Password field in Edge | The proxy starts no recording; keys reach the field |
+| Focus leaves right after release | The result is dropped: neither window gets text |
+| Gateway stopped | No text; typed letters reach the application; voice works again once the backends have reconnected (seen 30 s after a restart) |
+| Speech engine stopped, or hung (`docker pause`) | No text; pinyin keeps working; voice works after the engine is back |
+| Proxy killed during a hold | No stuck key; the next key starts a new proxy and voice works |
+| Proxy pipe tests `winpipe` | 12 passed, 1 ignored by design |
+
+Found and fixed during this run: the panel text was mojibake (MSVC read qmlcachegen's C++ in the system code page; `frontends/ui/build.rs` now passes `/utf-8`, which also affects other QML strings in released Windows builds), Alt+Esc switched windows, and letters were lost while the Gateway was away.
+
+Also seen:
+
+- With two engines configured and one stopped, the Gateway refused voice presses (`CAPABILITY_UNAVAILABLE`). This is Gateway behaviour, not specific to Windows.
+- Once, in the first composition after a proxy start, `ni` and space left the letters `ni` instead of a candidate. The build before these fixes did the same; not traced.
+
+Not verified: a focus change while the key is still held (Windows did not change the foreground window for the script; only the proxy test covers it), applications other than Notepad and Edge (Store apps included), and voice keys other than right Alt.
+
+The test set-up was removed afterwards: the `0.21.0` install, its containers, settings and registration were put back, and the pulled images, build tools and test directory were deleted. Win11 Notepad was closed through its window and the tabs the tests opened were closed.
+
 ## Size and code amount
 
 | | Old C++ | Rust |
@@ -178,7 +210,7 @@ The counts are not exactly comparable: the Rust counts include embedded unit tes
 - The automated desktop test uses only the fake Gateway; a real Gateway was used in the video acceptance only. Latency was later measured once with `tools/pinshuo-latency` (real Gateway, see its README): the transport round trip is under 1 ms, and per-key latency is decided by the slowest pinyin backend. The latency item in decision 0002 is still open.
 - Only punctuation translation on a US keyboard was tested. Full-width/half-width and Chinese punctuation (`crates/pinshuo-symbols`) also translate Shift symbols using the US layout (`shifted_symbol_keysym` in `dll/src/keys.rs`). On Windows there is no floating toolbar, so to switch you edit the two config files `symbol-width` (`half`/`full`) and `punctuation` (`english`/`chinese`) directly; the proxy reads them on every symbol key. When the setting is on, every symbol key adds one pipe round trip when there is no composition. This path has only the proxy-side Linux test (`proxy/tests/symbols.rs`) and a compile check for the Windows target, and it has not been tried in real applications.
 - No stress or long-running tests, and no memory leak check. The DLL's recovery after the proxy process is killed was not tested either. There is a reference cycle between `Core` and the composition sink in the DLL; it is broken in `Deactivate`, so if the host exits without calling `Deactivate`, it only leaks until the process ends.
-- Voice on real Windows: whether TSF delivers Alt to the key sink in every application (a low-level keyboard hook is the fallback), the menu-bar mask, microphone capture and permission, the voice panel in the UI helper, Store apps.
+- Voice: see the end of the voice acceptance record.
 - Continuous dictation and `voice-suffix-blacklist` are not supported on Windows.
 - No UI helper, composition underline, non-US keyboards, installation packages or signing.
 - Known differences from the old C++ version: only Gateway addresses of the form `127.0.0.1:port` are accepted (`unix:` is rejected); `frontend_id` is `tsf` (the old proxy sent `fcitx5`); `Caret` and the timer were not ported; a truncated Focus message no longer counts as focus loss.

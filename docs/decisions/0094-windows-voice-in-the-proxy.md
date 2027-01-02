@@ -1,6 +1,6 @@
 # 0094 Voice on Windows: the proxy records, the DLL reports the voice key
 
-Status: Proposed (2027-01-01). Tested on Linux and cross-compiled; not run on real Windows. Supplements ADR 0015, 0045 and 0085.
+Status: Proposed (2027-01-01). Tested on Linux and, with synthetic audio, on real Windows (the voice acceptance record in `frontends/tsf/README.md`). Supplements ADR 0015, 0045 and 0085.
 
 ## Context
 
@@ -16,15 +16,18 @@ The Windows frontend had pinyin only. The DLL is loaded into every application, 
 6. Nothing is recorded in a password or PIN field, and no text is committed into one.
 7. For tests, a WAV file can stand in for the microphone: the file `voice-test-wav` in the settings directory, or `PINSHUO_VOICE_TEST_WAV`. It is off by default and is fed at real speed through the same upload path.
 
+8. Windows takes Alt+Esc and Ctrl+Esc before TSF or a thread hook sees them. While a modifier voice key is held, the DLL installs a low-level keyboard hook that swallows Esc and cancels; it is removed on release.
+9. A letter the DLL already claimed in `OnTestKeyDown` and the backend then cannot take is committed by the proxy, so that a missing Gateway does not lose typing.
+
 ## Alternatives
 
 - Record in the DLL. It would need a thread in every host process and would not work in AppContainer.
-- A low-level keyboard hook in the proxy for the voice key. It sees every key the user types. Kept as the fallback if TSF turns out not to deliver Alt in real applications.
+- A low-level keyboard hook in the proxy for the voice key. It sees every key the user types. TSF did not deliver Alt in Notepad, and a hook on the application's own thread was enough for that. The low-level hook is used only for Esc, only while the key is held.
 - Windows' own speech recognition. It would be a second recognition path with different behaviour from the other platforms.
 
 ## Not done
 
-- Nothing has run on real Windows: whether TSF delivers Alt to the key sink in every host, whether the mask key stops the menu bar, microphone capture and permission, the helper's voice panel, AppContainer.
+- Applications other than Notepad and Edge, AppContainer among them.
 - Continuous dictation (ADR 0078) and `voice-suffix-blacklist` (the proxy is not told the program name) are not supported.
 - The proxy handles a press on its main loop. With a Gateway that hangs, a press can hold the loop for a few seconds and the next key may pass the DLL's 2500 ms limit; that key then goes to the application.
 - `pinshuo-install.ps1 -Voice` does not mount the vocabulary directory.

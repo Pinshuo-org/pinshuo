@@ -25,7 +25,7 @@ Research date: 2026-12-19. Status: research note, not a decision. Nothing here i
 | Packaging | Components `common`, `pinyin`, `voice` (AGENTS.md; `packaging/`) | Decide whether it ships in `pinyin` or a new component. If new, update spec, `debian/control`, PKGBUILD, `.release/assets.expect` |
 | fcitx5 | Two addons: `pinshuo` as InputMethod (`src/pinyin.cpp:11`) and `pinshuo-voice` as Module (`src/voice.cpp:10`); IM entry `pinshuo-im.conf` | A new IM entry and addon factory, or one addon started with a path argument |
 | IBus | One binary, `--engine pinshuo\|pinshuo-voice` (`src/main.rs:25-44`), two XML components | A new engine name and XML component |
-| TSF | Pinyin only in v1 (0015). Profile GUID `{93B0ACEC…}`, disabled by default (`dll/src/com.rs:18-20`, `:137`) | A new profile GUID, disabled by default. Never reuse the existing one |
+| TSF | Pinyin only in v1 (0015); voice added by 0094. Profile GUID `{93B0ACEC…}`, disabled by default (`dll/src/com.rs:18-20`, `:137`) | A new profile GUID, disabled by default. Never reuse the existing one |
 | UI helper | Toolbar has no pinyin or voice switch (`ui/src/toolbar.rs:1`). Settings panel has `PINYIN_INPUT_CHOICES` (`settings_panel.rs:284`) | A toolbar choice written to a file, like `voice-suffix-override`, or a settings choice |
 | Client protocol | `Capability` enum PINYIN=1, SPEECH=2 (`client.proto:116-120`). Separate streams `PinyinEvents` and `SessionEvents`. No path or scheme field anywhere | An additive optional field (new field number, no reuse) |
 | Gateway | Backends selected by declared capability (`route.rs:211-215`). Ordering from priority param or `pinyin_engines` (`config.rs:78,85`) | Routing keyed by (path, scheme) |
